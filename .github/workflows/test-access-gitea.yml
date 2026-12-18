@@ -3,7 +3,7 @@
 # This repo is PUBLIC: never echo ProjectX file names, code, commit messages or API response bodies.
 # Run it from the Actions tab -> "Test ProjectX access (Gitea)" -> Run workflow.
 #
-# Secrets in the "Night" environment:
+# Secrets in the "Night-run" environment:
 #   PROJECTX_READ_TOKEN  = the Gitea token (repository: Read, everything else No Access)
 #   PROJECTX_HOST        = Org.gitea.com
 #   PROJECTX_ORG         = the Gitea org that owns ProjectX
@@ -24,7 +24,7 @@ permissions:
 jobs:
   read-projectx:
     runs-on: ubuntu-latest
-    environment: Night
+    environment: Night-run
     env:
       HOST: ${{ secrets.PROJECTX_HOST }}
       ORG: ${{ secrets.PROJECTX_ORG }}
@@ -35,7 +35,7 @@ jobs:
       - name: Fail early if the secrets are missing
         run: |
           for v in HOST ORG REPO TOKEN; do
-            if [ -z "${!v}" ]; then echo "::error::Secret for $v is empty in the Night environment"; exit 1; fi
+            if [ -z "${!v}" ]; then echo "::error::Secret for $v is empty in the Night-run environment"; exit 1; fi
           done
           echo "OK: all four secrets present"
 
