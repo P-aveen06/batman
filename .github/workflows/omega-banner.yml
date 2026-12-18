@@ -28,7 +28,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, batman-mac]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install dependencies (omega-core)
         run: |
