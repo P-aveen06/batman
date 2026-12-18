@@ -1,0 +1,101 @@
+name: SonarQube report
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  checks: read
+
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Report the SonarQube quality gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SONAR_ISSUES_URL: ${{ vars.SONAR_ISSUES_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import time
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          CHECK_APP = "sonarqube-cloud-us"
+          CHECK_NAME = "SonarCloud Code Analysis"
+          WAIT_SECONDS = 300
+          POLL_SECONDS = 15
+
+
+          def sonar_check(repository, sha, timeout):
+              response = subprocess.run(
+                  ["gh", "api", f"repos/{repository}/commits/{sha}/check-runs",
+                   "--method", "GET", "--raw-field", f"check_name={CHECK_NAME}",
+                   "--raw-field", "filter=all", "--raw-field", "per_page=100",
+                   "--paginate", "--slurp"],
+                  check=True, capture_output=True, text=True, timeout=timeout,
+              )
+              matches = (
+                  check for page in json.loads(response.stdout) for check in page["check_runs"]
+                  if check["head_sha"] == sha and check["name"] == CHECK_NAME
+                  and (check.get("app") or {}).get("slug") == CHECK_APP
+              )
+              return max(matches, key=lambda check: check["id"], default=None)
+
+
+          def gate_result(repository, sha):
+              deadline = time.monotonic() + WAIT_SECONDS
+              result = "Unavailable — no SonarQube check found for this commit within five minutes."
+              while (remaining := deadline - time.monotonic()) > 0:
+                  try:
+                      check = sonar_check(repository, sha, min(15, remaining))
+                  except subprocess.TimeoutExpired:
+                      result = "Unavailable — the GitHub Checks API did not respond."
+                  except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+                      return "Unavailable — could not read the GitHub Checks API."
+                  else:
+                      if check and check["status"] == "completed":
+                          title = ((check.get("output") or {}).get("title") or "").strip().casefold()
+                          if check.get("conclusion") == "success" and title == "quality gate passed":
+                              return "Passed"
+                          if check.get("conclusion") == "failure" and title == "quality gate failed":
+                              return "Failed"
+                          return "Inconclusive — the SonarQube check did not report a gate result."
+                      if check:
+                          result = "Pending — the SonarQube check did not complete within five minutes."
+                  time.sleep(max(0, min(POLL_SECONDS, deadline - time.monotonic())))
+              return result
+
+
+          def issues_link(url):
+              if not url:
+                  return "Set the `SONAR_ISSUES_URL` repository variable to add the open-issues link."
+              if any(char.isspace() or char in "<>\\" or ord(char) < 32 for char in url):
+                  return "Open-issues link unavailable — `SONAR_ISSUES_URL` is invalid."
+              try:
+                  parsed = urlsplit(url)
+              except ValueError:
+                  return "Open-issues link unavailable — `SONAR_ISSUES_URL` is invalid."
+              if parsed.scheme != "https" or parsed.netloc != "sonarqube.us":
+                  return "Open-issues link unavailable — use an HTTPS URL on `sonarqube.us`."
+              return f"[View open issues on `main`](<{url}>) (current backlog)"
+
+
+          def main():
+              sha = os.environ["GITHUB_SHA"]
+              result = gate_result(os.environ["GITHUB_REPOSITORY"], sha)
+              link = issues_link(os.environ.get("SONAR_ISSUES_URL", ""))
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+                  summary.write(f"## SonarQube quality gate\n\nCommit: `{sha}`\n\n"
+                                f"**Result:** {result}\n\n{link}\n")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
