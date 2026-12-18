@@ -3,11 +3,12 @@
     "version": "1.0.0",
     "description": "A minimal Omega (Future AGI) agent with two tools",
     "type": "module",
-    "main": "agent.js",
+    "main": "agent/agent.js",
     "scripts": {
-        "start": "node --env-file-if-exists=.env agent.js",
-        "long": "node --env-file-if-exists=.env long-agent.js",
-        "trace": "mkdir -p .omega && OMEGA_TRACE_FILE=.omega/trace.json node --env-file-if-exists=.env agent.js"
+        "start": "node --env-file-if-exists=.env agent/agent.js",
+        "long": "node --env-file-if-exists=.env agent/long-agent.js",
+        "trace": "mkdir -p .omega && OMEGA_TRACE_FILE=.omega/trace.json node --env-file-if-exists=.env agent/agent.js",
+        "banner": "node --env-file-if-exists=.env agent/banner-agent.js"
     },
     "engines": {
         "node": ">=22.18.0"

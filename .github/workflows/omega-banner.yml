@@ -1,0 +1,56 @@
+# .github/workflows/omega-banner.yml
+# When a push to main changes anything under .omega/, run BannerBot (agent/banner-agent.js, an Omega agent
+# on gpt-6-luna) to rebuild assets/omega-banner.svg, the insights banner shown in README.md,
+# and commit it back to main if it changed.
+#
+# Secret (repository secret, Settings -> Secrets and variables -> Actions):
+#   OPENCODE_API_KEY  = OpenCode Go key for BannerBot's model (gpt-6-luna).
+#                       If it is missing or the agent fails, the banner still renders with a plain-text insight.
+# The agent's tools compute every number; the model only sees aggregates (no trace ids, prompts or file contents)
+# and only writes the one-line insight.
+name: Omega banner
+
+on:
+  push:
+    branches: [main]
+    paths: [".omega/**"]
+  workflow_dispatch: {}     # lets you re-render by hand from the Actions tab
+
+permissions:
+  contents: write           # to commit the refreshed banner
+
+concurrency:
+  group: omega-banner
+  cancel-in-progress: true  # a newer push makes an older render pointless
+
+jobs:
+  banner:
+    runs-on: [self-hosted, macOS, ARM64, batman-mac]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (omega-core)
+        run: |
+          node --version
+          npm ci --no-audit --no-fund
+
+      - name: Run BannerBot
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OMEGA_TRACE_FILE: ""   # never trace BannerBot into .omega/ (that would change the stats it reports)
+        run: node agent/banner-agent.js assets/omega-banner.svg
+
+      - name: Commit the banner if it changed
+        run: |
+          if [ -z "$(git status --porcelain -- assets/omega-banner.svg)" ]; then
+            echo "Banner unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/omega-banner.svg
+          git commit -m "chore: refresh omega insights banner [skip ci]"
+          # main may have moved while we rendered; replay our one commit on top of it
+          git pull --rebase origin main
+          git push origin HEAD:main
