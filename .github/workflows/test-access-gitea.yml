@@ -1,0 +1,93 @@
+# .github/workflows/test-access-gitea.yml  (in your PUBLIC repo P-aveen06/batman)
+# One-off check that a Gitea token can read the private ProjectX repo on Org's Gitea, and only read it.
+# This repo is PUBLIC: never echo ProjectX file names, code, commit messages or API response bodies.
+# Run it from the Actions tab -> "Test ProjectX access (Gitea)" -> Run workflow.
+#
+# Secrets in the "Night" environment:
+#   PROJECTX_READ_TOKEN  = the Gitea token (repository: Read, everything else No Access)
+#   PROJECTX_HOST        = Org.gitea.com
+#   PROJECTX_ORG         = the Gitea org that owns ProjectX
+#   PROJECTX_REPO        = ProjectX's repo name on Gitea
+name: Test ProjectX access (Gitea)
+
+on:
+  workflow_dispatch:
+    inputs:
+      other_repo:
+        description: "Another Org repo on Gitea the token must NOT be able to read (optional)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read            # the built-in GitHub token only needs to read THIS repo
+
+jobs:
+  read-projectx:
+    runs-on: ubuntu-latest
+    environment: Night
+    env:
+      HOST: ${{ secrets.PROJECTX_HOST }}
+      ORG: ${{ secrets.PROJECTX_ORG }}
+      REPO: ${{ secrets.PROJECTX_REPO }}
+      TOKEN: ${{ secrets.PROJECTX_READ_TOKEN }}
+      GIT_TERMINAL_PROMPT: "0"   # never wait for a password prompt
+    steps:
+      - name: Fail early if the secrets are missing
+        run: |
+          for v in HOST ORG REPO TOKEN; do
+            if [ -z "${!v}" ]; then echo "::error::Secret for $v is empty in the Night environment"; exit 1; fi
+          done
+          echo "OK: all four secrets present"
+
+      - name: Can GitHub's runner reach Gitea? (prints status code and Gitea version only)
+        run: |
+          code=$(curl -s -o version.json -w '%{http_code}' --max-time 20 \
+            -H "Authorization: token $TOKEN" "https://$HOST/api/v1/version" || echo "000")
+          if [ "$code" != "200" ]; then
+            echo "::error::Gitea not reachable from GitHub Actions (status $code). It may only be reachable inside Org's network."
+            exit 1
+          fi
+          echo "OK: Gitea reachable. Version: $(jq -r .version version.json)  (should be 1.26.1 or newer)"
+          rm -f version.json
+
+      - name: Clone ProjectX (token used for this one command, never saved)
+        run: |
+          # The header is passed with -c for this command only, so it is not written into projectx/.git/config.
+          git -c "http.extraHeader=Authorization: Bearer $TOKEN" \
+            clone --quiet --depth 1 "https://$HOST/$ORG/$REPO.git" projectx
+          echo "Cloned OK: $(git -C projectx ls-files | wc -l) tracked files"
+
+      - name: Prove the token is NOT stored in the checkout
+        run: |
+          if grep -rqF "$TOKEN" projectx/.git; then
+            echo "::error::Token found inside projectx/.git"; exit 1
+          fi
+          echo "OK: no token stored in the checkout"
+
+      - name: Prove the token is LIMITED (prints status codes and counts only)
+        env:
+          OTHER: ${{ inputs.other_repo }}
+        run: |
+          fail=0
+          api="https://$HOST/api/v1"
+          auth="Authorization: token $TOKEN"
+
+          # 1) Write attempt: creating a branch must be refused (expect 403).
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$auth" -H "Content-Type: application/json" \
+            "$api/repos/$ORG/$REPO/branches" -d '{"new_branch_name":"access-test-should-fail"}')
+          if [ "$code" = "403" ]; then echo "OK: write refused ($code)"; else echo "::error::Write was NOT refused ($code)"; fail=1; fi
+
+          # 2) How many repos can this token see? (count only)
+          total=$(curl -s -D - -o /dev/null -H "$auth" "$api/user/repos?limit=1" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="x-total-count"{print $2}')
+          echo "Token can see ${total:-unknown} repositories (a ProjectX-only bot should see 1)"
+
+          # 3) Another Org repo must be invisible (expect 404).
+          if [ -n "$OTHER" ]; then
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" "$api/repos/$ORG/$OTHER")
+            if [ "$code" = "404" ]; then echo "OK: other repo hidden ($code)"
+            else echo "::error::Other repo readable ($code). Expected with a personal token; fixed by a ProjectX-only bot account"; fail=1; fi
+          else
+            echo "Skipped other-repo check (no repo name given)"
+          fi
+          exit $fail
