@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   read-projectx:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64, batman-mac]
     environment: Night-run
     env:
       HOST: ${{ secrets.PROJECTX_HOST }}
@@ -39,12 +39,12 @@ jobs:
           done
           echo "OK: all four secrets present"
 
-      - name: Can GitHub's runner reach Gitea? (prints status code and Gitea version only)
+      - name: Can the runner reach Gitea? (prints status code and Gitea version only)
         run: |
           code=$(curl -s -o version.json -w '%{http_code}' --max-time 20 \
             -H "Authorization: token $TOKEN" "https://$HOST/api/v1/version" || echo "000")
           if [ "$code" != "200" ]; then
-            echo "::error::Gitea not reachable from GitHub Actions (status $code). It may only be reachable inside Org's network."
+            echo "::error::Gitea not reachable from the runner (status $code)."
             exit 1
           fi
           echo "OK: Gitea reachable. Version: $(jq -r .version version.json)  (should be 1.26.1 or newer)"
@@ -52,6 +52,7 @@ jobs:
 
       - name: Clone ProjectX (token used for this one command, never saved)
         run: |
+          rm -rf projectx
           # The header is passed with -c for this command only, so it is not written into projectx/.git/config.
           git -c "http.extraHeader=Authorization: Bearer $TOKEN" \
             clone --quiet --depth 1 "https://$HOST/$ORG/$REPO.git" projectx
@@ -91,3 +92,7 @@ jobs:
             echo "Skipped other-repo check (no repo name given)"
           fi
           exit $fail
+
+      - name: Clean up temporary files
+        if: always()
+        run: rm -rf projectx version.json
