@@ -1,4 +1,4 @@
-# .github/workflows/test-access-gitea.yml  (in your PUBLIC repo P-aveen06/batman)
+# .github/workflows/projectX-run.yml  (in your PUBLIC repo P-aveen06/batman)
 # One-off check that a Gitea token can read the private ProjectX repo on Org's Gitea, and only read it.
 # This repo is PUBLIC: never echo ProjectX file names, code, commit messages or API response bodies.
 # Run it from the Actions tab -> "ProjectX" -> Run workflow.
