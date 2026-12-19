@@ -8,7 +8,8 @@
         "start": "node --env-file-if-exists=.env agent/agent.js",
         "long": "node --env-file-if-exists=.env agent/long-agent.js",
         "trace": "mkdir -p .omega && OMEGA_TRACE_FILE=.omega/trace.json node --env-file-if-exists=.env agent/agent.js",
-        "banner": "node --env-file-if-exists=.env agent/banner-agent.js"
+        "banner": "node --env-file-if-exists=.env agent/banner-agent.js",
+        "test": "node --test \"test/**/*.test.js\""
     },
     "engines": {
         "node": ">=22.18.0"
