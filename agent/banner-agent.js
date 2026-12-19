@@ -2,7 +2,7 @@
 // README insights banner (assets/omega-banner.svg), with gpt-6-luna (OpenCode Go) as its model.
 //
 //   npm run banner                    (reads OPENCODE_API_KEY from .env)
-//   node banner-agent.js [out.svg]    (default assets/omega-banner.svg)
+//   node banner-agent.js [assets/omega-banner.svg]   (the only allowed output path)
 //
 // How the work is split:
 //   - read_trace_insights (tool)  computes every number from the .omega files. Numbers are never
@@ -15,23 +15,24 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, extname, relative, resolve, sep } from "node:path";
+import { dirname, normalize } from "node:path";
 import { runAgent, tool, StructuredResponsesProvider } from "@future-agi/omega-core";
 
-// The output path comes from the command line, so it is untrusted: resolve it against the
-// working directory (the repo root) and refuse anything that escapes it or is not an .svg file.
-function safeOutPath(arg) {
-    const root = resolve(process.cwd());
-    const full = resolve(root, arg);
-    if (!full.startsWith(root + sep) || extname(full).toLowerCase() !== ".svg") {
-        console.error(`Refusing to write banner to "${arg}": it must be an .svg file inside ${root}.`);
-        process.exit(1);
+// The banner can only be written to a fixed, known path. The command-line argument is untrusted,
+// so it is only compared against this allowlist and never used as a path itself.
+const ALLOWED_OUTPUTS = ["assets/omega-banner.svg"];
+
+function pickOutPath(arg) {
+    if (!arg) return ALLOWED_OUTPUTS[0];
+    const wanted = normalize(arg);
+    for (const allowed of ALLOWED_OUTPUTS) {
+        if (wanted === allowed) return allowed; // the constant from the list, not the argument
     }
-    return full;
+    console.error(`Refusing to write banner to "${arg}": allowed outputs are ${ALLOWED_OUTPUTS.join(", ")}.`);
+    process.exit(1);
 }
 
-const OUT = safeOutPath(process.argv[2] || "assets/omega-banner.svg");
-const OUT_DISPLAY = relative(process.cwd(), OUT); // for logs and the model: no absolute local paths
+const OUT = pickOutPath(process.argv[2]);
 const TRACE_FILE = ".omega/trace.json";
 const JOURNAL_FILE = ".omega/journal.jsonl";
 const MAX_INSIGHT = 118; // what fits on one line of the banner
@@ -247,7 +248,7 @@ const renderBanner = tool({
         if (line.length > MAX_INSIGHT) return { ok: false, error: `Insight is ${line.length} characters; shorten it to ${MAX_INSIGHT} or fewer.` };
         writeBanner(insights, line, modelName);
         rendered = line;
-        return { ok: true, path: OUT_DISPLAY };
+        return { ok: true, path: OUT };
     },
 });
 
@@ -294,9 +295,9 @@ if (apiKey) {
 }
 
 if (rendered) {
-    console.log(`Wrote ${OUT_DISPLAY}\nInsight (${modelName}): ${rendered}`);
+    console.log(`Wrote ${OUT}\nInsight (${modelName}): ${rendered}`);
 } else {
     const line = fallbackInsight(insights.summary);
     writeBanner(insights, line, null);
-    console.log(`Wrote ${OUT_DISPLAY}\nInsight (fallback): ${line}`);
+    console.log(`Wrote ${OUT}\nInsight (fallback): ${line}`);
 }
