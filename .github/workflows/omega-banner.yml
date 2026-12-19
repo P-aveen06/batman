@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies (omega-core)
         run: |
           node --version
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run BannerBot
         env:

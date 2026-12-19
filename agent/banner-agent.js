@@ -36,6 +36,16 @@ const OUT = pickOutPath(process.argv[2]);
 const TRACE_FILE = ".omega/trace.json";
 const JOURNAL_FILE = ".omega/journal.jsonl";
 const MAX_INSIGHT = 118; // what fits on one line of the banner
+
+// Strip leading and trailing quote characters in linear time (a regex like /["'`]+$/ backtracks).
+const QUOTES = new Set(['"', "'", "`"]);
+function trimQuotes(text) {
+    let start = 0;
+    let end = text.length;
+    while (start < end && QUOTES.has(text[start])) start++;
+    while (end > start && QUOTES.has(text[end - 1])) end--;
+    return text.slice(start, end);
+}
 const AGENT_TIMEOUT_MS = 90_000;
 
 if (!existsSync(TRACE_FILE)) {
@@ -243,7 +253,7 @@ const renderBanner = tool({
         "characters, using only numbers from read_trace_insights. All other numbers on the banner are filled in for you.",
     inputSchema: { insight: "string" },
     execute: ({ insight }) => {
-        const line = String(insight).replace(/\s+/g, " ").replace(/^["'`]+|["'`]+$/g, "").trim();
+        const line = trimQuotes(String(insight).replace(/\s+/g, " ")).trim();
         if (line.length < 20) return { ok: false, error: "Insight is too short; write one full sentence." };
         if (line.length > MAX_INSIGHT) return { ok: false, error: `Insight is ${line.length} characters; shorten it to ${MAX_INSIGHT} or fewer.` };
         writeBanner(insights, line, modelName);
