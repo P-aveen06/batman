@@ -1,22 +1,22 @@
 {
-    "name": "omega-weather-agent",
-    "version": "1.0.0",
-    "description": "A minimal Omega (Future AGI) agent with two tools",
+    "name": "nightshift",
+    "private": true,
     "type": "module",
-    "main": "agent/agent.js",
-    "scripts": {
-        "start": "node --env-file-if-exists=.env agent/agent.js",
-        "long": "node --env-file-if-exists=.env agent/long-agent.js",
-        "trace": "mkdir -p .omega && OMEGA_TRACE_FILE=.omega/trace.json node --env-file-if-exists=.env agent/agent.js",
-        "banner": "node --env-file-if-exists=.env agent/banner-agent.js",
-        "test": "node --test \"test/**/*.test.js\""
-    },
+    "description": "Nightshift task board: Omega agents + Tirion + SonarQube gate",
+    "license": "ISC",
+    "workspaces": ["board", "harness"],
     "engines": {
         "node": ">=22.18.0"
     },
-    "license": "ISC",
-    "dependencies": {
-        "@future-agi/omega-core": "^1.4.2",
-        "semver": "^7.8.6"
+    "scripts": {
+        "lint": "eslint .",
+        "test": "npm test --workspaces --if-present",
+        "test:coverage": "npm run test:coverage --workspaces --if-present",
+        "long": "node --env-file-if-exists=.env agent/long-agent.js"
+    },
+    "devDependencies": {
+        "eslint": "^10.17.0",
+        "eslint-plugin-sonarjs": "^4.2.3",
+        "globals": "^17.15.0"
     }
 }

@@ -1,9 +1,0 @@
-{
-    "name": "lockfile-v1-fixture",
-    "version": "1.0.0",
-    "lockfileVersion": 1,
-    "requires": true,
-    "dependencies": {
-        "minimist": { "version": "1.2.5" }
-    }
-}

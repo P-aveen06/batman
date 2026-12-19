@@ -1,3 +1,7 @@
 node_modules
 
 .env
+coverage/
+board/dist/
+.wrangler/
+.omega/

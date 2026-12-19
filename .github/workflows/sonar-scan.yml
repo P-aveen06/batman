@@ -1,0 +1,32 @@
+name: SonarQube scan
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
+
+jobs:
+    scan:
+        runs-on: ubuntu-latest
+        environment: Night-run
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: 22
+            - run: npm ci --ignore-scripts
+            - run: npm run test:coverage
+            # An empty board/src is not tracked until the board is built in slice 3.
+            - name: Create the board source path for SonarQube
+              run: mkdir -p board/src
+            - name: Run SonarQube analysis
+              uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+              env:
+                  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+                  SONAR_HOST_URL: https://sonarqube.us
