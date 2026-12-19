@@ -63,7 +63,7 @@ export function parseLockfile(lockfile, { warn = console.warn } = {}) {
 
     const result = [...groups.values()];
     for (const entry of result) {
-        entry.paths.sort();
+        entry.paths.sort(compareStrings);
     }
     return result.sort((left, right) => compareStrings(left.name, right.name)
         || compareStrings(left.version, right.version));

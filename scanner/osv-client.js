@@ -4,6 +4,13 @@ import { setTimeout } from "node:timers/promises";
 const queryBatchPath = "/v1/querybatch";
 const maxPageRounds = 50;
 
+function compareStrings(left, right) {
+    if (left === right) {
+        return 0;
+    }
+    return left < right ? -1 : 1;
+}
+
 async function fetchAttempt(fetch, url, path, init) {
     let response;
     try {
@@ -110,7 +117,7 @@ export function createOsvClient({
         for (let start = 0; start < entries.length; start += batchSize) {
             await queryChunk(request, entries.slice(start, start + batchSize));
         }
-        return entries.map(({ name, version, vulnIds }) => ({ name, version, vulnIds: [...vulnIds].sort() }));
+        return entries.map(({ name, version, vulnIds }) => ({ name, version, vulnIds: [...vulnIds].sort(compareStrings) }));
     }
 
     function getVuln(id) {

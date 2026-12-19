@@ -16,6 +16,7 @@
     },
     "license": "ISC",
     "dependencies": {
-        "@future-agi/omega-core": "^1.4.2"
+        "@future-agi/omega-core": "^1.4.2",
+        "semver": "^7.8.6"
     }
 }

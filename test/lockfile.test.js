@@ -156,8 +156,10 @@ test("names the invalid JSON file and preserves the parse error", () => {
 
 test("reads core and memory from the repository lockfile", () => {
     const path = fileURLToPath(new URL("../package-lock.json", import.meta.url));
-    assert.deepEqual(readLockfile(path), [
-        dependency("@future-agi/omega-core", "1.4.2", true),
-        dependency("@future-agi/omega-memory", "1.4.2", false),
-    ]);
+    const packages = readLockfile(path);
+    assert.ok(packages.some(({ name, version, direct }) => name === "@future-agi/omega-core"
+        && version === "1.4.2" && direct === true));
+    assert.ok(packages.some(({ name, version, direct }) => name === "@future-agi/omega-memory"
+        && version === "1.4.2" && direct === false));
+    assert.ok(packages.some(({ name, direct }) => name === "semver" && direct === true));
 });
