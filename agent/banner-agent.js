@@ -15,10 +15,23 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, extname, relative, resolve, sep } from "node:path";
 import { runAgent, tool, StructuredResponsesProvider } from "@future-agi/omega-core";
 
-const OUT = process.argv[2] || "assets/omega-banner.svg";
+// The output path comes from the command line, so it is untrusted: resolve it against the
+// working directory (the repo root) and refuse anything that escapes it or is not an .svg file.
+function safeOutPath(arg) {
+    const root = resolve(process.cwd());
+    const full = resolve(root, arg);
+    if (!full.startsWith(root + sep) || extname(full).toLowerCase() !== ".svg") {
+        console.error(`Refusing to write banner to "${arg}": it must be an .svg file inside ${root}.`);
+        process.exit(1);
+    }
+    return full;
+}
+
+const OUT = safeOutPath(process.argv[2] || "assets/omega-banner.svg");
+const OUT_DISPLAY = relative(process.cwd(), OUT); // for logs and the model: no absolute local paths
 const TRACE_FILE = ".omega/trace.json";
 const JOURNAL_FILE = ".omega/journal.jsonl";
 const MAX_INSIGHT = 118; // what fits on one line of the banner
@@ -234,7 +247,7 @@ const renderBanner = tool({
         if (line.length > MAX_INSIGHT) return { ok: false, error: `Insight is ${line.length} characters; shorten it to ${MAX_INSIGHT} or fewer.` };
         writeBanner(insights, line, modelName);
         rendered = line;
-        return { ok: true, path: OUT };
+        return { ok: true, path: OUT_DISPLAY };
     },
 });
 
@@ -281,9 +294,9 @@ if (apiKey) {
 }
 
 if (rendered) {
-    console.log(`Wrote ${OUT}\nInsight (${modelName}): ${rendered}`);
+    console.log(`Wrote ${OUT_DISPLAY}\nInsight (${modelName}): ${rendered}`);
 } else {
     const line = fallbackInsight(insights.summary);
     writeBanner(insights, line, null);
-    console.log(`Wrote ${OUT}\nInsight (fallback): ${line}`);
+    console.log(`Wrote ${OUT_DISPLAY}\nInsight (fallback): ${line}`);
 }
