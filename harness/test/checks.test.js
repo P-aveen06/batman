@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 import { prepareApp, withApp } from "../lib/checks/app-runner.js";
 import { runHttpCheck } from "../lib/checks/http-runner.js";
 import { runChecks } from "../lib/checks/index.js";
-import { validateChecks } from "../lib/checks/schema.js";
+import { validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
+import { runSelfCheck } from "../lib/checks/self-check.js";
 import { scoreChecks } from "../../evals/planner/scoring.js";
+import { assertProcessStopped } from "./fixtures/assert-process-stopped.js";
 
-const startCmd = `node ${JSON.stringify(fileURLToPath(new URL("./fixtures/check-app.js", import.meta.url)))}`;
+const startCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(fileURLToPath(new URL("./fixtures/check-app.js", import.meta.url)))}`;
 const app = { startCmd, readyPath: "/ready" };
 const check = (steps, id = "AC1", purpose = "reproduces") => ({ id, title: "Check app behavior", type: "http", purpose, steps });
 const get = (path, expect = { status: 200 }) => ({ method: "GET", path, expect });
@@ -25,7 +27,7 @@ test("executes status, bodyHas, nested capture substitution, exact JSON, and uni
         { method: "PATCH", path: "/todos/{{id}}", body: { title: "{{title}}" }, expect: { status: 200, bodyEquals: { title: "example" } } },
         get("/redirect", { status: 302 }),
     ];
-    assert.equal(validateChecks([check(steps)]).valid, true);
+    assert.equal(validateRunnableChecks([check(steps)]).valid, true);
     const result = await withApp(app, (base) => runHttpCheck(check(steps), base));
     assert.equal(result.passed, true, JSON.stringify(result));
     assert.equal(result.steps.length, steps.length);
@@ -72,7 +74,7 @@ test("bodyMatches allows extra object keys, requires equal array lengths and ord
     await withApp(app, async (base) => {
         for (const [body, bodyMatches, passed] of cases) {
             const step = { method: "PATCH", path: "/todos/1", body, expect: { status: 200, bodyMatches } };
-            assert.equal(validateChecks([check([step])]).valid, true);
+            assert.equal(validateRunnableChecks([check([step])]).valid, true);
             const result = await runHttpCheck(check([step]), base);
             assert.equal(result.passed, passed, JSON.stringify(result));
         }
@@ -93,7 +95,7 @@ test("requires a supported purpose on every check and at least one reproduces ch
     }
 });
 
-test("schema rejects UI, external paths, repeat IDs, unknown fields, invalid captures, and empty checks", async () => {
+test("schema rejects mismatched steps, external paths, repeat IDs, unknown fields, invalid captures, and empty checks", async () => {
     const valid = check([get("/ready")]);
     for (const checks of [[], [valid, valid], [{ ...valid, type: "ui" }], [{ ...valid, other: true }],
         [check([])], [check([get("https://example.invalid")])], [check([get("/\\example.invalid")])],
@@ -149,6 +151,23 @@ test("schema only accepts captures from earlier steps in the same check", () => 
     }
 });
 
+test("grounds nested HTTP string assertions in the card or earlier request bodies and paths", () => {
+    const card = { title: "The ERROR is visible", description: "Show the Valid State" };
+    const previous = { ...post, path: "/save/draft", body: { nested: ["Quoted \"title\""] } };
+    const step = get("/result", { status: 200, bodyMatches: { items: ["error", "valid state", true, 42, null] },
+        bodyEquals: { fields: ["quoted \"TITLE\"", "DRAFT"] } });
+    assert.equal(validateChecks([check([previous, step])], card).valid, true);
+
+    const value = "invented message";
+    const rejection = `AC1 step 1: "${value}" is not in the card or an earlier step; assert status and key names instead, or only text the card states.`;
+    const invented = { ...post, body: value, expect: { status: 200, bodyMatches: value, bodyEquals: { nested: [value] } } };
+    assert.deepEqual(validateChecks([check([invented, { ...previous, body: value }])], card).errors, [
+        { path: "$[0].steps[0].expect.bodyMatches", message: rejection },
+        { path: "$[0].steps[0].expect.bodyEquals.nested[0]", message: rejection },
+    ]);
+    assert.equal(validateChecks([check([previous], "AC2"), check([step])], card).valid, false);
+});
+
 test("builds once per revision, starts with fresh state for each check, and stops the process", async (t) => {
     const repoDir = await mkdtemp(join(tmpdir(), "planner-app-"));
     t.after(() => rm(repoDir, { recursive: true, force: true }));
@@ -157,7 +176,9 @@ test("builds once per revision, starts with fresh state for each check, and stop
     const result = await runChecks(checks, config);
     assert.ok(result.every(({ passed }) => passed));
     assert.deepEqual(result[1].steps[0].response.json, []);
-    assert.throws(() => process.kill(result[1].steps[1].response.json.pid, 0), { code: "ESRCH" });
+    const { pid, ppid } = result[1].steps[1].response.json;
+    assert.equal(ppid, process.pid);
+    await assertProcessStopped(pid);
     await prepareApp(config);
     assert.equal(await readFile(join(repoDir, "build.log"), "utf8"), "ib");
     await prepareApp({ ...config, revision: "two" });
@@ -166,6 +187,21 @@ test("builds once per revision, starts with fresh state for each check, and stop
     await assert.rejects(prepareApp(failedBuild), /failed \(9\)/u);
     const failedChecks = await runChecks(checks, failedBuild);
     assert.ok(failedChecks.every(({ passed, steps, error }) => !passed && steps.length === 0 && error.includes("failed (9)")));
+});
+
+test("HTTP self-check explains fresh state for missing data but not an ordinary status mismatch", async () => {
+    const checks = [
+        check([get("/todos", { status: 404 })]),
+        check([get("/todos/1")], "AC2", "regression"),
+        check([get("/todos", { status: 200, bodyMatches: [{ id: 1 }] })], "AC3", "regression"),
+        check([get("/ready", { status: 200, bodyHas: ["id"] })], "AC4", "regression"),
+        check([{ ...get("/todos"), capture: { id: "$[0].id" } }], "AC5"),
+        check([get("/ready", { status: 201 })], "AC6", "regression"),
+    ];
+    const { report, errors } = await runSelfCheck(checks, { appConfig: app }, 1, () => {});
+    assert.deepEqual(errors, report.results.slice(1).map(({ mismatch }) => mismatch));
+    assert.deepEqual(errors.map((message) => message.endsWith("Note: each check starts on a fresh app with no data.")),
+        [true, true, true, true, false]);
 });
 
 test("readiness failures do not execute checks, and callback failures still stop the app", async () => {
@@ -182,19 +218,42 @@ test("readiness failures do not execute checks, and callback failures still stop
         ({ pid } = await (await fetch(`${base}/pid`)).json());
         throw new Error("assertion interrupted");
     }), /assertion interrupted/u);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    await assertProcessStopped(pid);
+});
+
+test("reports invalid start commands and failed spawns without waiting for an exit", async () => {
+    for (const startCmd of ["", "\"\"", "node \"unfinished", "node trailing\\"]) {
+        await assert.rejects(withApp({ ...app, startCmd }, () => assert.fail()), /valid quoting and escapes/u);
+    }
+    await assert.rejects(withApp({ ...app, startCmd: "./no-such-app" }, () => assert.fail()), /spawn .* ENOENT/u);
+});
+
+test("allows two seconds for SIGTERM before killing an uncooperative app", async (t) => {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-app-"));
+    t.after(() => rm(repoDir, { recursive: true, force: true }));
+    const pidFile = "pid log $PORT.txt";
+    const config = { ...app, repoDir, startCmd: `${startCmd} ignore-term '${pidFile}'` };
+    let stopping;
+    const { pid } = await withApp(config, async (base) => {
+        const ids = await (await fetch(`${base}/pid`)).json();
+        stopping = performance.now();
+        return ids;
+    });
+    assert.ok(performance.now() - stopping >= 1_950, "SIGKILL was sent before the grace period ended");
+    assert.equal(await readFile(join(repoDir, pidFile), "utf8"), `${pid}\nSIGTERM\n`);
+    await assertProcessStopped(pid);
 });
 
 test("eval HTTP scoring treats stalled response bodies as runner errors, not reproduction", async () => {
     const checks = [check([get("/pid"), get("/hang-body", { status: 404 })])];
-    const config = { ...app, startCmd: `exec ${startCmd}`, requestTimeoutMs: 100 };
+    const config = { ...app, requestTimeoutMs: 100 };
     const { passed, buggy, corrected } = await scoreChecks({ expected: { needsHuman: false } }, checks, config, config);
     assert.equal(passed, false);
     for (const [{ steps: [first, stalled] }] of [buggy, corrected]) {
         assert.equal(stalled.detail, "Request timed out after 100 ms.");
         assert.equal(stalled.passed, false);
         assert.equal(stalled.assertionFailed, undefined);
-        assert.throws(() => process.kill(first.response.json.pid, 0), { code: "ESRCH" });
+        await assertProcessStopped(first.response.json.pid);
     }
 });
 
@@ -220,6 +279,5 @@ test("eval HTTP scoring requires each purpose to match on baseline and every che
     assert.equal((await scoreChecks(testCase, checks, fixed, fixed)).passed, false);
     assert.equal((await scoreChecks(testCase, checks, { ...app, startCmd: `${startCmd} exit` }, fixed)).passed, false);
     assert.equal((await scoreChecks(testCase, [])).passed, false);
-    assert.equal(await scoreChecks({ ...testCase, requires: "ui" }), "skipped (ui runner not built)");
     assert.equal(await scoreChecks({ expected: { needsHuman: true } }), "skipped (needs human input)");
 });

@@ -1,11 +1,12 @@
 import { prepareApp, withApp } from "./app-runner.js";
 import { runHttpCheck } from "./http-runner.js";
-import { validateChecks } from "./schema.js";
+import { validateRunnableChecks } from "./schema.js";
+import { openUiBrowser, runUiCheck } from "./ui-runner.js";
 
-const runnerError = (id, error) => ({ id, passed: false, steps: [], error });
+const runnerError = ({ id, type }, error) => ({ id, type, passed: false, steps: [], error });
 
-export async function runCheckSuite(checks, appConfig) {
-    const validation = validateChecks(checks);
+export async function runCheckSuite(checks, appConfig, { launchBrowser } = {}) {
+    const validation = validateRunnableChecks(checks);
     if (!validation.valid) {
         throw new Error(`Invalid acceptance checks: ${JSON.stringify(validation.errors)}`);
     }
@@ -13,7 +14,7 @@ export async function runCheckSuite(checks, appConfig) {
     try {
         await prepareApp(appConfig);
     } catch (error) {
-        const results = checks.map(({ id }) => runnerError(id, error.message));
+        const results = checks.map((check) => runnerError(check, error.message));
         return { results, buildMs: performance.now() - building, startMs: 0, buildFailed: true };
     }
     const buildMs = performance.now() - building;
@@ -21,30 +22,41 @@ export async function runCheckSuite(checks, appConfig) {
     const results = [];
     let startMs = 0;
     let appError;
-    for (const check of checks) {
-        if (appError !== undefined) {
-            results.push(runnerError(check.id, `Not run: ${appError}`));
-            continue;
-        }
-        let ready = false;
-        const run = (baseUrl) => {
-            ready = true;
-            return runHttpCheck(check, baseUrl, { requestTimeoutMs });
-        };
-        try {
-            results.push(await withApp(appConfig, run, (durationMs) => { startMs += durationMs; }));
-        } catch (error) {
-            if (!ready) {
-                appError = error.message;
+    let browserLaunch;
+    let browser;
+    try {
+        for (const check of checks) {
+            if (appError !== undefined) {
+                results.push(runnerError(check, `Not run: ${appError}`));
+                continue;
             }
-            results.push(runnerError(check.id, error.message));
+            let ready = false;
+            const run = async (baseUrl) => {
+                ready = true;
+                if (check.type === "http") {
+                    return runHttpCheck(check, baseUrl, { requestTimeoutMs });
+                }
+                browserLaunch ??= openUiBrowser(launchBrowser);
+                browser = await browserLaunch;
+                return runUiCheck(check, baseUrl, browser);
+            };
+            try {
+                results.push(await withApp(appConfig, run, (durationMs) => { startMs += durationMs; }));
+            } catch (error) {
+                if (!ready) {
+                    appError = error.message;
+                }
+                results.push(runnerError(check, error.message));
+            }
         }
+    } finally {
+        await browser?.close();
     }
     return { results, buildMs, startMs, buildFailed: false, appError };
 }
 
-export async function runChecks(checks, appConfig) {
-    return (await runCheckSuite(checks, appConfig)).results;
+export async function runChecks(checks, appConfig, options) {
+    return (await runCheckSuite(checks, appConfig, options)).results;
 }
 
 export function matchesBaseline({ purpose }, result) {

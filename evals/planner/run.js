@@ -59,7 +59,9 @@ export async function evalRepeat(testCase, repeat, context) {
     const layer2 = await scoreChecks(testCase, result?.acceptanceChecks, baseline, fixed).catch((failure) => ({ passed: false, detail: failure.message }));
     return {
         case: id, repeat, plannerVersion: PLANNER_VERSION,
+        plan: result?.plan ?? null,
         acceptanceChecks: result?.acceptanceChecks ?? null,
+        checkTypes: [...new Set(result?.acceptanceChecks.map(({ type }) => type))],
         selfCheck: result ? {
             status: result.selfCheck.status, rounds: result.selfCheck.rounds ?? 0,
             ...(result.selfCheck.reason === undefined ? {} : { reason: result.selfCheck.reason }),
@@ -75,7 +77,7 @@ export async function evalRepeat(testCase, repeat, context) {
 async function runCase(testCase, context) {
     const { baseline, cache, repeats } = context;
     const id = testCase.card.id;
-    const fixed = testCase.requires === "ui" || testCase.expected.needsHuman ? null :
+    const fixed = testCase.expected.needsHuman ? null :
         await prepareFixedSample(baseline, cache, id, join(DIR, "fixes", `${id}.patch`));
     try {
         const runs = [];
@@ -97,10 +99,11 @@ function selfCheckLabel(report) {
 
 function printResults(cases, resultsPath, eventsPath) {
     console.table(cases.flatMap(({ runs }) => runs.map((run) => {
-        const httpResult = run.layer2.passed ? "pass" : "fail";
+        const checkResult = run.layer2.passed ? "pass" : "fail";
         return {
             case: run.case, repeat: run.repeat, plan: run.layer1.passed ? "pass" : "fail",
-            HTTP: typeof run.layer2 === "string" ? run.layer2 : httpResult,
+            checks: typeof run.layer2 === "string" ? run.layer2 : checkResult,
+            "check types": run.checkTypes.join(", ") || "—",
             "self-check": selfCheckLabel(run.selfCheck),
             scores: Object.values(run.layer3 ?? {}).map(({ score }) => score.toFixed(2)).join(" / "),
             turns: run.turns, tools: run.toolCalls, tokens: run.tokens?.totalTokens ?? "—",

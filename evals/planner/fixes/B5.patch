@@ -1,0 +1,16 @@
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index 28e5242..52ac256 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -64,7 +64,10 @@ export default function App() {
+     }
+ 
+     function remove(id) {
+-        return runChange(() => api.deleteTodo(id));
++        return runChange(async () => {
++            await api.deleteTodo(id);
++            setTodos((items) => items.filter((todo) => todo.id !== id));
++        });
+     }
+ 
+     const disabled = loading || pending;

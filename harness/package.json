@@ -3,7 +3,8 @@
     "private": true,
     "type": "module",
     "dependencies": {
-        "@future-agi/omega-core": "^1.4.2"
+        "@future-agi/omega-core": "^1.4.2",
+        "playwright": "^1.66.1"
     },
     "scripts": {
         "test": "node --test \"test/**/*.test.js\"",

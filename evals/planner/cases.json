@@ -16,13 +16,11 @@
     },
     {
         "card": { "id": "B4", "kind": "bug", "title": "Count only remaining items", "description": "\"Items left\" counts completed todos too." },
-        "expected": { "file": "web/src/App.jsx", "lines": [90, 90], "needsHuman": false },
-        "requires": "ui"
+        "expected": { "file": "web/src/App.jsx", "lines": [90, 90], "needsHuman": false }
     },
     {
         "card": { "id": "B5", "kind": "bug", "title": "Remove deleted todos from the screen", "description": "A deleted todo stays on screen until the page is refreshed." },
-        "expected": { "file": "web/src/App.jsx", "lines": [66, 68], "needsHuman": false },
-        "requires": "ui"
+        "expected": { "file": "web/src/App.jsx", "lines": [66, 68], "needsHuman": false }
     },
     {
         "card": { "id": "N1", "kind": "feature", "title": "Make the app better" },

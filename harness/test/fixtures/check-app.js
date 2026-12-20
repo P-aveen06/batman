@@ -10,6 +10,9 @@ if (mode === "exit") {
 if (process.argv[3] !== undefined) {
     appendFileSync(process.argv[3], `${process.pid}\n`);
 }
+if (mode === "ignore-term") {
+    process.on("SIGTERM", () => appendFileSync(process.argv[3], "SIGTERM\n"));
+}
 if (mode === "never-listen") {
     // Fail eventually if the runner does not enforce its deadline.
     await pause(5_000);
@@ -25,7 +28,7 @@ async function readJson(request) {
 }
 
 let todo;
-createServer(async (request, response) => {
+async function handleRequest(request, response) {
     const send = (status, body) => {
         response.writeHead(status, { "content-type": "application/json" });
         response.end(JSON.stringify(body));
@@ -34,7 +37,7 @@ createServer(async (request, response) => {
         return send(mode === "unready" ? 503 : 200, { ready: true });
     }
     if (request.url === "/pid") {
-        return send(200, { pid: process.pid });
+        return send(200, { pid: process.pid, ppid: process.ppid });
     }
     if (request.url === "/hang") {
         return;
@@ -61,4 +64,21 @@ createServer(async (request, response) => {
         return send(200, [{ id: 1 }, { id: 1 }]);
     }
     return send(404, { error: "missing" });
+}
+
+createServer((request, response) => {
+    if (request.url !== "/ui") {
+        return handleRequest(request, response);
+    }
+    response.writeHead(200, { "content-type": "text/html" });
+    return response.end(`<!doctype html>
+        <h1>Todo list</h1>
+        <label>New todo <input></label>
+        <button>Add</button>
+        <p></p>
+        <script>
+            document.querySelector('button').onclick = () => {
+                document.querySelector('p').textContent = document.querySelector('input').value;
+            };
+        </script>`);
 }).listen(Number(process.env.PORT), "127.0.0.1");

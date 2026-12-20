@@ -22,14 +22,11 @@ export function scorePlan(plan, expected) {
 }
 
 export async function scoreChecks(testCase, checks, baseline, fixed) {
-    if (testCase.requires === "ui") {
-        return "skipped (ui runner not built)";
-    }
     if (testCase.expected.needsHuman) {
         return "skipped (needs human input)";
     }
     if (!checks?.length) {
-        return { passed: false, detail: "No valid HTTP checks to run." };
+        return { passed: false, detail: "No valid acceptance checks to run." };
     }
     if (!checks.some(({ purpose }) => purpose === "reproduces")) {
         return { passed: false, detail: "No reproduces check to run." };

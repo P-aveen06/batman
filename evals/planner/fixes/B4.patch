@@ -1,0 +1,21 @@
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index 28e5242..5eda211 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -69,6 +69,7 @@ export default function App() {
+ 
+     const disabled = loading || pending;
+     const visibleTodos = todos.filter((todo) => matchesFilter(todo, filter));
++    const remaining = todos.filter((todo) => !todo.done).length;
+ 
+     return (
+         <main className="todo-panel">
+@@ -87,7 +88,7 @@ export default function App() {
+                     />
+                 ))}
+             </ul>
+-            <footer>{todos.length} {todos.length === 1 ? "item" : "items"} left</footer>
++            <footer>{remaining} {remaining === 1 ? "item" : "items"} left</footer>
+         </main>
+     );
+ }

@@ -23,7 +23,7 @@ const expect = objectSchema({
 }, ["status"]);
 
 const capturePath = { ...text, pattern: "^(?:\\$|\\$?\\.[\\w-]+|[\\w-]+)(?:(?:\\.[\\w-]+)|(?:\\[\\d+\\]))*$" };
-const step = objectSchema({
+const httpStep = objectSchema({
     method: { enum: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] },
     // Check the path format alongside templates so both errors can name the check and step.
     path: { ...text, description: "A local HTTP path starting with /." },
@@ -32,13 +32,25 @@ const step = objectSchema({
     capture: dataObject("^[A-Za-z_][A-Za-z0-9_]*$", capturePath),
 }, ["method", "path", "expect"]);
 
-export const acceptanceChecksSchema = arraySchema(objectSchema({
+const uiAction = (action, properties) => objectSchema({ action: { const: action }, ...properties });
+const uiStep = { anyOf: [
+    uiAction("goto", { path: { ...text, pattern: LOCAL_PATH.source } }),
+    uiAction("fill", { label: text, value: { type: "string" } }),
+    uiAction("click", { role: text, name: text }),
+    uiAction("expectText", { text }),
+    uiAction("expectNoText", { text }),
+    uiAction("reload"),
+] };
+
+const checkSchema = (type, step) => objectSchema({
     id: { type: "string", pattern: "^AC[1-9]\\d*$" },
     title: text,
-    type: { const: "http" },
+    type: { const: type },
     purpose: { enum: ["reproduces", "regression"] },
     steps: arraySchema(step, { minItems: 1 }),
-}), {
+});
+
+export const acceptanceChecksSchema = arraySchema({ anyOf: [checkSchema("http", httpStep), checkSchema("ui", uiStep)] }, {
     minItems: 1, maxItems: 6,
     contains: { properties: { purpose: { const: "reproduces" } }, required: ["purpose"] },
 });
@@ -87,7 +99,7 @@ function bodyHasErrors(items, stepPath, label) {
     }]);
 }
 
-function checkErrors(check, index) {
+function httpErrors(check, index) {
     const errors = [];
     const captures = new Set();
     for (const [stepIndex, { path, body, capture, expect }] of check.steps.entries()) {
@@ -106,14 +118,58 @@ function checkErrors(check, index) {
     return errors;
 }
 
-export function validateChecks(checks) {
+// The runner also accepts already-authored suites for which it has no card.
+export function validateRunnableChecks(checks) {
     const result = validateAgainstSchema(checks, acceptanceChecksSchema);
     if (!result.valid) {
         return result;
     }
-    const errors = checks.flatMap(checkErrors);
+    const errors = checks.flatMap((check, index) => check.type === "http" ? httpErrors(check, index) : []);
     if (new Set(checks.map(({ id }) => id)).size !== checks.length) {
         errors.push({ path: "$", message: "Acceptance check IDs must be unique." });
     }
+    return { valid: errors.length === 0, errors };
+}
+
+function* stringValues(value, path) {
+    if (typeof value === "string") {
+        yield { path, value };
+    } else if (value !== null && typeof value === "object") {
+        for (const [key, item] of Object.entries(value)) {
+            const location = Array.isArray(value) ? `[${key}]` : `.${key}`;
+            yield* stringValues(item, `${path}${location}`);
+        }
+    }
+}
+
+function assertedStrings(expect, path) {
+    return ["bodyMatches", "bodyEquals"].flatMap((field) => [...stringValues(expect[field], `${path}.expect.${field}`)]);
+}
+
+function groundingErrors(check, index, cardText) {
+    const sources = [...cardText];
+    const errors = [];
+    for (const [stepIndex, step] of check.steps.entries()) {
+        for (const { path, value } of assertedStrings(step.expect, `$[${index}].steps[${stepIndex}]`)) {
+            if (!sources.some((source) => source.includes(value.toLowerCase()))) {
+                errors.push({
+                    path,
+                    message: `${check.id} step ${stepIndex + 1}: ${JSON.stringify(value)} is not in the card or an earlier step; assert status and key names instead, or only text the card states.`,
+                });
+            }
+        }
+        const fromStep = [step.path, JSON.stringify(step.body), ...Array.from(stringValues(step.body, ""), ({ value }) => value)];
+        sources.push(...fromStep.filter((value) => value !== undefined).map((value) => value.toLowerCase()));
+    }
+    return errors;
+}
+
+export function validateChecks(checks, { title = "", description = "" } = {}) {
+    const result = validateRunnableChecks(checks);
+    if (!result.valid) {
+        return result;
+    }
+    const cardText = [title.toLowerCase(), description.toLowerCase()];
+    const errors = checks.flatMap((check, index) => check.type === "http" ? groundingErrors(check, index, cardText) : []);
     return { valid: errors.length === 0, errors };
 }

@@ -1,3 +1,5 @@
+import { describeUiStep } from "./checks/ui-runner.js";
+
 const RULES = [
     "- No git writes.",
     "- No new dependencies unless the card asks for them.",
@@ -11,7 +13,10 @@ export function renderBrief(plan, card, attempt) {
     const cause = plan.rootCause;
     const rootCause = cause ? `\`${cause.file}:${cause.lines.join("-")}\` — ${cause.explanation}` : "Not identified.";
     const checks = (plan.acceptanceChecks ?? []).map((check) => {
-        const steps = check.steps.map((step) => `    - \`${JSON.stringify(step)}\``).join("\n");
+        const steps = check.steps.map((step) => {
+            const description = check.type === "ui" ? describeUiStep(step) : `\`${JSON.stringify(step)}\``;
+            return `    - ${description}`;
+        }).join("\n");
         return `${check.id}: ${check.title} (${check.type}, ${check.purpose})\n${steps}`;
     });
     const needsHuman = plan.needsHuman.value ? `\n\nNeeds human input: ${plan.needsHuman.reason}` : "";

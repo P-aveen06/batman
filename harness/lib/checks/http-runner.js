@@ -160,5 +160,5 @@ export async function runHttpCheck(check, baseUrl, { requestTimeoutMs = REQUEST_
             break;
         }
     }
-    return { id: check.id, passed: steps.every(({ passed }) => passed), steps };
+    return { id: check.id, type: check.type, passed: steps.every(({ passed }) => passed), steps };
 }
