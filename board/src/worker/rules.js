@@ -1,4 +1,5 @@
 import { COLUMN_TITLES } from "../columns.js";
+import { isOutOfTries } from "../task-state.js";
 
 export const CLAIM_ORDER = ["build", "validation", "in_pr"];
 export const COLUMNS = ["todo", ...CLAIM_ORDER, "on_hold"];
@@ -42,8 +43,14 @@ function hold(task, runStatus = "paused") {
 
 function moveToTodo(task) {
     if (task.run_status === "running") return refused("Cannot move a running task to To Do");
-    const kind = task.column === "on_hold" && task.held_from === "todo" ? "resume" : "moved";
-    return enter("todo", kind, { attempt: 0, held_from: null });
+    return enter("todo", "moved", { attempt: 0, held_from: null, run_number: task.run_number + 1 });
+}
+
+export function retryWithNotes(task) {
+    if (!isOutOfTries(task)) return refused("Only cards on hold and out of tries can retry with notes");
+    return startBuild(task, "retry_with_notes", {
+        attempt: task.attempt + 1, retry_limit: task.retry_limit + 1, held_from: null,
+    });
 }
 
 export function manualMove(task, to) {

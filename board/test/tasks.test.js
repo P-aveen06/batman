@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { call, create, expectJson, move, setTime, useBoard } from "./support.js";
+import { call, claim, create, expectJson, move, result, setTime, useBoard } from "./support.js";
 
 useBoard();
 
@@ -11,10 +11,12 @@ test("creates, patches, and lists cards with dense positions in both reorder dir
     const first = await create("First", { description: "Details", autopilot: true });
     const second = await create("Second");
     const third = await create("Third");
-    expect(first).toMatchObject({ column: "todo", position: 1, autopilot: true, run_status: "idle", attempt: 0, retry_limit: 3 });
+    expect(first).toMatchObject({
+        column: "todo", position: 1, autopilot: true, run_status: "idle", attempt: 0, retry_limit: 3, run_number: 1,
+    });
     expect(second).toMatchObject({ position: 2, description: "", autopilot: false, acceptance_checks: [] });
     expect(await findTasks()).toEqual({
-        todo: [first, second, third].map((task) => ({ ...task, last_gate: null })),
+        todo: [first, second, third].map((task) => ({ ...task, last_gate: null, stalled: false, stalled_since: null })),
         build: [], validation: [], in_pr: [], on_hold: [],
     });
 
@@ -87,13 +89,67 @@ test("records a created event when a card is posted", async () => {
 test("returns newest events first, including comments and holds", async () => {
     const task = await create("Event history");
     await expectJson(move(task.id, "on_hold"), 200);
-    await expectJson(move(task.id, "todo"), 200);
+    expect(await expectJson(move(task.id, "todo"), 200)).toMatchObject({ attempt: 0, run_status: "idle", run_number: 2 });
     const text = "A comment\nwith two lines";
     const comment = await expectJson(call(`/tasks/${task.id}/comments`, { method: "POST", body: { text } }), 201);
     expect(comment).toMatchObject({ actor: "paveen", kind: "comment", summary: "A comment with two lines", details: { text } });
     const timeline = await expectJson(call(`/tasks/${task.id}/events`), 200);
-    expect(timeline.map(({ kind }) => kind)).toEqual(["comment", "resume", "hold", "created"]);
+    expect(timeline.map(({ kind }) => kind)).toEqual(["comment", "moved", "hold", "created"]);
     expect(timeline[0]).toEqual(comment);
+    expect(timeline[1].details).toEqual({ from: "on_hold", to: "todo", run_number_before: 1, run_number: 2 });
+});
+
+const retry = (id, body, overrides) => call(`/tasks/${id}/retry`, { method: "POST", body, overrides });
+
+async function useUpTries() {
+    const task = await create("Retry limit", { autopilot: true });
+    await expectJson(move(task.id, "build"), 200);
+    for (let attempt = 1; attempt <= task.retry_limit; attempt++) {
+        await expectJson(result(await expectJson(claim(), 200), "done", { branch: "nightshift/old" }), 200);
+        await expectJson(result(await expectJson(claim(), 200), "red"), 200);
+    }
+    return task.id;
+}
+
+test("rejects retry if the card is not out of tries on hold", async () => {
+    const task = await create("Not out of tries");
+    expect(await expectJson(retry(task.id, { notes: "Try this" }), 409))
+        .toEqual({ error: "Only cards on hold and out of tries can retry with notes" });
+    await expectJson(move(task.id, "on_hold"), 200);
+    await expectJson(retry(task.id, { notes: "Try this" }), 409);
+});
+
+test("validates retry notes and uses the same daily quota as a Build move", async () => {
+    const id = await useUpTries();
+    for (const notes of [undefined, "   ", 12, "x".repeat(4001)]) {
+        expect(await expectJson(retry(id, { notes }), 400)).toEqual({ error: "Invalid notes" });
+    }
+    expect(await expectJson(retry(id, { notes: "Try this" }, { RUN_LIMIT_PER_DAY: "1" }), 429))
+        .toEqual({ error: "1 of 1 runs used today" });
+    expect((await findTasks()).on_hold[0]).toMatchObject({ id, run_status: "needs_you", attempt: 3, retry_limit: 3 });
+    expect((await usage()).used).toBe(1);
+    const entries = await expectJson(call(`/tasks/${id}/events`), 200);
+    expect(entries.some(({ kind }) => kind === "retry_with_notes")).toBe(false);
+});
+
+test("queues one extra try at the bottom of Build, keeping the branch and logging trimmed notes", async () => {
+    const id = await useUpTries();
+    const queued = await create("Already queued");
+    await expectJson(move(queued.id, "build"), 200);
+    const notes = "Use the old branch\nand fix the test";
+    expect(await expectJson(retry(id, { notes: `  ${notes}\n` }), 200)).toMatchObject({
+        id, column: "build", position: 2, run_status: "queued", attempt: 4, retry_limit: 4,
+        held_from: null, branch: "nightshift/old", run_number: 1,
+    });
+    expect(listIds((await findTasks()).build)).toEqual([[queued.id, 1], [id, 2]]);
+    expect((await usage()).used).toBe(3);
+    const [entry] = await expectJson(call(`/tasks/${id}/events`), 200);
+    expect(entry).toMatchObject({
+        actor: "paveen", kind: "retry_with_notes", summary: "Retry with my notes (attempt 4 of 4)", details: { notes },
+    });
+    await expectJson(retry(id, { notes }), 409);
+    expect(await expectJson(move(id, "todo"), 200)).toMatchObject({ attempt: 0, run_number: 2 });
+    expect(await expectJson(move(id, "todo"), 200)).toMatchObject({ run_number: 2 });
 });
 
 test.each([undefined, "", "0", "-1", "1.5", " 10 ", "Infinity", "9999999999999999999", 10])(

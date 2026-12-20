@@ -1,6 +1,6 @@
 import { COLUMN_TITLES } from "../../columns.js";
 import * as db from "../db.js";
-import { COLUMNS, manualMove, runDay, runLimitError } from "../rules.js";
+import { COLUMNS, manualMove, retryWithNotes, runDay, runLimitError } from "../rules.js";
 import {
     HttpError, MAX_WRITE_ATTEMPTS, json, nonBlank, notFound, oneLine, optional,
     positiveInteger, readInput, text, writeConflict,
@@ -12,9 +12,9 @@ const taskFields = {
     autopilot: optional((value) => typeof value === "boolean"),
 };
 
-async function list({ database }) {
+async function list({ database, now }) {
     const columns = Object.fromEntries(COLUMNS.map((column) => [column, []]));
-    for (const task of await db.listTasks(database)) columns[task.column].push(task);
+    for (const task of await db.listTasks(database, now)) columns[task.column].push(task);
     return json(columns);
 }
 
@@ -66,25 +66,41 @@ function moveEvent(task, change) {
     let summary = `${from} → ${to}`;
     if (kind === "moved") summary = `Moved from ${COLUMN_TITLES[from]} to ${COLUMN_TITLES[to]}`;
     if (kind === "hold_requested") summary = `Hold requested in ${from}`;
-    return { actor, kind, summary, details: { from, to } };
+    const details = { from, to };
+    if (change.run_number !== undefined) {
+        details.run_number_before = task.run_number;
+        details.run_number = change.run_number;
+    }
+    return { actor, kind, summary, details };
 }
 
-async function move(context, id) {
-    const { database, request, now } = context;
-    const { to, position } = await readInput(request, {
-        to: (value) => COLUMNS.includes(value), position: optional(positiveInteger),
-    });
+async function transition(context, id, decide, makeEvent, position) {
+    const { database, now } = context;
     for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
         const task = await db.getTask(database, id);
         if (!task) throw notFound();
-        const change = manualMove(task, to);
+        const change = decide(task);
         if (change.error) throw new HttpError(change.status, change.error);
         const quota = change.countRun ? dailyQuota(context) : null;
         if (quota) await ensureAllowance(database, quota);
-        const saved = await db.commitTransition(database, task, change, moveEvent(task, change), { now, quota, position });
+        const saved = await db.commitTransition(database, task, change, makeEvent(task, change), { now, quota, position });
         if (saved.task) return json(saved.task);
     }
     throw writeConflict();
+}
+
+async function move(context, id) {
+    const { to, position } = await readInput(context.request, {
+        to: (value) => COLUMNS.includes(value), position: optional(positiveInteger),
+    });
+    return transition(context, id, (task) => manualMove(task, to), moveEvent, position);
+}
+
+async function retry(context, id) {
+    const { notes } = await readInput(context.request, { notes: (value) => nonBlank(value) && value.trim().length <= 4000 });
+    return transition(context, id, retryWithNotes, (_task, { kind, attempt, retry_limit }) => ({
+        actor, kind, summary: `Retry with my notes (attempt ${attempt} of ${retry_limit})`, details: { notes: notes.trim() },
+    }));
 }
 
 export const taskRoutes = [
@@ -94,5 +110,6 @@ export const taskRoutes = [
     ["GET", /^\/api\/tasks\/([^/]+)\/events$/, events],
     ["POST", /^\/api\/tasks\/([^/]+)\/comments$/, comment],
     ["POST", /^\/api\/tasks\/([^/]+)\/move$/, move],
+    ["POST", /^\/api\/tasks\/([^/]+)\/retry$/, retry],
     ["GET", /^\/api\/usage$/, usage],
 ];

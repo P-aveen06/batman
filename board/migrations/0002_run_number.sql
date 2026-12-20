@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN run_number INTEGER NOT NULL DEFAULT 1 CHECK (run_number >= 1);

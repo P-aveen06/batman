@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import { call, claim, create, expectJson, harness, move, result, setTime, useBoard } from "./support.js";
 
@@ -20,6 +21,7 @@ test("requires the harness token on every harness route, even when no secret is 
     for (const path of ["/claim", "/tasks/id/heartbeat", "/tasks/id/events", "/tasks/id/result"]) {
         expect(await expectJson(harness(path, { auth: false }), 401)).toEqual({ error: "Unauthorized" });
     }
+    await expectJson(harness("/tasks/id/acceptance-checks", { method: "PUT", auth: false }), 401);
     await expectJson(harness("/claim", { auth: "wrong" }), 401);
     await expectJson(harness("/claim", { overrides: { HARNESS_TOKEN: undefined } }), 401);
     expect((await claim()).status).toBe(204);
@@ -49,20 +51,105 @@ test("claims in stage priority and position order, skipping cards with live leas
 test("extends leases and reclaims at expiry with a new epoch", async () => {
     setTime("2026-12-19T12:00:00.000Z");
     const task = await queue("Lease recovery");
+    expect((await board()).build[0]).toMatchObject({ stalled: false, stalled_since: null });
     const first = await picked();
     expect(first.lease).toMatchObject({ task_id: task.id, expires_at: "2026-12-19T12:05:00.000Z" });
     setTime("2026-12-19T12:01:00.000Z");
     expect(await expectJson(heartbeat(first), 200)).toEqual({ hold_requested: false });
     setTime("2026-12-19T12:05:59.999Z");
     expect((await claim()).status).toBe(204);
+    expect((await board()).build[0].stalled).toBe(false);
     setTime("2026-12-19T12:06:00.000Z");
+    expect((await board()).build[0]).toMatchObject({ stalled: true, stalled_since: "2026-12-19T12:06:00.000Z" });
     await expectJson(heartbeat(first), 409);
     const reclaimed = await expectJson(claim("replacement"), 200);
     expect(reclaimed.lease).toMatchObject({ task_id: task.id, holder: "replacement", expires_at: "2026-12-19T12:11:00.000Z" });
     expect(reclaimed.lease.epoch_id).not.toBe(first.lease.epoch_id);
+    expect((await board()).build[0].stalled).toBe(false);
     await expectJson(heartbeat(first), 409);
     await expectJson(result(first, "done"), 409);
     await done(reclaimed);
+});
+
+test("marks a running card with no lease as stalled and can reclaim it", async () => {
+    const task = await queue("Missing lease");
+    await picked();
+    await env.DB.prepare("DELETE FROM leases WHERE task_id = ?").bind(task.id).run();
+    expect((await board()).build[0]).toMatchObject({ stalled: true, stalled_since: null });
+    expect((await picked()).task.id).toBe(task.id);
+    expect((await board()).build[0].stalled).toBe(false);
+});
+
+test("reclaims expired running cards by expiry before queued Build cards", async () => {
+    setTime("2026-12-19T12:00:00.000Z");
+    const validation = await queue("Validation crashed");
+    await done(await picked());
+    const oldest = await picked();
+    setTime("2026-12-19T12:01:00.000Z");
+    const build = await queue("Build crashed");
+    await picked();
+    const queued = await queue("Build waiting");
+    setTime("2026-12-19T12:06:00.000Z");
+    const reclaimed = await picked();
+    expect(reclaimed.lease).toMatchObject({ task_id: validation.id, job: "validation" });
+    expect(reclaimed.lease.epoch_id).not.toBe(oldest.lease.epoch_id);
+    expect((await picked()).task.id).toBe(build.id);
+    expect((await picked()).task.id).toBe(queued.id);
+});
+
+test("checks any supplied event epoch, including on replay, while allowing token-only calls", async () => {
+    const task = await queue("Event lease");
+    const { lease } = await picked();
+    const path = `/tasks/${task.id}/events`;
+    const body = { kind: "plan", summary: "Plan", actor: "planner", idempotency_key: "event:lease" };
+    for (const epoch of ["wrong", ""]) await expectJson(harness(path, { body, epoch }), 409);
+    expect(await expectJson(harness(path, { body, epoch: lease.epoch_id }), 200)).toMatchObject(body);
+    setTime(lease.expires_at);
+    await expectJson(harness(path, { body, epoch: lease.epoch_id }), 409);
+    expect(await expectJson(harness(path, { body }), 200)).toMatchObject(body);
+});
+
+function setChecks(id, checks, epoch, key = "planner:acceptance") {
+    return harness(`/tasks/${id}/acceptance-checks`, { method: "PUT", epoch, body: { checks, idempotency_key: key } });
+}
+
+test("requires a live epoch and validates acceptance check object count and UTF-8 size", async () => {
+    const task = await queue("Validate checks");
+    const { lease } = await picked();
+    await expectJson(setChecks(task.id, []), 409);
+    await expectJson(setChecks(task.id, [], "wrong"), 409);
+    const badChecks = [undefined, null, {}, [null], ["manual"], [[]], Array.from({ length: 21 }, () => ({})),
+        [{ text: "é".repeat(1020) }]];
+    for (const checks of badChecks) await expectJson(setChecks(task.id, checks, lease.epoch_id), 400);
+    await expectJson(setChecks(task.id, [], lease.epoch_id, " "), 400);
+    setTime(lease.expires_at);
+    await expectJson(setChecks(task.id, [], lease.epoch_id), 409);
+    expect((await board()).build[0].acceptance_checks).toEqual([]);
+});
+
+test("stores and logs acceptance checks once without releasing the lease", async () => {
+    const task = await queue("Save checks");
+    const claimed = await picked();
+    const epoch = claimed.lease.epoch_id;
+    const checks = [
+        { kind: "manual", text: "Review the board" },
+        { kind: "http", method: "POST", path: "/api/todos", body: {}, expect_status: 400 },
+    ];
+    const [entry, replay] = await Promise.all([
+        expectJson(setChecks(task.id, checks, epoch), 200), expectJson(setChecks(task.id, checks, epoch), 200),
+    ]);
+    expect(entry).toMatchObject({ task_id: task.id, kind: "acceptance_checks", actor: "harness", summary: "Planner set 2 acceptance checks" });
+    expect(replay).toEqual(entry);
+    expect(await expectJson(setChecks(task.id, [], epoch), 200)).toEqual(entry);
+    expect((await board()).build[0].acceptance_checks).toEqual(checks);
+    const timeline = await expectJson(call(`/tasks/${task.id}/events`), 200);
+    expect(timeline.filter(({ kind }) => kind === "acceptance_checks")).toEqual([entry]);
+    await expectJson(heartbeat(claimed), 200);
+    const max = Array.from({ length: 20 }, () => ({ text: "x".repeat(2037) }));
+    await expectJson(setChecks(task.id, max, epoch, "planner:max"), 200);
+    expect((await board()).build[0].acceptance_checks).toEqual(max);
+    await expectJson(setChecks(task.id, [], epoch, "planner:clear"), 200);
+    expect((await board()).build[0].acceptance_checks).toEqual([]);
 });
 
 test("returns stored harness events for repeated keys without inserting duplicates", async () => {
@@ -114,7 +201,9 @@ test("allows manual advancement on green but advances fixes and caps retries wit
     await expectJson(result(await picked(), "red"), 200);
     expect((await board()).on_hold[0]).toMatchObject({ id: task.id, attempt: 3, held_from: "validation", run_status: "needs_you" });
     expect((await expectJson(call("/usage"), 200)).used).toBe(1);
-    expect(await expectJson(move(task.id, "todo"), 200)).toMatchObject({ attempt: 0, run_status: "idle" });
+    expect(await expectJson(move(task.id, "todo"), 200)).toMatchObject({ attempt: 0, run_status: "idle", run_number: 2 });
+    const [moved] = await expectJson(call(`/tasks/${task.id}/events`), 200);
+    expect(moved).toMatchObject({ kind: "moved", details: { from: "on_hold", to: "todo", run_number_before: 1, run_number: 2 } });
 
     await expectJson(move(task.id, "build"), 200);
     await done(await picked());

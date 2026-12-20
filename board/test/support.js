@@ -28,7 +28,7 @@ export function useBoard() {
 export function call(path, { method = "GET", body, auth, epoch, overrides, raw } = {}) {
     const headers = new Headers();
     if (auth) headers.set("Authorization", `Bearer ${auth === true ? bindings.HARNESS_TOKEN : auth}`);
-    if (epoch) headers.set("X-Lease-Epoch", epoch);
+    if (epoch !== undefined) headers.set("X-Lease-Epoch", epoch);
     const request = new Request(`https://board.test/api${path}`, { method, headers, body: raw ?? JSON.stringify(body) });
     return worker.fetch(request, { ...bindings, ...overrides });
 }

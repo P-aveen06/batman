@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { COLUMNS, jobResult, manualMove, queuePosition, runDay, runLimitError } from "../src/worker/rules.js";
 
 function task(column, values) {
-    return { column, run_status: "queued", attempt: 0, retry_limit: 3, ...values };
+    return { column, run_status: "queued", attempt: 0, retry_limit: 3, run_number: 1, ...values };
 }
 
 describe("manual moves", () => {
@@ -33,15 +33,15 @@ describe("manual moves", () => {
         });
     });
 
-    test.each(COLUMNS.filter((column) => column !== "on_hold"))("resumes to the original %s column", (column) => {
+    test.each(["build", "validation", "in_pr"])("resumes to the original %s work column", (column) => {
         expect(manualMove(task("on_hold", { held_from: column }), column)).toMatchObject({
-            column, held_from: null, kind: "resume", run_status: column === "todo" ? "idle" : "queued",
+            column, held_from: null, kind: "resume", run_status: "queued",
         });
     });
 
     test("resets attempt on a move to To Do unless the task is running", () => {
         expect(manualMove(task("on_hold", { attempt: 2, held_from: "validation" }), "todo")).toMatchObject({
-            column: "todo", attempt: 0, held_from: null, run_status: "idle",
+            column: "todo", kind: "moved", attempt: 0, held_from: null, run_status: "idle", run_number: 2,
         });
         expect(manualMove(task("build", { run_status: "running" }), "todo")).toMatchObject({ status: 409 });
     });

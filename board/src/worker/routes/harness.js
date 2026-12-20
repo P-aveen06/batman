@@ -37,8 +37,32 @@ async function appendEvent({ request, database, now }, id) {
         kind: nonBlank, summary: nonBlank, idempotency_key: nonBlank, actor: nonBlank,
         details: () => true,
     });
-    const saved = await db.appendEvent(database, id, now, { ...entry, summary: oneLine(entry.summary) });
-    if (!saved) throw notFound();
+    const epoch = leaseEpoch(request);
+    const saved = await db.appendEvent(database, id, now, { ...entry, summary: oneLine(entry.summary) }, epoch);
+    if (!saved) throw (epoch === null ? notFound() : leaseConflict());
+    return json(saved);
+}
+
+const encoder = new TextEncoder();
+
+function validCheck(check) {
+    return check !== null && typeof check === "object" && !Array.isArray(check)
+        && encoder.encode(JSON.stringify(check)).byteLength <= 2048;
+}
+
+async function acceptanceChecks({ request, database, now }, id) {
+    const epoch = leaseEpoch(request);
+    if (!epoch) throw leaseConflict();
+    const { checks, idempotency_key } = await readInput(request, {
+        checks: (value) => Array.isArray(value) && value.length <= 20 && value.every(validCheck),
+        idempotency_key: nonBlank,
+    });
+    const kind = "acceptance_checks";
+    const saved = await db.saveAcceptanceChecks(database, id, now, epoch, checks, {
+        actor: "harness", kind, summary: `Planner set ${checks.length} acceptance checks`, idempotency_key,
+    });
+    if (!saved) throw leaseConflict();
+    if (saved.task_id !== id || saved.kind !== kind) throw conflict("Idempotency key already used for another event");
     return json(saved);
 }
 
@@ -95,5 +119,6 @@ export const harnessRoutes = [
     ["POST", /^\/api\/harness\/claim$/, claim],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/heartbeat$/, heartbeat],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/events$/, appendEvent],
+    ["PUT", /^\/api\/harness\/tasks\/([^/]+)\/acceptance-checks$/, acceptanceChecks],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/result$/, result],
 ];
