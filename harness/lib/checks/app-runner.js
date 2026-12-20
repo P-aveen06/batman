@@ -6,14 +6,46 @@ import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const READY_MS = 20_000;
+const STOP_MS = 2_000;
 const HOST = "127.0.0.1";
 const builds = new Map();
 const git = promisify(execFile);
 
-function launch(command, cwd, extraEnv = {}, detached = false) {
-    const env = { ...process.env, ...extraEnv };
+function splitStartCommand(command) {
+    if (typeof command !== "string") {
+        throw new TypeError("startCmd must be a string.");
+    }
+    const args = [];
+    let arg;
+    let end = 0;
+    // Tokenize quotes and escapes without shell expansion or operators.
+    const tokens = /(\s+)|"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)|([^\s"'\\]+)/syu;
+    for (let match = tokens.exec(command); match !== null; match = tokens.exec(command)) {
+        const [, space, doubleQuoted, singleQuoted, escaped, bare] = match;
+        end = tokens.lastIndex;
+        if (space) {
+            if (arg !== undefined) {
+                args.push(arg);
+                arg = undefined;
+            }
+        } else {
+            const part = doubleQuoted?.replace(/\\(["\\$`])/gu, "$1") ?? singleQuoted ?? escaped ?? bare;
+            arg = (arg ?? "") + part;
+        }
+    }
+    if (arg !== undefined) {
+        args.push(arg);
+    }
+    if (end !== command.length || !args[0]) {
+        throw new Error("startCmd must contain an executable and valid quoting and escapes.");
+    }
+    return args;
+}
+
+function launch(command, args, options) {
+    const env = { ...process.env, ...options.env };
     delete env.OPENCODE_API_KEY;
-    const child = spawn(command, { cwd, shell: true, detached, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { ...options, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
         stream.on("data", (chunk) => { output = (output + chunk.toString()).slice(-4000); });
@@ -22,14 +54,16 @@ function launch(command, cwd, extraEnv = {}, detached = false) {
         child.once("error", (error) => resolve({ error }));
         child.once("close", (code, signal) => resolve({ code, signal }));
     });
-    return { child, done, output: () => output.trim() };
+    // Register before readiness polling, since the app can exit at any time.
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    return { child, done, exited, output: () => output.trim() };
 }
 
 async function runCommand(command, cwd) {
     if (!command) {
         return;
     }
-    const process = launch(command, cwd);
+    const process = launch(command, [], { cwd, shell: true });
     const { code, signal, error } = await process.done;
     if (code !== 0) {
         throw new Error(`${command} failed (${error?.message ?? signal ?? code}): ${process.output()}`);
@@ -61,25 +95,33 @@ async function freePort() {
     return port;
 }
 
-function signalGroup(child, signal) {
-    if (child.pid !== undefined) {
-        try {
-            process.kill(-child.pid, signal);
-        } catch (error) {
-            if (error.code !== "ESRCH") {
-                throw error;
-            }
+function signalGroup(pid, signal) {
+    try {
+        process.kill(-pid, signal);
+    } catch (error) {
+        if (error.code !== "ESRCH") {
+            throw error;
         }
     }
 }
 
-async function stopApp({ child, done }) {
-    signalGroup(child, "SIGTERM");
-    const graceful = await Promise.race([done.then(() => true), pause(750, false, { ref: false })]);
-    // The shell may have exited before a descendant did; address the entire group.
-    signalGroup(child, "SIGKILL");
-    if (!graceful) {
-        await done;
+async function stopApp({ child, exited }) {
+    const { pid } = child;
+    if (pid === undefined) {
+        return; // A failed spawn has no child and will not emit "exit".
+    }
+    signalGroup(pid, "SIGTERM");
+    const controller = new AbortController();
+    try {
+        const graceful = await Promise.race([
+            exited.then(() => true), pause(STOP_MS, false, { signal: controller.signal, ref: false }),
+        ]);
+        if (!graceful) {
+            signalGroup(pid, "SIGKILL");
+            await exited;
+        }
+    } finally {
+        controller.abort();
     }
 }
 
@@ -119,7 +161,8 @@ export async function withApp({ repoDir = process.cwd(), startCmd, readyPath, re
     if (readyUrl.origin !== baseUrl) {
         throw new Error("readyPath must be on the local app.");
     }
-    const app = launch(startCmd, repoDir, { PORT: String(port) }, true);
+    const [command, ...args] = splitStartCommand(startCmd);
+    const app = launch(command, args, { cwd: repoDir, detached: true, env: { PORT: String(port) } });
     try {
         await ready(readyUrl, app, Math.min(readyTimeoutMs, READY_MS)).finally(() => onStart(performance.now() - started));
         return await run(baseUrl);
