@@ -1,0 +1,3 @@
+# Local Worker secrets
+.dev.vars
+.dev.vars.*

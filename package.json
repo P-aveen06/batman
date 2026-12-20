@@ -4,7 +4,10 @@
     "type": "module",
     "description": "Nightshift task board: Omega agents + Tirion + SonarQube gate",
     "license": "ISC",
-    "workspaces": ["board", "harness"],
+    "workspaces": [
+        "board",
+        "harness"
+    ],
     "engines": {
         "node": ">=22.18.0"
     },
@@ -16,6 +19,7 @@
     },
     "devDependencies": {
         "eslint": "^10.17.0",
+        "eslint-plugin-react-hooks": "^7.1.1",
         "eslint-plugin-sonarjs": "^4.2.3",
         "globals": "^17.15.0"
     }
