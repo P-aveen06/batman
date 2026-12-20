@@ -238,7 +238,7 @@ async function duplicationFindings(sonar, pr, measures, paths) {
         const data = await sonar.duplications?.(key, pr);
         for (const duplication of list(data?.duplications)) {
             const locations = duplicateLocations(duplication, data.files, paths);
-            const group = JSON.stringify([...locations.keys()].sort());
+            const group = JSON.stringify([...locations.keys()].sort((a, b) => a.localeCompare(b)));
             if (locations.size >= 2 && !groups.has(group)) {
                 groups.add(group);
                 findings.push(duplicationFinding(locations, componentPath(component, paths)));

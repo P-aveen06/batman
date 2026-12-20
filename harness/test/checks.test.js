@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { prepareApp, withApp } from "../lib/checks/app-runner.js";
@@ -226,6 +226,12 @@ test("reports invalid start commands and failed spawns without waiting for an ex
         await assert.rejects(withApp({ ...app, startCmd }, () => assert.fail()), /valid quoting and escapes/u);
     }
     await assert.rejects(withApp({ ...app, startCmd: "./no-such-app" }, () => assert.fail()), /spawn .* ENOENT/u);
+});
+
+test("the check app refuses a PID log outside the OS temp directory", async () => {
+    const outside = dirname(await realpath(tmpdir()));
+    const config = { ...app, startCmd: `${startCmd} record-pids ${JSON.stringify(outside)}` };
+    await assert.rejects(withApp(config, () => assert.fail()), /exited before it was ready \(1\): Refusing PID log: Path is outside the OS temp directory/u);
 });
 
 test("allows two seconds for SIGTERM before killing an uncooperative app", async (t) => {

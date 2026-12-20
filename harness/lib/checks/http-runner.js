@@ -50,7 +50,8 @@ function canonicalJson(value) {
         return `[${value.map(canonicalJson).join(",")}]`;
     }
     if (value !== null && typeof value === "object") {
-        const entries = Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+        const entries = Object.keys(value).sort((a, b) => a.localeCompare(b))
+            .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
         return `{${entries.join(",")}}`;
     }
     return typeof value === "number" ? String(value) : JSON.stringify(value);

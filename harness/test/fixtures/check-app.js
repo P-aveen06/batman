@@ -1,6 +1,24 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, openSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+
+function openPidLog(file) {
+    try {
+        const tempDir = realpathSync(tmpdir());
+        const target = resolve(file);
+        const logPath = resolve(realpathSync(dirname(target)), basename(target));
+        const fromTemp = relative(tempDir, logPath);
+        if (!fromTemp || fromTemp === ".." || fromTemp.startsWith(`..${sep}`) || isAbsolute(fromTemp)) {
+            throw new Error("Path is outside the OS temp directory.");
+        }
+        return openSync(logPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW);
+    } catch (error) {
+        console.error(`Refusing PID log: ${error.message}`);
+        process.exit(1);
+    }
+}
 
 const mode = process.argv[2];
 if (mode === "exit") {
@@ -8,10 +26,13 @@ if (mode === "exit") {
     process.exit(4);
 }
 if (process.argv[3] !== undefined) {
-    appendFileSync(process.argv[3], `${process.pid}\n`);
-}
-if (mode === "ignore-term") {
-    process.on("SIGTERM", () => appendFileSync(process.argv[3], "SIGTERM\n"));
+    const log = openPidLog(process.argv[3]);
+    appendFileSync(log, `${process.pid}\n`);
+    if (mode === "ignore-term") {
+        process.on("SIGTERM", () => appendFileSync(log, "SIGTERM\n"));
+    } else {
+        closeSync(log);
+    }
 }
 if (mode === "never-listen") {
     // Fail eventually if the runner does not enforce its deadline.
