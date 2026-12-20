@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { decideValidation, needsFixBrief } from "../lib/decide.js";
+import { collectFindings } from "../lib/findings.js";
+
+const ok = { checks: [{ id: "AC1", passed: true }], testsPass: true, gate: { status: "OK" },
+    findingsResult: { findings: [], overflow: false }, sonarReported: true };
+const failing = { ...ok, checks: [{ checkId: "AC2", title: "Reject blank todos", result: "fail", actual: "HTTP 201" }],
+    testsPass: false, gate: { status: "ERROR" } };
+const hotspot = { findings: [{ source: "hotspot" }] };
+const human = { needsHuman: [{ reason: "Confirm the intended behavior" }] };
+
+test("validation applies the first matching verdict and spends a try only for red", async () => {
+    const cases = [
+        [{ ...ok, sonarReported: false }, "failed", "Sonar did not report an analysis"],
+        [{ ...ok, findingsResult: undefined }, "failed", "Sonar did not report an analysis"],
+        [{ ...failing, findingsResult: null }, "failed", "Sonar did not report an analysis"],
+        [{ ...ok, findingsResult: { overflow: true }, fixBrief: human }, "green"],
+        [{ ...failing, findingsResult: { ...hotspot, overflow: true }, fixBrief: human }, "needs_you", "more than 50 findings"],
+        [{ ...ok, findingsResult: { findings: [], overflow: true, hasHiddenHotspots: true } }, "needs_you", "more than 50 findings"],
+        [{ ...ok, findingsResult: hotspot, fixBrief: human }, "needs_you", /hotspot/u],
+        [{ ...failing, fixBrief: human, checks: [{ result: "uncertain" }] }, "needs_you", /requires human/u],
+        [{ ...ok, checks: [{ result: "uncertain" }] }, "needs_you", /uncertain/u],
+        [failing, "red"],
+    ];
+    for (const [input, verdict, reason] of cases) {
+        const actual = await decideValidation(input);
+        assert.equal(actual.verdict, verdict);
+        assert.equal(actual.usesTry, verdict === "red");
+        assert.equal(await needsFixBrief(input), verdict === "red");
+        if (reason instanceof RegExp) {
+            assert.match(actual.reasons[0], reason);
+        } else if (reason) {
+            assert.deepEqual(actual.reasons, [reason]);
+        }
+    }
+});
+
+test("check findings and verdicts agree on which checks failed", async () => {
+    const cases = [
+        [{ result: "error" }, "red"],
+        [{ result: "skipped" }, "red"],
+        [{}, "red"],
+        [{ result: "uncertain" }, "needs_you"],
+        [{ result: "pass" }, "green"],
+        [{ result: "skipped", passed: true }, "green"],
+    ];
+    for (const [status, verdict] of cases) {
+        const checks = [{ id: "AC3", ...status }];
+        const findingsResult = await collectFindings({ sonar: {}, checks });
+        const decision = await decideValidation({ ...ok, checks, findingsResult });
+        assert.equal(decision.verdict, verdict);
+        assert.equal(decision.usesTry, verdict === "red");
+        assert.deepEqual(findingsResult.findings.map(({ source, checkId }) => [source, checkId]),
+            verdict === "red" ? [["check", "AC3"]] : []);
+    }
+});
+
+test("Omega feedback covers every failed constraint and no passing constraint", async () => {
+    const result = await decideValidation({ ...failing, findingsResult: hotspot });
+    for (const label of ["AC2: Reject blank todos", "HTTP 201", "Test suite", "Sonar quality gate", "No hotspot waiting"]) {
+        assert.ok(result.feedback.includes(label), result.feedback);
+    }
+    const accepted = await decideValidation({ ...ok, checks: [{ result: "pass", llmJudged: true }] });
+    assert.deepEqual(accepted.reasons, []);
+    assert.doesNotMatch(accepted.feedback, /Test suite/u);
+    assert.equal((await decideValidation({ ...ok, checks: [{ passed: false, error: "Runner failed" }] })).verdict, "red");
+});
