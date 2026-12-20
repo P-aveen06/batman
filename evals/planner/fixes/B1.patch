@@ -1,0 +1,14 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+index 9e89ed1..48ccf51 100644
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -12,6 +12,9 @@ export function createTodosRouter(store) {
+         if (typeof title !== "string") {
+             return response.status(400).json({ error: "Title must be a string" });
+         }
++        if (title.trim() === "") {
++            return response.status(400).json({ error: "Title must be a non-empty string" });
++        }
+         return response.status(201).json(store.create(title));
+     });
+ 

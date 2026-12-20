@@ -1,0 +1,164 @@
+import { isDeepStrictEqual } from "node:util";
+
+const PLACEHOLDER = /{{([A-Za-z_]\w*)}}/g;
+const WHOLE_PLACEHOLDER = /^{{([A-Za-z_]\w*)}}$/;
+const MAX_RESPONSE_BYTES = 256 * 1024;
+const REQUEST_TIMEOUT_MS = 5_000;
+
+function getCapture(captures, name) {
+    if (!captures.has(name)) {
+        throw new Error(`No capture named ${name}.`);
+    }
+    return captures.get(name);
+}
+
+function expandBody(value, captures) {
+    if (typeof value === "string") {
+        const whole = WHOLE_PLACEHOLDER.exec(value);
+        return whole ? getCapture(captures, whole[1]) : value.replaceAll(PLACEHOLDER, (_, name) => String(getCapture(captures, name)));
+    }
+    if (Array.isArray(value)) {
+        return value.map((item) => expandBody(item, captures));
+    }
+    if (value !== null && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandBody(item, captures)]));
+    }
+    return value;
+}
+
+function pickCapture(body, path) {
+    const segments = path.replace(/^\$\.?/, "").replaceAll(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean);
+    let current = body;
+    for (const key of segments) {
+        if (!hasKey(current, key)) {
+            throw new Error(`Could not capture ${path} from the JSON body.`);
+        }
+        current = current[key];
+    }
+    if (current === undefined) {
+        throw new Error(`Could not capture ${path} from the JSON body.`);
+    }
+    return current;
+}
+
+function hasKey(object, key) {
+    return object !== null && typeof object === "object" && Object.hasOwn(object, key);
+}
+
+function canonicalJson(value) {
+    if (Array.isArray(value)) {
+        return `[${value.map(canonicalJson).join(",")}]`;
+    }
+    if (value !== null && typeof value === "object") {
+        const entries = Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+        return `{${entries.join(",")}}`;
+    }
+    return typeof value === "number" ? String(value) : JSON.stringify(value);
+}
+
+function uniqueBy(body, key) {
+    if (!Array.isArray(body) || !body.every((entry) => hasKey(entry, key))) {
+        return false;
+    }
+    return new Set(body.map((entry) => canonicalJson(entry[key]))).size === body.length;
+}
+
+function matchesBody(expected, actual) {
+    if (Array.isArray(expected)) {
+        return Array.isArray(actual) && expected.length === actual.length &&
+            expected.every((item, index) => matchesBody(item, actual[index]));
+    }
+    if (expected !== null && typeof expected === "object") {
+        return actual !== null && typeof actual === "object" && !Array.isArray(actual) &&
+            Object.entries(expected).every(([key, item]) => hasKey(actual, key) && matchesBody(item, actual[key]));
+    }
+    return expected === actual;
+}
+
+function verify(expect, status, body) {
+    if (status !== expect.status) {
+        return `Expected HTTP ${expect.status}, got ${status}.`;
+    }
+    const missing = expect.bodyHas?.find((key) => !hasKey(body, key));
+    if (missing !== undefined) {
+        return `Expected the JSON body to have key ${missing}.`;
+    }
+    if (expect.bodyEquals !== undefined && !isDeepStrictEqual(expect.bodyEquals, body)) {
+        return "JSON body did not exactly match bodyEquals.";
+    }
+    if (expect.bodyMatches !== undefined && !matchesBody(expect.bodyMatches, body)) {
+        return "JSON body did not match bodyMatches.";
+    }
+    if (expect.bodyArrayUniqueBy !== undefined && !uniqueBy(body, expect.bodyArrayUniqueBy)) {
+        return `Expected a JSON array with unique ${expect.bodyArrayUniqueBy} values.`;
+    }
+    return null;
+}
+
+async function responseText(response) {
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of response.body ?? []) {
+        bytes += chunk.byteLength;
+        if (bytes > MAX_RESPONSE_BYTES) {
+            throw new Error("Response exceeded the acceptance check size limit.");
+        }
+        chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseResponse(text) {
+    try {
+        return { json: JSON.parse(text) };
+    } catch {
+        return { nonJson: text.slice(0, 160) };
+    }
+}
+
+async function runStep(step, baseUrl, captures, requestTimeoutMs) {
+    const request = { method: step.method, path: step.path };
+    const signal = AbortSignal.timeout(requestTimeoutMs);
+    let response;
+    try {
+        request.path = step.path.replaceAll(PLACEHOLDER, (_, name) => encodeURIComponent(String(getCapture(captures, name))));
+        const url = new URL(request.path, baseUrl);
+        if (!request.path.startsWith("/") || url.origin !== new URL(baseUrl).origin) {
+            throw new Error("Acceptance checks may only request the local app.");
+        }
+        const options = { method: step.method, redirect: "manual", signal };
+        if (Object.hasOwn(step, "body")) {
+            request.body = expandBody(step.body, captures);
+            options.headers = { "content-type": "application/json" };
+            options.body = JSON.stringify(request.body);
+        }
+        const received = await fetch(url, options);
+        const parsed = parseResponse(await responseText(received));
+        response = { status: received.status, ...parsed };
+        const detail = verify(step.expect, response.status, parsed.json);
+        if (detail !== null) {
+            return { request, response, passed: false, assertionFailed: true, detail };
+        }
+        for (const [name, path] of Object.entries(step.capture ?? {})) {
+            captures.set(name, pickCapture(parsed.json, path));
+        }
+        return { request, response, passed: true, detail: "Matched expectations." };
+    } catch (error) {
+        const detail = signal.aborted ? `Request timed out after ${requestTimeoutMs} ms.` : error.message;
+        return { request, response: response ?? null, passed: false, detail };
+    }
+}
+
+export async function runHttpCheck(check, baseUrl, { requestTimeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+    const captures = new Map();
+    const steps = [];
+    const timeout = Math.min(requestTimeoutMs, REQUEST_TIMEOUT_MS);
+    for (const step of check.steps) {
+        const result = await runStep(step, baseUrl, captures, timeout);
+        steps.push(result);
+        if (!result.passed) {
+            break;
+        }
+    }
+    return { id: check.id, passed: steps.every(({ passed }) => passed), steps };
+}

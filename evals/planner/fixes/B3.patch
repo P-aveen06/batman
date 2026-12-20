@@ -1,0 +1,30 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+index 9e89ed1..a3d7b8b 100644
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -30,7 +30,11 @@ export function createTodosRouter(store) {
+             }
+             changes.done = done;
+         }
+-        return response.json(store.update(Number(request.params.id), changes));
++        const todo = store.update(Number(request.params.id), changes);
++        if (todo === undefined) {
++            return response.status(404).json({ error: "Todo not found" });
++        }
++        return response.json(todo);
+     });
+ 
+     router.delete("/:id", (request, response) => {
+diff --git a/server/src/store.js b/server/src/store.js
+index 52512b3..b2fece7 100644
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -17,7 +17,7 @@ export function createStore() {
+         },
+         update(id, changes) {
+             const todo = todos.find((entry) => entry.id === id);
+-            return Object.assign(todo, changes);
++            return todo ? Object.assign(todo, changes) : undefined;
+         },
+         remove(id) {
+             const index = todos.findIndex((todo) => todo.id === id);

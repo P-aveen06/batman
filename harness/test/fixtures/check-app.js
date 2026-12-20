@@ -1,0 +1,64 @@
+import { appendFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { setTimeout as pause } from "node:timers/promises";
+
+const mode = process.argv[2];
+if (mode === "exit") {
+    console.error("startup failed");
+    process.exit(4);
+}
+if (process.argv[3] !== undefined) {
+    appendFileSync(process.argv[3], `${process.pid}\n`);
+}
+if (mode === "never-listen") {
+    // Fail eventually if the runner does not enforce its deadline.
+    await pause(5_000);
+    process.exit(5);
+}
+
+async function readJson(request) {
+    const chunks = [];
+    for await (const chunk of request) {
+        chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+let todo;
+createServer(async (request, response) => {
+    const send = (status, body) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(body));
+    };
+    if (request.url === "/ready") {
+        return send(mode === "unready" ? 503 : 200, { ready: true });
+    }
+    if (request.url === "/pid") {
+        return send(200, { pid: process.pid });
+    }
+    if (request.url === "/hang") {
+        return;
+    }
+    if (request.url === "/hang-body") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.write("{");
+        return;
+    }
+    if (request.url === "/redirect") {
+        return response.writeHead(302, { location: "https://example.invalid/" }).end();
+    }
+    if (request.url === "/todos" && request.method === "POST") {
+        todo = await readJson(request);
+        return send(201, { id: 1, todo });
+    }
+    if (request.url === "/todos/1" && request.method === "PATCH") {
+        return send(200, await readJson(request));
+    }
+    if (request.url === "/todos") {
+        return send(200, todo ? [{ id: 1, ...todo }] : []);
+    }
+    if (request.url === "/duplicate") {
+        return send(200, [{ id: 1 }, { id: 1 }]);
+    }
+    return send(404, { error: "missing" });
+}).listen(Number(process.env.PORT), "127.0.0.1");

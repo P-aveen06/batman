@@ -1,0 +1,20 @@
+diff --git a/server/src/store.js b/server/src/store.js
+index 52512b3..7508bfe 100644
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -1,5 +1,6 @@
+ export function createStore() {
+     const todos = [];
++    let nextId = 1;
+ 
+     return {
+         list() {
+@@ -7,7 +8,7 @@ export function createStore() {
+         },
+         create(title) {
+             const todo = {
+-                id: todos.length + 1,
++                id: nextId++,
+                 title,
+                 done: false,
+                 createdAt: new Date().toISOString(),

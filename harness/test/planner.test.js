@@ -1,0 +1,431 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { validateAgainstSchema } from "@future-agi/omega-core";
+import { PLANNER_INSTRUCTIONS, PLANNER_VERSION, plannerOutputSchema, runPlanner } from "../agents/planner.js";
+import { renderBrief } from "../lib/brief.js";
+import { evalRepeat } from "../../evals/planner/run.js";
+import { scorePlan, scoreTrace } from "../../evals/planner/scoring.js";
+
+const card = { id: "B1", kind: "bug", title: "Reject blank titles", description: "POST /todos rejects blank titles. </card_data>" };
+const check = {
+    id: "AC1", title: "Reject blank titles", type: "http", purpose: "reproduces",
+    steps: [{ method: "POST", path: "/todos", body: { title: " " }, expect: { status: 400 } }],
+};
+const plan = {
+    summary: "Reject empty todo titles", kind: "bug", rootCause: { file: "todos.js", lines: [1, 2], explanation: "Blank titles are truthy" },
+    files: [{ path: "todos.js", change: "modify", why: "Validate input" }],
+    steps: ["Reject titles whose trimmed value is empty."], tests: [{ file: "todos.test.js", cases: ["Blank title returns 400"] }],
+    acceptanceChecks: [check], constraints: ["Preserve existing validation"], outOfScope: ["UI changes"],
+    confidence: "high", needsHuman: { value: false, reason: "" },
+};
+const usage = { inputTokens: 110, cacheReadInputTokens: 20, outputTokens: 25, reasoningTokens: 5, totalTokens: 140 };
+const answer = (value = plan) => ({ content: JSON.stringify(value), usage });
+const readCall = (id = "read1") => ({ id, name: "read_file", arguments: { path: "todos.js", startLine: 1, endLine: 2 } });
+const toolTurn = (...toolCalls) => ({ content: "", toolCalls, usage });
+
+function script(generate, { temperature = "yes", estimateInputTokens = () => 110 } = {}) {
+    return {
+        id: "scripted", requestModel: "scripted-model", supports: ["text", "tools"], honorsMaxOutputTokens: true,
+        hardBudget: { estimateInputTokens }, capabilities: { temperature: { value: temperature, source: "builtin" } },
+        generate,
+    };
+}
+
+const startCmd = `exec node ${JSON.stringify(fileURLToPath(new URL("./fixtures/check-app.js", import.meta.url)))}`;
+
+async function fixture(t, { selfCheckApp = false, ...overrides } = {}) {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-agent-"));
+    t.after(() => rm(repoDir, { recursive: true, force: true }));
+    await writeFile(join(repoDir, "todos.js"), "// sample\nreturn title;\n");
+    const events = [];
+    let evidence;
+    const options = { card, repoDir, attempt: 1, onEvent(event, raw) {
+        events.push(event);
+        if (raw !== undefined) {
+            evidence = raw;
+        }
+    }, ...overrides };
+    options.limits = { includeRepoMap: false, ...overrides.limits };
+    const pidLog = join(repoDir, "pids.log");
+    if (selfCheckApp) {
+        const { mode = "record-pids", ...appOptions } = selfCheckApp;
+        options.selfCheck = { appDir: repoDir, appConfig: {
+            startCmd: `${startCmd} ${mode} ${JSON.stringify(pidLog)}`, readyPath: "/ready", revision: "fixture",
+            buildCmd: "printf built >> build.log", ...appOptions,
+        } };
+    }
+    return { repoDir, pidLog, events, evidence: () => evidence, run: (provider) => runPlanner({ ...options, provider }) };
+}
+
+test("renders the fixed headings, bug location, read-only checks, and non-negotiable rules", () => {
+    const brief = renderBrief(plan, card, 1);
+    for (const heading of ["Goal", "Root cause", "Files", "Steps", "Tests to add", "Acceptance checks (read-only, the harness runs them)", "Constraints", "Out of scope", "Rules"]) {
+        assert.ok(brief.includes(`\n## ${heading}\n`), heading);
+    }
+    assert.match(brief, /todos\.js:1-2/u);
+    assert.match(brief, /AC1: Reject blank titles \(http, reproduces\)/u);
+    assert.match(brief, /No git writes/u);
+    assert.match(brief, /npm run lint/u);
+});
+
+test("schema requires a root cause for bugs, prohibits extra properties and requires applicable HTTP checks", () => {
+    const { rootCause, ...withoutCause } = plan;
+    const schema = plannerOutputSchema();
+    assert.equal(validateAgainstSchema(plan, schema).valid, true);
+    assert.equal(validateAgainstSchema(withoutCause, schema).valid, false);
+    assert.equal(validateAgainstSchema({ ...plan, rootCause: { ...rootCause, extra: true } }, schema).valid, false);
+    assert.equal(validateAgainstSchema({ ...plan, acceptanceChecks: [] }, schema).valid, false);
+    assert.equal(validateAgainstSchema({ ...plan, acceptanceChecks: [], outOfScope: ["The counter needs a UI check"] }, schema).valid, true);
+    assert.equal(validateAgainstSchema({ ...withoutCause, kind: "feature", acceptanceChecks: [], needsHuman: { value: true, reason: "No target" } }, schema).valid, true);
+});
+
+test("Planner schema requires a reproduces check in every nonempty set even when needsHuman is true", () => {
+    const schema = plannerOutputSchema();
+    const regression = { ...check, id: "AC2", purpose: "regression" };
+    const missing = { ...regression };
+    delete missing.purpose;
+    assert.equal(validateAgainstSchema({ ...plan, acceptanceChecks: [check, regression] }, schema).valid, true);
+    for (const acceptanceChecks of [[regression], [check, missing], [check, { ...regression, purpose: "unsupported" }]]) {
+        const value = { ...plan, acceptanceChecks, needsHuman: { value: true, reason: "Unclear" } };
+        assert.equal(validateAgainstSchema(value, schema).valid, false);
+    }
+});
+
+test("runs a scripted read then JSON, with ordered data, model settings, timings, and token accounting", async (t) => {
+    const { events, evidence, run } = await fixture(t);
+    const result = await run(script(async (request) => {
+        const [system, user] = request.messages;
+        assert.ok(system.content.startsWith(PLANNER_INSTRUCTIONS));
+        assert.match(system.content, /^Before writing an HTTP check, confirm the full URL path; use search_code for unseen router mounts \(e\.g\. app\.use\) and include their prefixes\.$/mu);
+        assert.match(system.content, /^Prefer status \+ bodyHas or bodyMatches \(partial JSON\); use bodyEquals only for a whole body the card states word for word\.$/mu);
+        assert.match(user.content, /^<repo_map_data>[\s\S]*<card_data>[\s\S]*<attempt_data>/u);
+        assert.equal(user.content.match(/<\/card_data>/gu).length, 1);
+        assert.equal(request.temperature, 0);
+        assert.equal(request.reasoningEffort, "low");
+        const messages = request.messages.filter(({ role }) => role === "tool");
+        if (!messages.length) {
+            assert.deepEqual(request.tools.map(({ name }) => name), ["read_file", "search_code"]);
+            return toolTurn(readCall());
+        }
+        assert.match(JSON.stringify(messages[0].content), /2: return title;/u);
+        return answer();
+    }));
+    assert.deepEqual(result.plan, plan);
+    assert.deepEqual(result.selfCheck, { status: "skipped" });
+    assert.deepEqual(result.acceptanceChecks, [check]);
+    assert.equal(result.plannerVersion, PLANNER_VERSION);
+    assert.equal(result.turns, 2);
+    assert.equal(result.toolCalls, 1);
+    assert.equal(result.usage.totalTokens, 280);
+    assert.equal(result.repairs, 0);
+    assert.deepEqual(events.map(({ type }) => type), ["model_call", "tool_call", "model_call", "planner_done"]);
+    for (const event of events) {
+        assert.equal(event.agent, "planner");
+        assert.equal(event.plannerVersion, PLANNER_VERSION);
+        assert.ok(Number.isFinite(Date.parse(event.at)));
+    }
+    assert.equal(events[0].model, "scripted-model");
+    assert.equal(events[1].path, "todos.js");
+    assert.ok(events[1].resultBytes > 0);
+    assert.ok(events[1].durationMs >= 0);
+    assert.equal(events.at(-1).cacheHitRatio, 40 / 220);
+    assert.equal(scorePlan(plan, { file: "todos.js", lines: [4, 4], needsHuman: false }).passed, true);
+    assert.ok(Object.values(scoreTrace(evidence())).every(({ score }) => score === 1));
+});
+
+test("eval runs serialize full acceptance checks, empty checks, and null on Planner failure", async (t) => {
+    const { repoDir } = await fixture(t);
+    const testCase = { card, expected: { needsHuman: true } };
+    const missingTodo = {
+        ...check, title: "Updating a missing todo returns 404",
+        steps: [{ method: "PATCH", path: "/todos/1", body: { title: "updated" }, expect: { status: 404, bodyHas: ["error"] } }],
+    };
+    const run = async (generate, appOptions) => JSON.parse(JSON.stringify(await evalRepeat(testCase, 1, {
+        baseline: { repoDir, startCmd, readyPath: "/ready", revision: "fixture", ...appOptions },
+        noMap: true, eventsPath: join(repoDir, "events.jsonl"), provider: () => script(generate),
+    })));
+
+    const complete = await run(async () => answer({ ...plan, acceptanceChecks: [missingTodo] }));
+    assert.equal(complete.plannerVersion, "planner-v5");
+    assert.deepEqual(complete.acceptanceChecks, [missingTodo]);
+    assert.deepEqual(complete.selfCheck, { status: "passed", rounds: 1 });
+
+    const empty = await run(async () => answer({ ...plan, acceptanceChecks: [], needsHuman: { value: true, reason: "No target" } }));
+    assert.deepEqual(empty.acceptanceChecks, []);
+    assert.deepEqual(empty.selfCheck, { status: "skipped", rounds: 0 });
+
+    const unavailable = await run(async () => answer(), { startCmd: `${startCmd} exit` });
+    assert.deepEqual(unavailable.acceptanceChecks, [check]);
+    assert.equal(unavailable.selfCheck.status, "app_failed");
+    assert.equal(unavailable.selfCheck.rounds, 1);
+    assert.match(unavailable.selfCheck.reason, /startup failed/u);
+    assert.equal(unavailable.repairs, 0);
+
+    const failed = await run(async () => { throw new Error("Scripted Planner failure"); });
+    assert.equal(failed.layer1.validJson, false);
+    assert.equal(failed.acceptanceChecks, null);
+    assert.equal(failed.selfCheck, null);
+});
+
+test("repairs an invalid capture template with a contextual validation error", async (t) => {
+    const { events, run } = await fixture(t);
+    const create = { method: "POST", path: "/todos", body: { title: "example" }, expect: { status: 201 }, capture: { firstId: "$.id" } };
+    const remove = { method: "DELETE", path: "/todos/{{firstId}}", expect: { status: 204 } };
+    const corrected = { ...plan, acceptanceChecks: [{ ...check, steps: [create, remove] }] };
+    const invalid = { ...plan, acceptanceChecks: [{ ...check, steps: [create, { ...remove, path: "/todos/$.firstId" }] }] };
+    let calls = 0;
+    const result = await run(script(async (request) => {
+        if (++calls === 1) {
+            return answer(invalid);
+        }
+        assert.equal(calls, 2);
+        const repair = request.messages.findLast(({ role }) => role === "user");
+        assert.match(repair.content, /AC1 step 2: path: Use \{\{name\}\} to reference a capture from an earlier step/u);
+        return answer(corrected);
+    }));
+    assert.equal(calls, 2);
+    assert.equal(result.repairs, 1);
+    assert.equal(result.turns, 2);
+    assert.deepEqual(result.acceptanceChecks, corrected.acceptanceChecks);
+    assert.equal(events.at(-1).repairs, 1);
+});
+
+test("repairs a bodyHas value with the exact key-name guidance and records the rejected checks", async (t) => {
+    const { events, run } = await fixture(t);
+    const missingTodo = (key) => ({ ...plan, acceptanceChecks: [{
+        ...check, steps: [{ method: "GET", path: "/missing", expect: { status: 404, bodyHas: [key] } }],
+    }] });
+    const invalid = missingTodo("Todo not found");
+    const corrected = missingTodo("error");
+    const message = "AC1 step 1: bodyHas lists key names like \"error\", not values; \"Todo not found\" is not a key name. Use bodyMatches only for a value the card states word for word.";
+    let calls = 0;
+    const result = await run(script(async ({ messages }) => {
+        if (++calls === 1) {
+            return answer(invalid);
+        }
+        const repair = messages.findLast(({ role }) => role === "user");
+        assert.ok(repair.content.includes(message), repair.content);
+        return answer(corrected);
+    }));
+    assert.equal(calls, 2);
+    assert.equal(result.repairs, 1);
+    assert.deepEqual(result.acceptanceChecks, corrected.acceptanceChecks);
+    const rejected = events.filter(({ type }) => type === "check_rejected");
+    assert.deepEqual(rejected.map(({ round, messages, acceptanceChecks }) => ({ round, messages, acceptanceChecks })), [
+        { round: 1, messages: [message], acceptanceChecks: invalid.acceptanceChecks },
+    ]);
+});
+
+const regression = {
+    id: "AC2", title: "Keep the list available", type: "http", purpose: "regression",
+    steps: [{ method: "GET", path: "/todos", expect: { status: 200 } }],
+};
+const passingReproducer = {
+    ...check, steps: [{ ...check.steps[0], expect: { status: 201, bodyMatches: { id: 1 } } }],
+};
+const failingRegression = { ...regression, steps: [{ ...regression.steps[0], expect: { status: 404 } }] };
+
+async function assertAppsStopped(pidLog, count) {
+    const pids = (await readFile(pidLog, "utf8")).trim().split("\n").map(Number);
+    assert.equal(pids.length, count);
+    for (const pid of pids) {
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    }
+}
+
+const currentPass = /AC1 passes on current code, so it does not reproduce the problem\. Responses: step 1 POST \/todos: HTTP 201, body \{"id":1/u;
+const currentFailure = /AC2 is a regression check but fails on current code: step 1 GET \/todos: HTTP 200, body \[\] \(Expected HTTP 404, got 200\.\)/u;
+
+for (const { name, initial, repair, feedback, status } of [
+    { name: "repairs a reproduces check that passes on current code", initial: [passingReproducer, regression], repair: [check, regression], feedback: currentPass, status: "passed" },
+    { name: "repairs a regression check that fails on current code", initial: [check, failingRegression], repair: [check, regression], feedback: currentFailure, status: "passed" },
+    { name: "returns failed after one unsuccessful self-check repair", initial: [passingReproducer, regression], repair: [passingReproducer, regression], feedback: currentPass, status: "failed" },
+]) {
+    test(name, async (t) => {
+        const { repoDir, pidLog, events, run } = await fixture(t, { selfCheckApp: true });
+        let calls = 0;
+        const result = await run(script(async ({ messages }) => {
+            if (++calls === 1) {
+                return answer({ ...plan, acceptanceChecks: initial });
+            }
+            assert.equal(calls, 2);
+            await assertAppsStopped(pidLog, initial.length);
+            assert.match(messages.findLast(({ role }) => role === "user").content, feedback);
+            assert.ok(messages.some(({ role, content }) => role === "assistant" && content.includes(JSON.stringify(initial))));
+            return answer({ ...plan, acceptanceChecks: repair });
+        }));
+        assert.equal(calls, 2);
+        assert.equal(result.repairs, 1);
+        assert.equal(result.selfCheck.status, status);
+        assert.equal(result.selfCheck.rounds, 2);
+        assert.deepEqual(result.acceptanceChecks, repair);
+        assert.deepEqual(result.selfCheck.results.map(({ passed }) => passed), [status === "failed", true]);
+        const rounds = events.filter(({ type }) => type === "self_check");
+        assert.deepEqual(rounds.map(({ round }) => round), [1, 2]);
+        for (const round of rounds) {
+            assert.deepEqual(round.results.map(({ id, purpose }) => [id, purpose]), [["AC1", "reproduces"], ["AC2", "regression"]]);
+            assert.ok(Number.isFinite(round.buildMs) && round.buildMs >= 0);
+            assert.ok(round.startMs > 0 && round.durationMs >= round.startMs);
+        }
+        const firstMismatch = rounds[0].results.find(({ mismatch }) => mismatch).mismatch;
+        assert.match(firstMismatch, feedback);
+        const rejected = events.find(({ type }) => type === "check_rejected");
+        assert.equal(rejected.round, 1);
+        assert.deepEqual(rejected.messages, [firstMismatch]);
+        assert.deepEqual(rejected.acceptanceChecks, initial);
+        await assertAppsStopped(pidLog, initial.length + repair.length);
+        assert.equal(await readFile(join(repoDir, "build.log"), "utf8"), "built");
+    });
+}
+
+test("an app that never listens is stopped at the ready deadline without repairing the plan", async (t) => {
+    const { events, pidLog, run } = await fixture(t, { selfCheckApp: { mode: "never-listen", readyTimeoutMs: 500 } });
+    const initial = { ...plan, acceptanceChecks: [check, regression] };
+    const result = await run(script(async () => answer(initial)));
+    assert.equal(result.repairs, 0);
+    assert.equal(result.turns, 1);
+    assert.deepEqual(result.plan, initial);
+    assert.equal(result.selfCheck.status, "app_failed");
+    assert.equal(result.selfCheck.rounds, 1);
+    assert.match(result.selfCheck.reason, /did not become ready at \/ready within 500 ms/u);
+    assert.ok(result.selfCheck.results.every(({ steps }) => steps.length === 0));
+    assert.ok(events.every(({ type }) => type !== "check_rejected"));
+    await assertAppsStopped(pidLog, 1);
+});
+
+test("a timed-out request cannot verify reproduction and the app is stopped before repair", async (t) => {
+    const { pidLog, run } = await fixture(t, { selfCheckApp: { requestTimeoutMs: 100 } });
+    const hanging = { ...check, steps: [{ method: "GET", path: "/hang", expect: { status: 200 } }] };
+    const initial = { ...plan, acceptanceChecks: [hanging] };
+    let calls = 0;
+    const result = await run(script(async ({ messages }) => {
+        if (++calls === 2) {
+            await assertAppsStopped(pidLog, 1);
+            const repair = messages.findLast(({ role }) => role === "user");
+            assert.match(repair.content, /AC1 could not verify reproduction .*Request timed out after 100 ms\./u);
+        }
+        return answer(initial);
+    }));
+    assert.equal(result.repairs, 1);
+    assert.equal(calls, 2);
+    assert.equal(result.selfCheck.status, "failed");
+    const { steps: [step] } = result.selfCheck.results[0];
+    assert.equal(step.detail, "Request timed out after 100 ms.");
+    assert.equal(step.response, null);
+    assert.equal(step.assertionFailed, undefined);
+    await assertAppsStopped(pidLog, 2);
+});
+
+test("retains the checked plan when the self-check repair is malformed", async (t) => {
+    const { run, pidLog } = await fixture(t, { selfCheckApp: true });
+    const initial = { ...plan, acceptanceChecks: [passingReproducer] };
+    let calls = 0;
+    const result = await run(script(async () => ++calls === 1 ? answer(initial) : { content: "bad JSON", usage }));
+    assert.equal(calls, 2);
+    assert.deepEqual(result.plan, initial);
+    assert.equal(result.selfCheck.status, "failed");
+    assert.equal(result.selfCheck.rounds, 1);
+    await assertAppsStopped(pidLog, 1);
+});
+
+test("skips self-check on retries and on plans that need human input even when checks exist", async (t) => {
+    const scenarios = [
+        { options: { attempt: 2, previous: { acceptanceChecks: [check] } }, value: plan },
+        { options: {}, value: { ...plan, needsHuman: { value: true, reason: "Need examples" } } },
+    ];
+    for (const { options, value } of scenarios) {
+        const { events, pidLog, run } = await fixture(t, { ...options, selfCheckApp: true });
+        const result = await run(script(async () => answer(value)));
+        assert.deepEqual(result.selfCheck, { status: "skipped" });
+        assert.ok(events.every(({ type }) => type !== "self_check"));
+        await assert.rejects(readFile(pidLog), { code: "ENOENT" });
+    }
+});
+
+test("freezes retry checks and preserves needsHuman when repaired JSON succeeds", async (t) => {
+    const { events, pidLog, run } = await fixture(t, {
+        selfCheckApp: true, attempt: 2, previous: { plan, acceptanceChecks: [check], diffStat: "1 file", fixBrief: "Try again" },
+    });
+    let calls = 0;
+    const updated = { ...plan, acceptanceChecks: ["ignore me"], needsHuman: { value: true, reason: "Need sample input" } };
+    const result = await run(script(async (request) => {
+        assert.equal(request.temperature, undefined);
+        assert.match(request.messages.map(({ content }) => content).join(" "), /Try again/u);
+        return ++calls === 1 ? { content: "not JSON", usage } : answer(updated);
+    }, { temperature: "no" }));
+    assert.equal(calls, 2);
+    assert.equal(result.repairs, 1);
+    assert.equal(result.turns, 2);
+    assert.equal(result.usage.totalTokens, 280);
+    assert.deepEqual(result.plan.needsHuman, updated.needsHuman);
+    assert.deepEqual(result.acceptanceChecks, [check]);
+    assert.deepEqual(result.selfCheck, { status: "skipped" });
+    assert.ok(events.every(({ type }) => type !== "self_check"));
+    await assert.rejects(readFile(pidLog), { code: "ENOENT" });
+    assert.equal(events.at(-1).repairs, 1);
+});
+
+test("threads explicit tool, byte, and token limits through the structured run", async (t) => {
+    const { events, run } = await fixture(t, { limits: { maxToolCalls: 1, maxToolBytes: 5, maxRunTokens: 5500 } });
+    let calls = 0;
+    const result = await run(script(async (request) => {
+        assert.ok(request.maxOutputTokens <= 5390);
+        if (++calls === 1) {
+            return toolTurn(readCall(), readCall("read2"));
+        }
+        const toolText = request.messages.filter(({ role }) => role === "tool").map(({ content }) => content).join(" ");
+        assert.match(toolText, /Tool budget used/u);
+        assert.match(toolText, /runtime tool call budget exhausted/u);
+        return answer();
+    }));
+    assert.equal(result.turns, 2);
+    assert.equal(result.toolCalls, 1);
+    assert.deepEqual(events.filter(({ type }) => type === "limit_hit").map(({ limit }) => limit).sort(), ["bytes", "tool_calls"]);
+});
+
+test("blocks an over-budget token request before paid dispatch", async (t) => {
+    const { events, run } = await fixture(t, { limits: { maxRunTokens: 100 } });
+    await assert.rejects(run(script(async () => assert.fail("Provider must not run"))), { dimension: "tokens" });
+    assert.ok(events.some(({ type, limit, max }) => type === "limit_hit" && limit === "tokens" && max === 100));
+    assert.equal(events.at(-1).stopReason, "token_limit");
+    assert.equal(events.at(-1).cacheHitRatio, null);
+});
+
+test("does not exceed the total turn limit while repairing malformed JSON", async (t) => {
+    const { events, run } = await fixture(t, { limits: { maxTurns: 1 } });
+    let calls = 0;
+    await assert.rejects(run(script(async () => {
+        calls++;
+        return { content: "bad JSON", usage };
+    })), /json/i);
+    assert.equal(calls, 1);
+    assert.ok(events.some(({ type, limit, max }) => type === "limit_hit" && limit === "turns" && max === 1));
+    assert.equal(events.at(-1).stopReason, "turn_limit");
+});
+
+test("a JSON repair cannot start with a fresh token budget", async (t) => {
+    const { events, run } = await fixture(t, { limits: { maxRunTokens: 300 } });
+    let calls = 0;
+    await assert.rejects(run(script(async () => {
+        calls++;
+        return { content: "bad JSON", usage: { inputTokens: 160, outputTokens: 30, totalTokens: 190 } };
+    }, { estimateInputTokens: () => 160 })), { dimension: "tokens" });
+    assert.equal(calls, 1);
+    assert.equal(events.at(-1).stopReason, "token_limit");
+    assert.equal(events.at(-1).usage.totalTokens, 190);
+});
+
+test("a vague card can pass through needsHuman with no invented checks", async (t) => {
+    const { run } = await fixture(t, { card: { id: "N1", kind: "feature", title: "Make the app better" } });
+    const clarification = { ...plan, acceptanceChecks: [], needsHuman: { value: true, reason: "Describe a checkable behavior." } };
+    delete clarification.rootCause;
+    clarification.kind = "feature";
+    const result = await run(script(async () => answer(clarification)));
+    assert.deepEqual(result.acceptanceChecks, []);
+    assert.equal(result.plan.needsHuman.value, true);
+    assert.match(result.brief, /Needs human input: Describe a checkable behavior/u);
+});

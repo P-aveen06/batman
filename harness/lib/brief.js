@@ -1,0 +1,34 @@
+const RULES = [
+    "- No git writes.",
+    "- No new dependencies unless the card asks for them.",
+    "- Keep existing tests passing. Do not edit or delete them to make them pass.",
+    "- Code must pass `npm run lint`.",
+].join("\n");
+
+const items = (values) => values.length ? values.map((value) => `- ${value}`).join("\n") : "None.";
+
+export function renderBrief(plan, card, attempt) {
+    const cause = plan.rootCause;
+    const rootCause = cause ? `\`${cause.file}:${cause.lines.join("-")}\` — ${cause.explanation}` : "Not identified.";
+    const checks = (plan.acceptanceChecks ?? []).map((check) => {
+        const steps = check.steps.map((step) => `    - \`${JSON.stringify(step)}\``).join("\n");
+        return `${check.id}: ${check.title} (${check.type}, ${check.purpose})\n${steps}`;
+    });
+    const needsHuman = plan.needsHuman.value ? `\n\nNeeds human input: ${plan.needsHuman.reason}` : "";
+    const files = plan.files.map(({ path, change, why }) => `\`${path}\` (${change}) — ${why}`);
+    const steps = plan.steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
+    const tests = plan.tests.map(({ file, cases }) => `\`${file}\` — ${cases.join("; ")}`);
+    return [
+        `# ${card.id}: ${card.title} (attempt ${attempt})`,
+        `## Goal\n${plan.summary}${needsHuman}`,
+        `## Root cause\n${rootCause}`,
+        `## Files\n${items(files)}`,
+        `## Steps\n${steps}`,
+        `## Tests to add\n${items(tests)}`,
+        `## Acceptance checks (read-only, the harness runs them)\n${items(checks)}`,
+        `## Constraints\n${items(plan.constraints)}`,
+        `## Out of scope\n${items(plan.outOfScope)}`,
+        `## Rules\n${RULES}`,
+        "",
+    ].join("\n\n");
+}

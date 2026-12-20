@@ -4,7 +4,7 @@ import globals from "globals";
 
 export default [
     {
-        ignores: ["node_modules/", "**/coverage/", "board/dist/", "**/.wrangler/", "runs/", ".omega/"],
+        ignores: ["node_modules/", "**/coverage/", "board/dist/", "**/.wrangler/", "runs/", ".omega/", "evals/planner/.cache/"],
     },
     sonarjs.configs.recommended,
     {
