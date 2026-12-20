@@ -1,0 +1,18 @@
+{
+    "key": "G6-random-todo-id",
+    "component": { "key": "nightshift-eval:server/src/store.js", "path": "server/src/store.js", "qualifier": "FIL" },
+    "project": { "key": "nightshift-eval", "name": "Nightshift", "qualifier": "TRK" },
+    "rule": {
+        "key": "javascript:S2245",
+        "name": "Pseudorandom number generators (PRNGs) should not be used in security contexts",
+        "securityCategory": "weak-cryptography",
+        "vulnerabilityProbability": "LOW",
+        "riskDescription": "<p>Review whether the generated to-do ID is used for authorization, secrecy, or other security decisions.</p>",
+        "vulnerabilityDescription": "<p>Non-cryptographic randomness is not suitable when a security property requires unpredictable values.</p>",
+        "fixRecommendations": "<p>Verify that IDs are not used as credentials. If unpredictability is required, use an established secure random API.</p>"
+    },
+    "status": "TO_REVIEW",
+    "line": 10,
+    "textRange": { "startLine": 10, "endLine": 10, "startOffset": 31, "endOffset": 42 },
+    "message": "Make sure that using this pseudorandom number generator is safe here."
+}

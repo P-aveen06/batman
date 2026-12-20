@@ -1,0 +1,16 @@
+{
+    "paging": { "pageIndex": 1, "pageSize": 100, "total": 1 },
+    "baseComponent": { "key": "nightshift-eval", "name": "Nightshift", "qualifier": "TRK", "measures": [] },
+    "components": [
+        {
+            "key": "nightshift-eval:server/src/routes/todos.js",
+            "name": "todos.js",
+            "path": "server/src/routes/todos.js",
+            "qualifier": "FIL",
+            "language": "js",
+            "measures": [
+                { "metric": "new_duplicated_lines", "period": { "value": "36", "bestValue": false } }
+            ]
+        }
+    ]
+}

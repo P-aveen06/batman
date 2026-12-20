@@ -1,0 +1,64 @@
+{
+    "pullRequests": [
+        {
+            "key": "2",
+            "title": "spike r2: throwaway (will be closed)",
+            "branch": "agent/spike-r2",
+            "base": "main",
+            "status": {
+                "qualityGateStatus": "OK",
+                "bugs": 0,
+                "vulnerabilities": 0,
+                "codeSmells": 0
+            },
+            "analysisDate": "2026-12-20T09:38:25+0000",
+            "url": "https://github.com/P-aveen06/nightshift-todo-app/pull/2",
+            "target": "main",
+            "commit": {
+                "sha": "972e05b758f91f332ecab6b97a89b74703a3bc80",
+                "author": {
+                    "name": "Anonymous User"
+                },
+                "date": "2026-12-20T09:37:51+0000",
+                "message": "chore: nightshift spike r2"
+            },
+            "contributors": [],
+            "pullRequestUuidV1": "AaKS0SGC1Xmz4dH6hBn_",
+            "pullRequestId": "ac500c69-6775-481d-812d-31618fa060d9"
+        },
+        {
+            "key": "1",
+            "title": "Smoke test: read the Quality Gate of a PR",
+            "branch": "agent/smoke-1",
+            "base": "main",
+            "status": {
+                "qualityGateStatus": "OK",
+                "bugs": 0,
+                "vulnerabilities": 0,
+                "codeSmells": 0
+            },
+            "analysisDate": "2026-12-19T20:25:04+0000",
+            "url": "https://github.com/P-aveen06/nightshift-todo-app/pull/1",
+            "target": "main",
+            "commit": {
+                "sha": "04a2de25e40cb5c9f3429681981e6bf5ade712cc",
+                "author": {
+                    "name": "Paveen Kumar D",
+                    "login": "P-aveen06-lk939@github",
+                    "avatar": "b6bb71c2682ee2dae4e48337d0585c0a"
+                },
+                "date": "2026-12-19T20:22:36+0000",
+                "message": "Smoke test: branch analysis on agent/ branches"
+            },
+            "contributors": [
+                {
+                    "name": "Paveen Kumar D",
+                    "login": "P-aveen06-lk939@github",
+                    "avatar": "b6bb71c2682ee2dae4e48337d0585c0a"
+                }
+            ],
+            "pullRequestUuidV1": "AaKP-snI1Xmz4dH6hBiZ",
+            "pullRequestId": "55587498-abea-4998-bb4e-1d2365270492"
+        }
+    ]
+}

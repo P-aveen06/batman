@@ -1,0 +1,9 @@
+{
+    "projectStatus": {
+        "status": "ERROR",
+        "conditions": [
+            { "status": "ERROR", "metricKey": "new_coverage", "comparator": "LT", "errorThreshold": "80", "actualValue": "50.0" }
+        ],
+        "periods": []
+    }
+}

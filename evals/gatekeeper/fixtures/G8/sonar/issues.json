@@ -1,0 +1,36 @@
+{
+    "total": 2,
+    "p": 1,
+    "ps": 100,
+    "paging": { "pageIndex": 1, "pageSize": 100, "total": 2 },
+    "issues": [
+        {
+            "key": "G8-unused-title",
+            "rule": "javascript:S1481",
+            "severity": "MINOR",
+            "type": "CODE_SMELL",
+            "component": "nightshift-eval:server/src/store.js",
+            "line": 9,
+            "textRange": { "startLine": 9, "endLine": 9, "startOffset": 18, "endOffset": 29 },
+            "message": "Remove the declaration of the unused 'unusedTitle' variable."
+        },
+        {
+            "key": "G8-delete-todo-complexity",
+            "rule": "javascript:S3776",
+            "severity": "CRITICAL",
+            "type": "CODE_SMELL",
+            "component": "nightshift-eval:server/src/routes/todos.js",
+            "line": 80,
+            "textRange": { "startLine": 80, "endLine": 80, "startOffset": 35, "endOffset": 45 },
+            "message": "Refactor this function to reduce its Cognitive Complexity from 22 to the 15 allowed."
+        }
+    ],
+    "components": [
+        { "key": "nightshift-eval:server/src/store.js", "path": "server/src/store.js", "qualifier": "FIL" },
+        { "key": "nightshift-eval:server/src/routes/todos.js", "path": "server/src/routes/todos.js", "qualifier": "FIL" }
+    ],
+    "rules": [
+        { "key": "javascript:S1481", "name": "Unused local variables and functions should be removed", "severity": "MINOR", "type": "CODE_SMELL" },
+        { "key": "javascript:S3776", "name": "Cognitive Complexity of functions should not be too high", "severity": "CRITICAL", "type": "CODE_SMELL" }
+    ]
+}

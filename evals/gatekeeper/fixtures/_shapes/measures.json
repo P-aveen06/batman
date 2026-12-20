@@ -1,0 +1,141 @@
+{
+    "paging": {
+        "pageIndex": 1,
+        "pageSize": 5,
+        "total": 11
+    },
+    "baseComponent": {
+        "id": "AaKP9nl3ityI-qfCLei3",
+        "key": "P-aveen06_nightshift-todo-app",
+        "name": "nightshift-todo-app",
+        "qualifier": "TRK",
+        "measures": []
+    },
+    "components": [
+        {
+            "id": "AaKP98b9UH9veVMFaDPi",
+            "key": "P-aveen06_nightshift-todo-app:web/src/api.js",
+            "name": "api.js",
+            "qualifier": "FIL",
+            "path": "web/src/api.js",
+            "language": "js",
+            "measures": [
+                {
+                    "metric": "coverage",
+                    "value": "100.0",
+                    "bestValue": true
+                },
+                {
+                    "metric": "uncovered_lines",
+                    "value": "0",
+                    "bestValue": true
+                },
+                {
+                    "metric": "duplicated_lines",
+                    "value": "0",
+                    "bestValue": true
+                }
+            ]
+        },
+        {
+            "id": "AaKP98b9UH9veVMFaDPp",
+            "key": "P-aveen06_nightshift-todo-app:server/src/app.js",
+            "name": "app.js",
+            "qualifier": "FIL",
+            "path": "server/src/app.js",
+            "language": "js",
+            "measures": [
+                {
+                    "metric": "coverage",
+                    "value": "75.0",
+                    "bestValue": false
+                },
+                {
+                    "metric": "uncovered_lines",
+                    "value": "6",
+                    "bestValue": false
+                },
+                {
+                    "metric": "duplicated_lines",
+                    "value": "0",
+                    "bestValue": true
+                }
+            ]
+        },
+        {
+            "id": "AaKP98b9UH9veVMFaDPg",
+            "key": "P-aveen06_nightshift-todo-app:web/src/App.jsx",
+            "name": "App.jsx",
+            "qualifier": "FIL",
+            "path": "web/src/App.jsx",
+            "language": "js",
+            "measures": [
+                {
+                    "metric": "coverage",
+                    "value": "83.9",
+                    "bestValue": false
+                },
+                {
+                    "metric": "uncovered_lines",
+                    "value": "4",
+                    "bestValue": false
+                },
+                {
+                    "metric": "duplicated_lines",
+                    "value": "0",
+                    "bestValue": true
+                }
+            ]
+        },
+        {
+            "id": "AaKP98b9UH9veVMFaDPq",
+            "key": "P-aveen06_nightshift-todo-app:server/src/index.js",
+            "name": "index.js",
+            "qualifier": "FIL",
+            "path": "server/src/index.js",
+            "language": "js",
+            "measures": [
+                {
+                    "metric": "coverage",
+                    "value": "0.0",
+                    "bestValue": false
+                },
+                {
+                    "metric": "uncovered_lines",
+                    "value": "4",
+                    "bestValue": false
+                },
+                {
+                    "metric": "duplicated_lines",
+                    "value": "0",
+                    "bestValue": true
+                }
+            ]
+        },
+        {
+            "id": "AaKP98b9UH9veVMFaDPj",
+            "key": "P-aveen06_nightshift-todo-app:web/src/main.jsx",
+            "name": "main.jsx",
+            "qualifier": "FIL",
+            "path": "web/src/main.jsx",
+            "language": "js",
+            "measures": [
+                {
+                    "metric": "coverage",
+                    "value": "0.0",
+                    "bestValue": false
+                },
+                {
+                    "metric": "uncovered_lines",
+                    "value": "1",
+                    "bestValue": false
+                },
+                {
+                    "metric": "duplicated_lines",
+                    "value": "0",
+                    "bestValue": true
+                }
+            ]
+        }
+    ]
+}

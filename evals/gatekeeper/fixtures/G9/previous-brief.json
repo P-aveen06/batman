@@ -1,0 +1,16 @@
+{
+    "summary": "Rename the unused local variable.",
+    "items": [
+        {
+            "findingIds": ["F1"],
+            "kind": "fix_code",
+            "file": "server/src/store.js",
+            "lines": [9, 9],
+            "action": "Rename unusedTitle to pendingTitle in create.",
+            "why": "Give the local variable a clearer name."
+        }
+    ],
+    "hotspotProposals": [],
+    "needsHuman": [],
+    "confidence": "medium"
+}

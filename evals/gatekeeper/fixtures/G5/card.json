@@ -1,0 +1,5 @@
+{
+    "id": "B1",
+    "title": "Reject empty todo titles",
+    "description": "POST /api/todos must reject an empty or whitespace-only title with 400."
+}

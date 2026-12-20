@@ -1,0 +1,133 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -3,14 +3,40 @@
+ export function createTodosRouter(store) {
+     const router = Router();
+ 
+-    router.get("/", (_request, response) => {
+-        response.json(store.list());
++    router.get("/", (request, response) => {
++        const { status } = request.query;
++        const todos = store.list();
++        if (status === "done" || status === "open") {
++            const done = status === "done";
++            const matchesStatus = (todo) => todo.done === done;
++            const filtered = todos.filter(matchesStatus);
++            return response.json(filtered);
++        }
++        return response.json(todos);
+     });
+ 
+     router.post("/", (request, response) => {
+         const { title } = request.body ?? {};
+         if (typeof title !== "string") {
+             return response.status(400).json({ error: "Title must be a string" });
++        }
++        const titleChecks = [
++            {
++                invalid: (value) => value.trim().length === 0,
++                error: "Title must be a non-empty string",
++            },
++            {
++                invalid: (value) => value.trim().length > 120,
++                error: "Title must be at most 120 characters",
++            },
++            {
++                invalid: (value) => /[\r\n]/u.test(value.trim()),
++                error: "Title must be on one line",
++            },
++        ];
++        const titleError = titleChecks.find(({ invalid }) => invalid(title));
++        if (titleError) {
++            return response.status(400).json({ error: titleError.error });
+         }
+         return response.status(201).json(store.create(title));
+     });
+@@ -19,8 +45,26 @@
+         const { title, done } = request.body ?? {};
+         const changes = {};
+         if (title !== undefined) {
+-            if (typeof title !== "string" || title.trim() === "") {
++            if (typeof title !== "string") {
+                 return response.status(400).json({ error: "Title must be a non-empty string" });
++            }
++            const titleChecks = [
++                {
++                    invalid: (value) => value.trim().length === 0,
++                    error: "Title must be a non-empty string",
++                },
++                {
++                    invalid: (value) => value.trim().length > 120,
++                    error: "Title must be at most 120 characters",
++                },
++                {
++                    invalid: (value) => /[\r\n]/u.test(value.trim()),
++                    error: "Title must be on one line",
++                },
++            ];
++            const titleError = titleChecks.find(({ invalid }) => invalid(title));
++            if (titleError) {
++                return response.status(400).json({ error: titleError.error });
+             }
+             changes.title = title;
+         }
+@@ -33,8 +77,27 @@
+         return response.json(store.update(Number(request.params.id), changes));
+     });
+ 
+-    router.delete("/:id", (request, response) => {
+-        if (!store.remove(Number(request.params.id))) {
++    router.delete("/:id", function deleteTodo(request, response) {
++        let id = request.params.id;
++        if (id.startsWith("todo-")) {
++            id = id.slice(5);
++            if (id.endsWith(".json")) {
++                id = id.slice(0, -5);
++                if (id.startsWith("id-")) {
++                    id = id.slice(3);
++                    if (id.endsWith("-current")) {
++                        id = id.slice(0, -8);
++                        if (id.startsWith("0")) {
++                            id = id.replace(/^0+/u, "");
++                            if (id === "") {
++                                return response.status(400).json({ error: "Invalid to-do id" });
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        if (!store.remove(Number(id))) {
+             return response.status(404).json({ error: "Todo not found" });
+         }
+         return response.status(204).end();
+diff --git a/server/src/store.js b/server/src/store.js
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -6,6 +6,7 @@ export function createStore() {
+             return todos;
+         },
+         create(title) {
++            const unusedTitle = title;
+             const todo = {
+                 id: todos.length + 1,
+                 title,
+diff --git a/server/test/todos.test.js b/server/test/todos.test.js
+--- a/server/test/todos.test.js
++++ b/server/test/todos.test.js
+@@ -99,3 +99,14 @@
+     assert.equal(response.status, 400);
+     assert.equal(typeof (await response.json()).error, "string");
+ });
++
++test("deletes to-dos addressed using legacy IDs", async (t) => {
++    const request = await start(t);
++    for (const alias of ["todo-1", "todo-1.json", "todo-id-1.json", "todo-id-1-current.json", "todo-id-0001-current.json"]) {
++        await createTodo(request, title);
++        const response = await request(`/${alias}`, { method: "DELETE" });
++        assert.equal(response.status, 204);
++    }
++    const invalid = await request("/todo-id-0000-current.json", { method: "DELETE" });
++    assert.equal(invalid.status, 400);
++});

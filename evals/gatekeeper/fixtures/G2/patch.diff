@@ -1,0 +1,51 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -33,8 +33,27 @@
+         return response.json(store.update(Number(request.params.id), changes));
+     });
+ 
+-    router.delete("/:id", (request, response) => {
+-        if (!store.remove(Number(request.params.id))) {
++    router.delete("/:id", function deleteTodo(request, response) {
++        let id = request.params.id;
++        if (id.startsWith("todo-")) {
++            id = id.slice(5);
++            if (id.endsWith(".json")) {
++                id = id.slice(0, -5);
++                if (id.startsWith("id-")) {
++                    id = id.slice(3);
++                    if (id.endsWith("-current")) {
++                        id = id.slice(0, -8);
++                        if (id.startsWith("0")) {
++                            id = id.replace(/^0+/u, "");
++                            if (id === "") {
++                                return response.status(400).json({ error: "Invalid to-do id" });
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        if (!store.remove(Number(id))) {
+             return response.status(404).json({ error: "Todo not found" });
+         }
+         return response.status(204).end();
+diff --git a/server/test/todos.test.js b/server/test/todos.test.js
+--- a/server/test/todos.test.js
++++ b/server/test/todos.test.js
+@@ -99,3 +99,14 @@
+     assert.equal(response.status, 400);
+     assert.equal(typeof (await response.json()).error, "string");
+ });
++
++test("deletes to-dos addressed using legacy IDs", async (t) => {
++    const request = await start(t);
++    for (const alias of ["todo-1", "todo-1.json", "todo-id-1.json", "todo-id-1-current.json", "todo-id-0001-current.json"]) {
++        await createTodo(request, title);
++        const response = await request(`/${alias}`, { method: "DELETE" });
++        assert.equal(response.status, 204);
++    }
++    const invalid = await request("/todo-id-0000-current.json", { method: "DELETE" });
++    assert.equal(invalid.status, 400);
++});

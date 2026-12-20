@@ -1,0 +1,24 @@
+{
+    "total": 1,
+    "p": 1,
+    "ps": 100,
+    "paging": { "pageIndex": 1, "pageSize": 100, "total": 1 },
+    "issues": [
+        {
+            "key": "G9-unused-title",
+            "rule": "javascript:S1481",
+            "severity": "MINOR",
+            "type": "CODE_SMELL",
+            "component": "nightshift-eval:server/src/store.js",
+            "line": 9,
+            "textRange": { "startLine": 9, "endLine": 9, "startOffset": 18, "endOffset": 29 },
+            "message": "Remove the declaration of the unused 'unusedTitle' variable."
+        }
+    ],
+    "components": [
+        { "key": "nightshift-eval:server/src/store.js", "path": "server/src/store.js", "qualifier": "FIL" }
+    ],
+    "rules": [
+        { "key": "javascript:S1481", "name": "Unused local variables and functions should be removed", "severity": "MINOR", "type": "CODE_SMELL" }
+    ]
+}

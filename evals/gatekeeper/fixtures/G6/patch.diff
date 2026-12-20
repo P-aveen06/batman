@@ -1,0 +1,26 @@
+diff --git a/server/src/store.js b/server/src/store.js
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -7,7 +7,7 @@ export function createStore() {
+         },
+         create(title) {
+             const todo = {
+-                id: todos.length + 1,
++                id: Math.floor(Math.random() * (Number.MAX_SAFE_INTEGER - 1)) + 1,
+                 title,
+                 done: false,
+                 createdAt: new Date().toISOString(),
+diff --git a/server/test/todos.test.js b/server/test/todos.test.js
+--- a/server/test/todos.test.js
++++ b/server/test/todos.test.js
+@@ -39,8 +39,9 @@
+ test("creates and lists a to-do", async (t) => {
+     const request = await start(t);
+     const todo = await createTodo(request, title);
++    assert.ok(Number.isSafeInteger(todo.id) && todo.id > 0);
+     assert.deepEqual(todo, {
+-        id: 1,
++        id: todo.id,
+         title,
+         done: false,
+         createdAt: new Date(todo.createdAt).toISOString(),

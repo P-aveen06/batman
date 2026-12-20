@@ -1,0 +1,52 @@
+{
+    "rule": {
+        "key": "javascript:S3776",
+        "repo": "javascript",
+        "name": "Cognitive Complexity of functions should not be too high",
+        "createdAt": "2024-12-06T13:09:39+0000",
+        "severity": "CRITICAL",
+        "status": "READY",
+        "isTemplate": false,
+        "sysTags": [
+            "brain-overload",
+            "editable-source"
+        ],
+        "lang": "js",
+        "langName": "JavaScript",
+        "params": [
+            {
+                "key": "threshold",
+                "htmlDesc": "The maximum authorized complexity.",
+                "defaultValue": "15",
+                "type": "INTEGER"
+            }
+        ],
+        "defaultDebtRemFnType": "LINEAR_OFFSET",
+        "defaultDebtRemFnCoeff": "1min",
+        "defaultDebtRemFnOffset": "5min",
+        "effortToFixDescription": "per complexity point over the threshold",
+        "debtRemFnType": "LINEAR_OFFSET",
+        "debtRemFnCoeff": "1min",
+        "debtRemFnOffset": "5min",
+        "type": "CODE_SMELL",
+        "defaultRemFnType": "LINEAR_OFFSET",
+        "defaultRemFnGapMultiplier": "1min",
+        "defaultRemFnBaseEffort": "5min",
+        "remFnType": "LINEAR_OFFSET",
+        "remFnGapMultiplier": "1min",
+        "remFnBaseEffort": "5min",
+        "scope": "MAIN",
+        "isExternal": false,
+        "cleanCodeAttribute": "FOCUSED",
+        "cleanCodeAttributeCategory": "ADAPTABLE",
+        "impacts": [
+            {
+                "softwareQuality": "MAINTAINABILITY",
+                "severity": "HIGH"
+            }
+        ],
+        "securityStandards": [],
+        "requiredEntitlements": []
+    },
+    "actives": []
+}

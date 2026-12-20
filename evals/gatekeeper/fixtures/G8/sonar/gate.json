@@ -1,0 +1,11 @@
+{
+    "projectStatus": {
+        "status": "ERROR",
+        "conditions": [
+            { "status": "ERROR", "metricKey": "new_maintainability_rating", "comparator": "GT", "errorThreshold": "1", "actualValue": "2" },
+            { "status": "ERROR", "metricKey": "new_coverage", "comparator": "LT", "errorThreshold": "80", "actualValue": "75.0" },
+            { "status": "ERROR", "metricKey": "new_duplicated_lines_density", "comparator": "GT", "errorThreshold": "3", "actualValue": "54.5" }
+        ],
+        "periods": []
+    }
+}

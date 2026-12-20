@@ -1,0 +1,8 @@
+[
+    {
+        "checkId": "AC1",
+        "title": "Document the due-date field",
+        "text": "The README API section documents the optional dueDate field on POST /api/todos, including its YYYY-MM-DD format.",
+        "type": "review"
+    }
+]

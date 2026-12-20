@@ -1,0 +1,4 @@
+/.cache/
+/fixtures/*/.sonar-*/
+/results/*.json
+/results/*.jsonl

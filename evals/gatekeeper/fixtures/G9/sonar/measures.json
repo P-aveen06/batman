@@ -1,0 +1,5 @@
+{
+    "paging": { "pageIndex": 1, "pageSize": 100, "total": 0 },
+    "baseComponent": { "key": "nightshift-eval", "name": "Nightshift", "qualifier": "TRK", "measures": [] },
+    "components": []
+}

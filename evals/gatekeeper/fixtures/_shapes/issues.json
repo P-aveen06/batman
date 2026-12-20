@@ -1,0 +1,17 @@
+{
+    "total": 0,
+    "p": 1,
+    "ps": 5,
+    "paging": {
+        "pageIndex": 1,
+        "pageSize": 5,
+        "total": 0
+    },
+    "effortTotal": 0,
+    "debtTotal": 0,
+    "issues": [],
+    "components": [],
+    "organizations": [],
+    "rules": [],
+    "facets": []
+}

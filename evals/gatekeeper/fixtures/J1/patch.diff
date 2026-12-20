@@ -1,0 +1,74 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -17,12 +17,12 @@
+ 
+ ## API
+ 
+-A to-do has a numeric `id`, a string `title`, a boolean `done`, and an ISO timestamp `createdAt`.
++A to-do has a numeric `id`, a string `title`, a boolean `done`, and an ISO timestamp `createdAt`. A to-do can also include an optional `dueDate` string in `YYYY-MM-DD` format.
+ 
+ | Method | Path | JSON body | Success |
+ | --- | --- | --- | --- |
+ | GET | `/api/todos` | — | `200`, array of to-dos |
+-| POST | `/api/todos` | `{ "title": "Plan the shift" }` | `201`, created to-do |
++| POST | `/api/todos` | `{ "title": "Plan the shift", "dueDate": "2027-01-15" }` (`dueDate` is optional) | `201`, created to-do |
+ | PATCH | `/api/todos/:id` | Optional `title` and `done` fields | `200`, updated to-do |
+ | DELETE | `/api/todos/:id` | — | `204`, no body |
+ 
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -8,11 +8,14 @@
+     });
+ 
+     router.post("/", (request, response) => {
+-        const { title } = request.body ?? {};
++        const { title, dueDate } = request.body ?? {};
+         if (typeof title !== "string") {
+             return response.status(400).json({ error: "Title must be a string" });
+         }
+-        return response.status(201).json(store.create(title));
++        if (dueDate !== undefined && (typeof dueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(dueDate))) {
++            return response.status(400).json({ error: "Due date must use YYYY-MM-DD" });
++        }
++        return response.status(201).json(store.create(title, dueDate));
+     });
+ 
+     router.patch("/:id", (request, response) => {
+diff --git a/server/src/store.js b/server/src/store.js
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -5,13 +5,16 @@
+         list() {
+             return todos;
+         },
+-        create(title) {
++        create(title, dueDate) {
+             const todo = {
+                 id: todos.length + 1,
+                 title,
+                 done: false,
+                 createdAt: new Date().toISOString(),
+             };
++            if (dueDate !== undefined) {
++                todo.dueDate = dueDate;
++            }
+             todos.push(todo);
+             return todo;
+         },
+diff --git a/server/test/todos.test.js b/server/test/todos.test.js
+--- a/server/test/todos.test.js
++++ b/server/test/todos.test.js
+@@ -99,3 +99,11 @@
+     assert.equal(response.status, 400);
+     assert.equal(typeof (await response.json()).error, "string");
+ });
++
++test("creates a to-do with an optional due date", async (t) => {
++    const request = await start(t);
++    const dueDate = "2027-01-15";
++    const response = await request("", json("POST", { title, dueDate }));
++    assert.equal(response.status, 201);
++    assert.equal((await response.json()).dueDate, dueDate);
++});

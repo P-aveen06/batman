@@ -1,0 +1,9 @@
+{
+    "items": [
+        { "file": "server/src/store.js", "lines": [9, 9], "kind": "fix_code", "actionIncludes": ["unusedTitle"] },
+        { "file": "server/src/routes/todos.js", "lines": [80, 80], "kind": "fix_code", "actionIncludes": ["deleteTodo"] },
+        { "file": "server/test/todos.test.js", "lines": [31, 36], "kind": "add_test", "actionIncludes": ["status"] },
+        { "file": "server/src/routes/todos.js", "lines": [23, 40], "kind": "remove_duplication", "actionIncludes": ["POST", "PATCH"] }
+    ],
+    "maxItems": 8
+}

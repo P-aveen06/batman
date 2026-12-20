@@ -1,0 +1,56 @@
+{
+    "rule": {
+        "key": "javascript:S1481",
+        "repo": "javascript",
+        "name": "Unused local variables and functions should be removed",
+        "createdAt": "2024-12-06T13:09:39+0000",
+        "htmlDesc": "<h2>Why is this an issue?</h2>\n<p>An unused local variable or function can be leftover code, or a sign that the wrong identifier is being used. Remove it when it is no longer\nneeded; otherwise, restore its intended use. This makes it clear which code contributes to the result.</p>\n<h3>Code examples</h3>\n<p>Remove a declaration that has no effect on the calculation.</p>\n<h4>Noncompliant code example</h4>\n<pre data-diff-id=\"1\" data-diff-type=\"noncompliant\">\nfunction numberOfMinutes(hours) {\n  const seconds = 0; // Noncompliant: \"seconds\" is never used\n  return hours * 60;\n}\n</pre>\n<h4>Compliant solution</h4>\n<pre data-diff-id=\"1\" data-diff-type=\"compliant\">\nfunction numberOfMinutes(hours) {\n  return hours * 60;\n}\n</pre>\n<p>When destructuring an array, keep the position of the values you use. An empty slot skips a value without declaring a variable.</p>\n<h4>Noncompliant code example</h4>\n<pre data-diff-id=\"2\" data-diff-type=\"noncompliant\">\nfunction getQuery(url) {\n  const [path, query] = url.split(\"?\"); // Noncompliant: \"path\" is never used\n  return query;\n}\n</pre>\n<h4>Compliant solution</h4>\n<pre data-diff-id=\"2\" data-diff-type=\"compliant\">\nfunction getQuery(url) {\n  const [, query] = url.split(\"?\");\n  return query;\n}\n</pre>\n<h3>Preserve necessary side effects</h3>\n<p>An unused variable\u2019s initializer still runs. Before deleting its declaration, check whether that expression performs required work. For example,\nreplace <code>const result = saveChanges();</code> with <code>saveChanges();</code> if the call is needed but its return value is not.</p>\n<h2>Resources</h2>\n<h3>Documentation</h3>\n<ul>\n  <li>MDN web docs - <a\n  href=\"https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Destructuring_assignment#ignoring_some_returned_values\">Destructuring assignment / Ignoring some values</a></li>\n</ul>\n<h3>Articles &amp; blog posts</h3>\n<ul>\n  <li><a href=\"https://www.sonarsource.com/blog/common-typescript-issues-no-3-unused-local-variables-and-functions/\">Phil Nash, Common TypeScript\n  Issues N\u00ba 3: unused local variables and functions</a></li>\n</ul>",
+        "mdDesc": "<h2>Why is this an issue?</h2>\n<p>An unused local variable or function can be leftover code, or a sign that the wrong identifier is being used. Remove it when it is no longer\nneeded; otherwise, restore its intended use. This makes it clear which code contributes to the result.</p>\n<h3>Code examples</h3>\n<p>Remove a declaration that has no effect on the calculation.</p>\n<h4>Noncompliant code example</h4>\n<pre data-diff-id=\"1\" data-diff-type=\"noncompliant\">\nfunction numberOfMinutes(hours) {\n  const seconds = 0; // Noncompliant: \"seconds\" is never used\n  return hours * 60;\n}\n</pre>\n<h4>Compliant solution</h4>\n<pre data-diff-id=\"1\" data-diff-type=\"compliant\">\nfunction numberOfMinutes(hours) {\n  return hours * 60;\n}\n</pre>\n<p>When destructuring an array, keep the position of the values you use. An empty slot skips a value without declaring a variable.</p>\n<h4>Noncompliant code example</h4>\n<pre data-diff-id=\"2\" data-diff-type=\"noncompliant\">\nfunction getQuery(url) {\n  const [path, query] = url.split(\"?\"); // Noncompliant: \"path\" is never used\n  return query;\n}\n</pre>\n<h4>Compliant solution</h4>\n<pre data-diff-id=\"2\" data-diff-type=\"compliant\">\nfunction getQuery(url) {\n  const [, query] = url.split(\"?\");\n  return query;\n}\n</pre>\n<h3>Preserve necessary side effects</h3>\n<p>An unused variable\u2019s initializer still runs. Before deleting its declaration, check whether that expression performs required work. For example,\nreplace <code>const result = saveChanges();</code> with <code>saveChanges();</code> if the call is needed but its return value is not.</p>\n<h2>Resources</h2>\n<h3>Documentation</h3>\n<ul>\n  <li>MDN web docs - <a\n  href=\"https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Destructuring_assignment#ignoring_some_returned_values\">Destructuring assignment / Ignoring some values</a></li>\n</ul>\n<h3>Articles &amp; blog posts</h3>\n<ul>\n  <li><a href=\"https://www.sonarsource.com/blog/common-typescript-issues-no-3-unused-local-variables-and-functions/\">Phil Nash, Common TypeScript\n  Issues N\u00ba 3: unused local variables and functions</a></li>\n</ul>",
+        "severity": "MINOR",
+        "status": "READY",
+        "isTemplate": false,
+        "tags": [],
+        "sysTags": [
+            "editable-source",
+            "unused"
+        ],
+        "lang": "js",
+        "langName": "JavaScript",
+        "params": [],
+        "defaultDebtRemFnType": "CONSTANT_ISSUE",
+        "defaultDebtRemFnOffset": "5min",
+        "debtOverloaded": false,
+        "debtRemFnType": "CONSTANT_ISSUE",
+        "debtRemFnOffset": "5min",
+        "type": "CODE_SMELL",
+        "defaultRemFnType": "CONSTANT_ISSUE",
+        "defaultRemFnBaseEffort": "5min",
+        "remFnType": "CONSTANT_ISSUE",
+        "remFnBaseEffort": "5min",
+        "remFnOverloaded": false,
+        "scope": "MAIN",
+        "isExternal": false,
+        "descriptionSections": [
+            {
+                "key": "resources",
+                "content": "<h3>Documentation</h3>\n<ul>\n  <li>MDN web docs - <a\n  href=\"https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Destructuring_assignment#ignoring_some_returned_values\">Destructuring assignment / Ignoring some values</a></li>\n</ul>\n<h3>Articles &amp; blog posts</h3>\n<ul>\n  <li><a href=\"https://www.sonarsource.com/blog/common-typescript-issues-no-3-unused-local-variables-and-functions/\">Phil Nash, Common TypeScript\n  Issues N\u00ba 3: unused local variables and functions</a></li>\n</ul>"
+            },
+            {
+                "key": "root_cause",
+                "content": "<p>An unused local variable or function can be leftover code, or a sign that the wrong identifier is being used. Remove it when it is no longer\nneeded; otherwise, restore its intended use. This makes it clear which code contributes to the result.</p>\n\n<p>Remove a declaration that has no effect on the calculation.</p>\n<h4>Noncompliant code example</h4>\n<pre data-diff-id=\"1\" data-diff-type=\"noncompliant\">\nfunction numberOfMinutes(hours) {\n  const seconds = 0; // Noncompliant: \"seconds\" is never used\n  return hours * 60;\n}\n</pre>\n<h4>Compliant solution</h4>\n<pre data-diff-id=\"1\" data-diff-type=\"compliant\">\nfunction numberOfMinutes(hours) {\n  return hours * 60;\n}\n</pre>\n<p>When destructuring an array, keep the position of the values you use. An empty slot skips a value without declaring a variable.</p>\n<h4>Noncompliant code example</h4>\n<pre data-diff-id=\"2\" data-diff-type=\"noncompliant\">\nfunction getQuery(url) {\n  const [path, query] = url.split(\"?\"); // Noncompliant: \"path\" is never used\n  return query;\n}\n</pre>\n<h4>Compliant solution</h4>\n<pre data-diff-id=\"2\" data-diff-type=\"compliant\">\nfunction getQuery(url) {\n  const [, query] = url.split(\"?\");\n  return query;\n}\n</pre>\n<h3>Preserve necessary side effects</h3>\n<p>An unused variable\u2019s initializer still runs. Before deleting its declaration, check whether that expression performs required work. For example,\nreplace <code>const result = saveChanges();</code> with <code>saveChanges();</code> if the call is needed but its return value is not.</p>"
+            }
+        ],
+        "educationPrinciples": [],
+        "cleanCodeAttribute": "CLEAR",
+        "cleanCodeAttributeCategory": "INTENTIONAL",
+        "impacts": [
+            {
+                "softwareQuality": "MAINTAINABILITY",
+                "severity": "LOW"
+            }
+        ],
+        "securityStandards": [],
+        "requiredEntitlements": []
+    },
+    "actives": []
+}

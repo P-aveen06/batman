@@ -1,0 +1,40 @@
+{
+    "rule": {
+        "key": "javascript:S1481",
+        "repo": "javascript",
+        "name": "Unused local variables and functions should be removed",
+        "createdAt": "2024-12-06T13:09:39+0000",
+        "severity": "MINOR",
+        "status": "READY",
+        "isTemplate": false,
+        "sysTags": [
+            "editable-source",
+            "unused"
+        ],
+        "lang": "js",
+        "langName": "JavaScript",
+        "params": [],
+        "defaultDebtRemFnType": "CONSTANT_ISSUE",
+        "defaultDebtRemFnOffset": "5min",
+        "debtRemFnType": "CONSTANT_ISSUE",
+        "debtRemFnOffset": "5min",
+        "type": "CODE_SMELL",
+        "defaultRemFnType": "CONSTANT_ISSUE",
+        "defaultRemFnBaseEffort": "5min",
+        "remFnType": "CONSTANT_ISSUE",
+        "remFnBaseEffort": "5min",
+        "scope": "MAIN",
+        "isExternal": false,
+        "cleanCodeAttribute": "CLEAR",
+        "cleanCodeAttributeCategory": "INTENTIONAL",
+        "impacts": [
+            {
+                "softwareQuality": "MAINTAINABILITY",
+                "severity": "LOW"
+            }
+        ],
+        "securityStandards": [],
+        "requiredEntitlements": []
+    },
+    "actives": []
+}

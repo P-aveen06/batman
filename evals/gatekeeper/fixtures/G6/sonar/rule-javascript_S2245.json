@@ -1,0 +1,12 @@
+{
+    "rule": {
+        "key": "javascript:S2245",
+        "name": "Pseudorandom number generators (PRNGs) should not be used in security contexts",
+        "type": "SECURITY_HOTSPOT",
+        "descriptionSections": [
+            { "key": "root_cause", "content": "<p>Review unpredictability requirements when non-cryptographic random values appear in security-sensitive code.</p>" },
+            { "key": "how_to_fix", "content": "<p>Verify the generated ID is not a credential. If unpredictable IDs are required, use an established secure random API.</p>" }
+        ]
+    },
+    "actives": []
+}

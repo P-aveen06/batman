@@ -1,0 +1,13 @@
+{
+    "rule": {
+        "key": "javascript:S3776",
+        "name": "Cognitive Complexity of functions should not be too high",
+        "type": "CODE_SMELL",
+        "params": [{ "key": "threshold", "defaultValue": "15", "type": "INTEGER" }],
+        "descriptionSections": [
+            { "key": "root_cause", "content": "<p>Nested control flow makes a function harder to understand and maintain.</p>" },
+            { "key": "how_to_fix", "content": "<p>Flatten nesting with early exits or split cohesive logic into named helpers without changing behavior.</p>" }
+        ]
+    },
+    "actives": []
+}

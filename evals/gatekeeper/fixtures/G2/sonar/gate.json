@@ -1,0 +1,9 @@
+{
+    "projectStatus": {
+        "status": "ERROR",
+        "conditions": [
+            { "status": "ERROR", "metricKey": "new_maintainability_rating", "comparator": "GT", "errorThreshold": "1", "actualValue": "2" }
+        ],
+        "periods": []
+    }
+}

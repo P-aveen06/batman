@@ -1,0 +1,12 @@
+{
+    "rule": {
+        "key": "javascript:S1481",
+        "name": "Unused local variables and functions should be removed",
+        "type": "CODE_SMELL",
+        "descriptionSections": [
+            { "key": "root_cause", "content": "<p>This local variable is assigned but never read.</p>" },
+            { "key": "how_to_fix", "content": "<p>Remove the unused declaration. Preserve any required side effects of its initializer.</p>" }
+        ]
+    },
+    "actives": []
+}

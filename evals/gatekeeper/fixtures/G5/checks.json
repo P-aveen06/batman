@@ -1,0 +1,11 @@
+[
+    {
+        "checkId": "AC2",
+        "title": "POST /api/todos rejects a whitespace-only title",
+        "expected": { "status": 400 },
+        "actual": { "status": 201, "body": { "title": "   " } },
+        "result": "fail",
+        "file": "server/src/routes/todos.js",
+        "lines": [15, 15]
+    }
+]

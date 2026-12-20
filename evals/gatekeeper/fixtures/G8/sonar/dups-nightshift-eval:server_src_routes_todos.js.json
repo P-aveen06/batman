@@ -1,0 +1,8 @@
+{
+    "duplications": [
+        { "blocks": [{ "from": 23, "size": 18, "_ref": "1" }, { "from": 51, "size": 18, "_ref": "1" }] }
+    ],
+    "files": {
+        "1": { "key": "nightshift-eval:server/src/routes/todos.js", "name": "todos.js", "project": "nightshift-eval" }
+    }
+}

@@ -1,0 +1,22 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -3,8 +3,16 @@
+ export function createTodosRouter(store) {
+     const router = Router();
+ 
+-    router.get("/", (_request, response) => {
+-        response.json(store.list());
++    router.get("/", (request, response) => {
++        const { status } = request.query;
++        const todos = store.list();
++        if (status === "done" || status === "open") {
++            const done = status === "done";
++            const matchesStatus = (todo) => todo.done === done;
++            const filtered = todos.filter(matchesStatus);
++            return response.json(filtered);
++        }
++        return response.json(todos);
+     });
+ 
+     router.post("/", (request, response) => {

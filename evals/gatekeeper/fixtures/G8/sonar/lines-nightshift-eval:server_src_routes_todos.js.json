@@ -1,0 +1,12 @@
+{
+    "sources": [
+        { "line": 7, "code": "        const { status } = request.query;", "utLineHits": 1, "lineHits": 1, "duplicated": false, "isNew": true },
+        { "line": 8, "code": "        const todos = store.list();", "utLineHits": 1, "lineHits": 1, "duplicated": false, "isNew": true },
+        { "line": 9, "code": "        if (status === &quot;done&quot; || status === &quot;open&quot;) {", "utLineHits": 1, "lineHits": 1, "duplicated": false, "isNew": true },
+        { "line": 10, "code": "            const done = status === &quot;done&quot;;", "utLineHits": 0, "lineHits": 0, "duplicated": false, "isNew": true },
+        { "line": 11, "code": "            const matchesStatus = (todo) =&gt; todo.done === done;", "utLineHits": 0, "lineHits": 0, "duplicated": false, "isNew": true },
+        { "line": 12, "code": "            const filtered = todos.filter(matchesStatus);", "utLineHits": 0, "lineHits": 0, "duplicated": false, "isNew": true },
+        { "line": 13, "code": "            return response.json(filtered);", "utLineHits": 0, "lineHits": 0, "duplicated": false, "isNew": true },
+        { "line": 15, "code": "        return response.json(todos);", "utLineHits": 1, "lineHits": 1, "duplicated": false, "isNew": true }
+    ]
+}

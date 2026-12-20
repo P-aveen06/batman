@@ -1,0 +1,10 @@
+[
+    {
+        "id": "F1",
+        "source": "issue",
+        "ruleKey": "javascript:S1481",
+        "file": "server/src/store.js",
+        "lines": [9, 9],
+        "fingerprint": "issue|javascript:S1481|server/src/store.js|1"
+    }
+]

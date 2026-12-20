@@ -1,0 +1,24 @@
+{
+    "total": 1,
+    "p": 1,
+    "ps": 100,
+    "paging": { "pageIndex": 1, "pageSize": 100, "total": 1 },
+    "issues": [
+        {
+            "key": "G2-delete-todo-complexity",
+            "rule": "javascript:S3776",
+            "severity": "CRITICAL",
+            "type": "CODE_SMELL",
+            "component": "nightshift-eval:server/src/routes/todos.js",
+            "line": 36,
+            "textRange": { "startLine": 36, "endLine": 36, "startOffset": 35, "endOffset": 45 },
+            "message": "Refactor this function to reduce its Cognitive Complexity from 22 to the 15 allowed."
+        }
+    ],
+    "components": [
+        { "key": "nightshift-eval:server/src/routes/todos.js", "path": "server/src/routes/todos.js", "qualifier": "FIL" }
+    ],
+    "rules": [
+        { "key": "javascript:S3776", "name": "Cognitive Complexity of functions should not be too high", "severity": "CRITICAL", "type": "CODE_SMELL" }
+    ]
+}
