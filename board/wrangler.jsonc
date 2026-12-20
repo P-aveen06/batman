@@ -16,8 +16,8 @@
         {
             "binding": "DB",
             "database_name": "nightshift-board",
-            // Local-only placeholder. Set the real database ID before deploying.
-            "database_id": "00000000-0000-0000-0000-000000000000"
+            // D1 database nightshift-board (APAC). Local dev and tests use a local copy.
+            "database_id": "cc80a98b-1ede-4808-a341-4c8ce863bb56"
         }
     ]
 }
