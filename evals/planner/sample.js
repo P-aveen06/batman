@@ -38,7 +38,7 @@ function config(repoDir, revision, buildCmd, installCmd) {
     };
 }
 
-export async function prepareSample(cache) {
+export async function prepareSampleCheckout(cache) {
     await mkdir(cache, { recursive: true });
     const repoDir = join(cache, SAMPLE_COMMIT);
     if (!await exists(repoDir)) {
@@ -55,6 +55,11 @@ export async function prepareSample(cache) {
     if (stdout.trim() !== SAMPLE_COMMIT || status.stdout.trim()) {
         throw new Error(`Expected a clean sample checkout of ${SAMPLE_COMMIT} at ${repoDir}.`);
     }
+    return repoDir;
+}
+
+export async function prepareSample(cache) {
+    const repoDir = await prepareSampleCheckout(cache);
     const installed = await exists(join(repoDir, "node_modules/.package-lock.json"));
     const built = await exists(join(repoDir, "web/dist/index.html"));
     const app = config(repoDir, SAMPLE_COMMIT, built ? undefined : BUILD, installed ? undefined : "npm ci");
@@ -71,7 +76,7 @@ function archiveProcess(program, args, cwd, stdio) {
     return { child, done };
 }
 
-async function extractCommit(baseDir, target) {
+export async function extractCommit(baseDir, target) {
     const archive = archiveProcess("git", ["archive", "--format=tar", SAMPLE_COMMIT], baseDir, ["ignore", "pipe", "inherit"]);
     const extract = archiveProcess("tar", ["-xf", "-"], target, ["pipe", "ignore", "inherit"]);
     await Promise.all([archive.done, extract.done, pipeline(archive.child.stdout, extract.child.stdin)]);
