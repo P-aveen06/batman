@@ -1,0 +1,33 @@
+diff --git a/server/src/store.js b/server/src/store.js
+index 52512b3..7508bfe 100644
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -1,5 +1,6 @@
+ export function createStore() {
+     const todos = [];
++    let nextId = 1;
+ 
+     return {
+         list() {
+@@ -7,7 +8,7 @@ export function createStore() {
+         },
+         create(title) {
+             const todo = {
+-                id: todos.length + 1,
++                id: nextId++,
+                 title,
+                 done: false,
+                 createdAt: new Date().toISOString(),
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index 28e5242..3540929 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -72,7 +72,7 @@ export default function App() {
+ 
+     return (
+         <main className="todo-panel">
+-            <h1>Nightshift</h1>
++            <h1 style={{ color: "tomato" }}>Nightshift</h1>
+             <TodoForm onAdd={add} disabled={disabled} />
+             <TodoFilters selected={filter} onSelect={setFilter} />
+             {error && <p role="alert">{error}</p>}

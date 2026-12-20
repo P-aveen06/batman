@@ -1,0 +1,36 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+index 9e89ed1..48ccf51 100644
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -12,6 +12,9 @@ export function createTodosRouter(store) {
+         if (typeof title !== "string") {
+             return response.status(400).json({ error: "Title must be a string" });
+         }
++        if (title.trim() === "") {
++            return response.status(400).json({ error: "Title must be a non-empty string" });
++        }
+         return response.status(201).json(store.create(title));
+     });
+ 
+diff --git a/server/test/todos.test.js b/server/test/todos.test.js
+index 83aab8c..9e100b6 100644
+--- a/server/test/todos.test.js
++++ b/server/test/todos.test.js
+@@ -93,6 +93,17 @@ test("rejects invalid title and done types", async (t) => {
+     assert.deepEqual(await invalidDone.json(), { error: "Done must be a boolean" });
+ });
+ 
++test("rejects empty and whitespace-only titles on create", async (t) => {
++    const request = await start(t);
++    for (const title of ["", " \t\n "]) {
++        const response = await request("", json("POST", { title }));
++        assert.equal(response.status, 400);
++        assert.deepEqual(await response.json(), { error: "Title must be a non-empty string" });
++    }
++    const list = await request();
++    assert.deepEqual(await list.json(), []);
++});
++
+ test("returns a JSON error for malformed JSON", async (t) => {
+     const request = await start(t);
+     const response = await request("", { ...json("POST", {}), body: "{" });

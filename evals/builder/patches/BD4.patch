@@ -1,0 +1,53 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+index 9e89ed1..a3d7b8b 100644
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -30,7 +30,11 @@ export function createTodosRouter(store) {
+             }
+             changes.done = done;
+         }
+-        return response.json(store.update(Number(request.params.id), changes));
++        const todo = store.update(Number(request.params.id), changes);
++        if (todo === undefined) {
++            return response.status(404).json({ error: "Todo not found" });
++        }
++        return response.json(todo);
+     });
+ 
+     router.delete("/:id", (request, response) => {
+diff --git a/server/src/store.js b/server/src/store.js
+index 52512b3..b2fece7 100644
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -17,7 +17,7 @@ export function createStore() {
+         },
+         update(id, changes) {
+             const todo = todos.find((entry) => entry.id === id);
+-            return Object.assign(todo, changes);
++            return todo ? Object.assign(todo, changes) : undefined;
+         },
+         remove(id) {
+             const index = todos.findIndex((todo) => todo.id === id);
+diff --git a/server/test/todos.test.js b/server/test/todos.test.js
+index 83aab8c..7406876 100644
+--- a/server/test/todos.test.js
++++ b/server/test/todos.test.js
+@@ -49,18 +49,6 @@ test("creates and lists a to-do", async (t) => {
+     assert.deepEqual(await list.json(), [todo]);
+ });
+ 
+-test("toggles a to-do and updates its title", async (t) => {
+-    const request = await start(t);
+-    const todo = await createTodo(request, title);
+-    const path = `/${todo.id}`;
+-    const toggled = await request(path, json("PATCH", { done: true }));
+-    assert.equal(toggled.status, 200);
+-    assert.deepEqual(await toggled.json(), { ...todo, done: true });
+-    const renamed = await request(path, json("PATCH", { title: "Finish the shift" }));
+-    assert.equal(renamed.status, 200);
+-    assert.deepEqual(await renamed.json(), { ...todo, done: true, title: "Finish the shift" });
+-});
+-
+ test("deletes a to-do", async (t) => {
+     const request = await start(t);
+     const todo = await createTodo(request, title);

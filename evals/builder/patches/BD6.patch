@@ -1,0 +1,331 @@
+diff --git a/server/src/routes/todos.js b/server/src/routes/todos.js
+index 9e89ed1..a3d7b8b 100644
+--- a/server/src/routes/todos.js
++++ b/server/src/routes/todos.js
+@@ -30,7 +30,11 @@ export function createTodosRouter(store) {
+             }
+             changes.done = done;
+         }
+-        return response.json(store.update(Number(request.params.id), changes));
++        const todo = store.update(Number(request.params.id), changes);
++        if (todo === undefined) {
++            return response.status(404).json({ error: "Todo not found" });
++        }
++        return response.json(todo);
+     });
+ 
+     router.delete("/:id", (request, response) => {
+diff --git a/server/src/store.js b/server/src/store.js
+index 52512b3..b2fece7 100644
+--- a/server/src/store.js
++++ b/server/src/store.js
+@@ -17,7 +17,7 @@ export function createStore() {
+         },
+         update(id, changes) {
+             const todo = todos.find((entry) => entry.id === id);
+-            return Object.assign(todo, changes);
++            return todo ? Object.assign(todo, changes) : undefined;
+         },
+         remove(id) {
+             const index = todos.findIndex((todo) => todo.id === id);
+diff --git a/web/src/App.jsx b/web/src/App.jsx
+index 28e5242..81b948b 100644
+--- a/web/src/App.jsx
++++ b/web/src/App.jsx
+@@ -5,89 +5,89 @@ import TodoFilters from "./components/TodoFilters.jsx";
+ import TodoItem from "./components/TodoItem.jsx";
+ 
+ function matchesFilter(todo, filter) {
+-    return filter === "All" || todo.done === (filter === "Done");
++  return filter === "All" || todo.done === (filter === "Done");
+ }
+ 
+ export default function App() {
+-    const [todos, setTodos] = useState([]);
+-    const [filter, setFilter] = useState("All");
+-    const [loading, setLoading] = useState(true);
+-    const [pending, setPending] = useState(false);
+-    const [error, setError] = useState("");
++  const [todos, setTodos] = useState([]);
++  const [filter, setFilter] = useState("All");
++  const [loading, setLoading] = useState(true);
++  const [pending, setPending] = useState(false);
++  const [error, setError] = useState("");
+ 
+-    useEffect(() => {
+-        let active = true;
+-        api.listTodos().then((items) => {
+-            if (active) {
+-                setTodos(items);
+-            }
+-        }).catch((failure) => {
+-            if (active) {
+-                setError(failure.message);
+-            }
+-        }).finally(() => {
+-            if (active) {
+-                setLoading(false);
+-            }
+-        });
+-        return () => {
+-            active = false;
+-        };
+-    }, []);
++  useEffect(() => {
++    let active = true;
++    api.listTodos().then((items) => {
++      if (active) {
++        setTodos(items);
++      }
++    }).catch((failure) => {
++      if (active) {
++        setError(failure.message);
++      }
++    }).finally(() => {
++      if (active) {
++        setLoading(false);
++      }
++    });
++    return () => {
++      active = false;
++    };
++  }, []);
+ 
+-    async function runChange(change) {
+-        setError("");
+-        setPending(true);
+-        try {
+-            await change();
+-            return true;
+-        } catch (failure) {
+-            setError(failure.message);
+-            return false;
+-        } finally {
+-            setPending(false);
+-        }
++  async function runChange(change) {
++    setError("");
++    setPending(true);
++    try {
++      await change();
++      return true;
++    } catch (failure) {
++      setError(failure.message);
++      return false;
++    } finally {
++      setPending(false);
+     }
++  }
+ 
+-    function add(title) {
+-        return runChange(async () => {
+-            const todo = await api.createTodo(title);
+-            setTodos((items) => [...items, todo]);
+-        });
+-    }
++  function add(title) {
++    return runChange(async () => {
++      const todo = await api.createTodo(title);
++      setTodos((items) => [...items, todo]);
++    });
++  }
+ 
+-    function toggle(todo) {
+-        return runChange(async () => {
+-            const updated = await api.updateTodo(todo.id, { done: !todo.done });
+-            setTodos((items) => items.map((item) => item.id === updated.id ? updated : item));
+-        });
+-    }
++  function toggle(todo) {
++    return runChange(async () => {
++      const updated = await api.updateTodo(todo.id, { done: !todo.done });
++      setTodos((items) => items.map((item) => item.id === updated.id ? updated : item));
++    });
++  }
+ 
+-    function remove(id) {
+-        return runChange(() => api.deleteTodo(id));
+-    }
++  function remove(id) {
++    return runChange(() => api.deleteTodo(id));
++  }
+ 
+-    const disabled = loading || pending;
+-    const visibleTodos = todos.filter((todo) => matchesFilter(todo, filter));
++  const disabled = loading || pending;
++  const visibleTodos = todos.filter((todo) => matchesFilter(todo, filter));
+ 
+-    return (
+-        <main className="todo-panel">
+-            <h1>Nightshift</h1>
+-            <TodoForm onAdd={add} disabled={disabled} />
+-            <TodoFilters selected={filter} onSelect={setFilter} />
+-            {error && <p role="alert">{error}</p>}
+-            <ul className="todo-list">
+-                {visibleTodos.map((todo) => (
+-                    <TodoItem
+-                        key={todo.id}
+-                        todo={todo}
+-                        disabled={disabled}
+-                        onToggle={() => toggle(todo)}
+-                        onDelete={() => remove(todo.id)}
+-                    />
+-                ))}
+-            </ul>
+-            <footer>{todos.length} {todos.length === 1 ? "item" : "items"} left</footer>
+-        </main>
+-    );
++  return (
++    <main className="todo-panel">
++      <h1>Nightshift</h1>
++      <TodoForm onAdd={add} disabled={disabled} />
++      <TodoFilters selected={filter} onSelect={setFilter} />
++      {error && <p role="alert">{error}</p>}
++      <ul className="todo-list">
++        {visibleTodos.map((todo) => (
++          <TodoItem
++            key={todo.id}
++            todo={todo}
++            disabled={disabled}
++            onToggle={() => toggle(todo)}
++            onDelete={() => remove(todo.id)}
++          />
++        ))}
++      </ul>
++      <footer>{todos.length} {todos.length === 1 ? "item" : "items"} left</footer>
++    </main>
++  );
+ }
+diff --git a/web/src/styles.css b/web/src/styles.css
+index 2e660bc..735ea27 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -1,89 +1,89 @@
+ :root {
+-    font-family: system-ui, sans-serif;
+-    color-scheme: dark;
+-    background: #101522;
+-    color: #eff4ff;
++  font-family: system-ui, sans-serif;
++  color-scheme: dark;
++  background: #101522;
++  color: #eff4ff;
+ }
+ 
+ body {
+-    margin: 0;
+-    padding: clamp(1rem, 5vw, 4rem) 1rem;
++  margin: 0;
++  padding: clamp(1rem, 5vw, 4rem) 1rem;
+ }
+ 
+ .todo-panel {
+-    max-width: 36rem;
+-    margin-inline: auto;
+-    padding: clamp(1rem, 5vw, 2rem);
+-    background: #1b2335;
+-    border: 1px solid #38455e;
+-    border-radius: 1rem;
++  max-width: 36rem;
++  margin-inline: auto;
++  padding: clamp(1rem, 5vw, 2rem);
++  background: #1b2335;
++  border: 1px solid #38455e;
++  border-radius: 1rem;
+ }
+ 
+ h1 {
+-    margin: 0 0 1.5rem;
++  margin: 0 0 1.5rem;
+ }
+ 
+ .todo-form-row, .todo-filters, .todo-list li, .todo-title {
+-    display: flex;
+-    align-items: center;
+-    gap: 0.75rem;
++  display: flex;
++  align-items: center;
++  gap: 0.75rem;
+ }
+ 
+ .todo-form-row {
+-    margin: 0.4rem 0 1.25rem;
++  margin: 0.4rem 0 1.25rem;
+ }
+ 
+ .todo-form-row input {
+-    flex: 1;
+-    min-width: 0;
++  flex: 1;
++  min-width: 0;
+ }
+ 
+ button, .todo-form-row input {
+-    font: inherit;
+-    padding: 0.5rem 0.75rem;
+-    border: 1px solid #66758e;
+-    border-radius: 0.4rem;
+-    background: #101522;
+-    color: inherit;
++  font: inherit;
++  padding: 0.5rem 0.75rem;
++  border: 1px solid #66758e;
++  border-radius: 0.4rem;
++  background: #101522;
++  color: inherit;
+ }
+ 
+ button:not(:disabled) {
+-    cursor: pointer;
++  cursor: pointer;
+ }
+ 
+ button[aria-pressed="true"], button[type="submit"] {
+-    background: #b4cbff;
+-    color: #111a2d;
++  background: #b4cbff;
++  color: #111a2d;
+ }
+ 
+ :focus-visible {
+-    outline: 2px solid #b4cbff;
+-    outline-offset: 2px;
++  outline: 2px solid #b4cbff;
++  outline-offset: 2px;
+ }
+ 
+ .todo-list {
+-    padding: 0;
+-    list-style: none;
++  padding: 0;
++  list-style: none;
+ }
+ 
+ .todo-list li {
+-    justify-content: space-between;
+-    padding-block: 0.65rem;
+-    border-bottom: 1px solid #38455e;
++  justify-content: space-between;
++  padding-block: 0.65rem;
++  border-bottom: 1px solid #38455e;
+ }
+ 
+ .todo-title span {
+-    overflow-wrap: anywhere;
++  overflow-wrap: anywhere;
+ }
+ 
+ .todo-title input:checked + span {
+-    text-decoration: line-through;
++  text-decoration: line-through;
+ }
+ 
+ footer {
+-    color: #c1cce1;
++  color: #c1cce1;
+ }
+ 
+ [role="alert"] {
+-    color: #ffb4ad;
++  color: #ffb4ad;
+ }
