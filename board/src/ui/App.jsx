@@ -1,8 +1,11 @@
 import { ControlledKanbanBoard } from "react-custom-kanban-board";
+import { isOutOfTries } from "../task-state.js";
 import { columns } from "./board-model.js";
+import { BoardAlert } from "./components/BoardAlert.jsx";
 import { CardFace } from "./components/CardFace.jsx";
 import { CardForm } from "./components/CardForm.jsx";
 import { CardTimeline } from "./components/CardTimeline.jsx";
+import { RetryActions } from "./components/RetryActions.jsx";
 import { UsageBadge } from "./components/UsageBadge.jsx";
 import { useBoard } from "./use-board.js";
 
@@ -12,7 +15,7 @@ const ignoreCardsChange = () => {};
 export function App() {
     const board = useBoard();
     const renderTimeline = (card) => (
-        <CardTimeline key={card.id} cardId={card.id} postComment={board.comment} isSaving={board.isSaving} />
+        <CardTimeline key={`timeline:${card.id}`} cardId={card.id} postComment={board.comment} isSaving={board.isSaving} />
     );
 
     return (
@@ -25,10 +28,7 @@ export function App() {
                 <h2 id="new-card-heading">New card</h2>
                 <CardForm onSave={board.create} isSaving={board.isSaving} />
             </section>
-            {board.error && <div className="board-alert">
-                <span role="alert">{board.error}</span>
-                <button type="button" onClick={board.dismissError}>Dismiss</button>
-            </div>}
+            <BoardAlert message={board.error} dismiss={board.dismissError} />
             <ControlledKanbanBoard
                 columns={columns}
                 cards={board.cards}
@@ -51,6 +51,8 @@ export function App() {
                     <>
                         <CardForm key={card.id} card={card} onSave={(patch) => board.update(card.id, patch)}
                             onSaved={close} isSaving={board.isSaving} />
+                        {isOutOfTries(card) && <RetryActions key={`retry:${card.id}`} card={card} retry={board.retry}
+                            startOver={board.startOver} close={close} isSaving={board.isSaving} />}
                         {renderTimeline(card)}
                     </>
                 )}

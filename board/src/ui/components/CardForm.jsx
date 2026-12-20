@@ -1,11 +1,21 @@
 import { useId, useState } from "react";
 import { AutopilotSwitch } from "./AutopilotSwitch.jsx";
 
+const isStructuredCheck = (check) => check !== null && typeof check === "object" && !Array.isArray(check);
+const checkLine = (check) => isStructuredCheck(check) ? JSON.stringify(check) : check;
+
+function editedChecks(checks, original) {
+    const structured = new Map(original.filter(isStructuredCheck).map((check) => [checkLine(check), check]));
+    return checks.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => structured.get(line) ?? line);
+}
+
 export function CardForm({ card, onSave, isSaving, onSaved }) {
     const id = useId();
     const [title, setTitle] = useState(card?.title ?? "");
     const [description, setDescription] = useState(card?.description ?? "");
-    const [checks, setChecks] = useState(card?.acceptance_checks.join("\n") ?? "");
+    const [originalChecks] = useState(card?.acceptance_checks ?? []);
+    const initialChecks = originalChecks.map(checkLine).join("\n");
+    const [checks, setChecks] = useState(initialChecks);
     const [autopilot, setAutopilot] = useState(card?.autopilot ?? false);
     const [error, setError] = useState(null);
 
@@ -17,7 +27,7 @@ export function CardForm({ card, onSave, isSaving, onSaved }) {
             return;
         }
         const task = { title: trimmedTitle, description, autopilot };
-        if (card) task.acceptance_checks = checks.split("\n").map((check) => check.trim()).filter(Boolean);
+        if (card && checks !== initialChecks) task.acceptance_checks = editedChecks(checks, originalChecks);
         setError(null);
         try {
             await onSave(task);

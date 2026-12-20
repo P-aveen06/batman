@@ -90,8 +90,8 @@ it("creates a card and clears the new-card form only after it is saved", async (
     expect(form.getByRole("switch")).not.toBeChecked();
 });
 
-async function openDetails(user) {
-    await user.click(await within(await screen.findByTestId("column-todo")).findByText(task.title));
+async function openDetails(user, column = "todo") {
+    await user.click(await within(await screen.findByTestId(`column-${column}`)).findByText(task.title));
     return within(screen.getByRole("dialog", { name: "Card details" }));
 }
 
@@ -132,6 +132,85 @@ it("keeps a rejected edit open and saves title, description, multiline checks an
     await user.click(dialog.getByRole("button", { name: "Save changes" }));
     expect(await queue("todo").findByText(patch.title)).toBeVisible();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("shows the stall warning with local hours and minutes, or no time when the lease is missing", async () => {
+    const expiry = new Date(2026, 11, 19, 8, 5).toISOString();
+    respond("GET", "/api/tasks", { build: [
+        { ...task, run_status: "running", stalled: true, stalled_since: expiry },
+        { ...second, run_status: "running", stalled: true, stalled_since: null },
+    ] });
+    render(<App />);
+    expect(await screen.findByText("Stalled: harness not responding since 08:05")).toBeVisible();
+    expect(screen.getByText("Stalled: harness not responding")).toBeVisible();
+});
+
+const outOfTries = { ...task, column: "on_hold", attempt: 3 };
+
+it("does not offer retry or start over if the card is not eligible", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await openDetails(user);
+    expect(dialog.queryByLabelText("Retry notes")).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Start over" })).not.toBeInTheDocument();
+});
+
+it("shows retry refusals in the board alert and posts the draft notes on success", async () => {
+    const url = "/api/tasks/first/retry";
+    respond("GET", "/api/tasks", { on_hold: [outOfTries] });
+    respond("POST", url, { error: "10 of 10 runs used today" }, 429);
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await openDetails(user, "on_hold");
+    const notes = dialog.getByLabelText("Retry notes");
+    const button = dialog.getByRole("button", { name: "Retry with my notes" });
+    expect(button).toBeDisabled();
+    await user.type(notes, " Keep this branch ");
+    await user.click(button);
+    expectWrite("POST", url, { notes: "Keep this branch" });
+    expect(await dialog.findByRole("alert")).toHaveTextContent("10 of 10 runs used today");
+    expect(notes).toHaveValue(" Keep this branch ");
+
+    respond("POST", url, { ...task, column: "build", attempt: 4, retry_limit: 4, run_status: "queued" });
+    await user.click(button);
+    expect(await queue("build").findByText(task.title)).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("asks before starting over and moves to To Do only after confirmation", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const url = "/api/tasks/first/move";
+    respond("GET", "/api/tasks", { on_hold: [outOfTries] });
+    respond("POST", url, { ...task, attempt: 0, run_number: 2, run_status: "idle" });
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await openDetails(user, "on_hold");
+    const button = dialog.getByRole("button", { name: "Start over" });
+    await user.click(button);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("moves the card to To Do"));
+    expect(requests("POST", url)).toHaveLength(0);
+    await user.click(button);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expectWrite("POST", url, { to: "todo" });
+    expect(await queue("todo").findByText(task.title)).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("displays structured checks and keeps them structured when adding a manual line", async () => {
+    const check = { kind: "http", path: "/api/todos", expect_status: 400 };
+    const line = JSON.stringify(check);
+    const user = userEvent.setup();
+    respond("GET", "/api/tasks", { todo: [{ ...task, acceptance_checks: [check] }] });
+    const url = "/api/tasks/first";
+    const patch = { title: task.title, description: task.description, autopilot: true, acceptance_checks: [check, "Check focus"] };
+    respond("PATCH", url, { ...task, ...patch });
+    render(<App />);
+    const dialog = await openDetails(user);
+    const checks = dialog.getByLabelText(/Acceptance checks/);
+    expect(checks).toHaveValue(line);
+    fireEvent.change(checks, { target: { value: `${line}\nCheck focus` } });
+    await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    expectWrite("PATCH", url, patch);
 });
 
 it("posts a comment and reloads the timeline after success", async () => {

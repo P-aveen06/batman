@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createTask, getTasks, getUsage, moveTask, postComment, updateTask } from "./api.js";
+import { createTask, getTasks, getUsage, moveTask, postComment, retryTask, updateTask } from "./api.js";
 import { applySavedCard, placeCard, toBoardCards } from "./board-model.js";
 
 export function useBoard() {
@@ -94,6 +94,8 @@ export function useBoard() {
         dismissError: () => setError(null),
         create: (task) => saveCard(() => createTask(task)),
         update: (id, patch) => saveCard(() => updateTask(id, patch)),
+        retry: (id, notes) => saveCard(() => retryTask(id, notes)),
+        startOver: (id) => saveCard(() => moveTask(id, "todo")),
         comment: (id, text) => write(() => postComment(id, text)),
     };
 }

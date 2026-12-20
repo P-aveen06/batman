@@ -6,6 +6,13 @@ function keepControlKeys(event) {
     if (event.key === "Enter" || event.key === " ") event.stopPropagation();
 }
 
+const localTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+function stalledMessage(since) {
+    const message = "Stalled: harness not responding";
+    return since ? `${message} since ${localTime.format(new Date(since))}` : message;
+}
+
 export function CardFace({ card, actions, beginDrag }) {
     const { isDragging, openDetails } = actions;
     useLayoutEffect(() => {
@@ -21,6 +28,7 @@ export function CardFace({ card, actions, beginDrag }) {
             </button>
             <div className="badges">
                 <span className={`badge run-${card.run_status}`}>{badges.run}</span>
+                {card.stalled && <span className="badge stalled">{stalledMessage(card.stalled_since)}</span>}
                 {badges.attempt && <span className="badge">{badges.attempt}</span>}
                 {badges.gate && <span className={`badge gate-${card.last_gate}`}>{badges.gate}</span>}
                 {card.autopilot && <span className="badge autopilot">Autopilot</span>}
