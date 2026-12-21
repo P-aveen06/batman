@@ -5,7 +5,7 @@ import worker from "../src/worker/index.js";
 
 const bindings = {
     DB: env.DB,
-    RUN_LIMIT_PER_DAY: env.RUN_LIMIT_PER_DAY,
+    RUN_LIMIT_PER_DAY: "10",
     RUN_DAY_TZ: env.RUN_DAY_TZ,
     LEASE_MINUTES: env.LEASE_MINUTES,
     HARNESS_TOKEN: "test-only-token",

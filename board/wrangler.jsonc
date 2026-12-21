@@ -8,7 +8,7 @@
         "run_worker_first": ["/api/*"]
     },
     "vars": {
-        "RUN_LIMIT_PER_DAY": "10",
+        "RUN_LIMIT_PER_DAY": "50",
         "RUN_DAY_TZ": "Asia/Kolkata",
         "LEASE_MINUTES": "5"
     },
