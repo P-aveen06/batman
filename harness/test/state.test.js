@@ -76,12 +76,18 @@ test("config has frozen defaults and strictly parses overrides without echoing i
     assert.equal(defaults.boardUrl, "http://127.0.0.1:1");
     assert.equal(defaults.dataDir, "/var/lib/nightshift");
     assert.ok(Object.isFrozen(defaults) && Object.isFrozen(defaults.intervals.retryDelaysMs));
-    assert.deepEqual(defaults.intervals, { claimMs: 5_000, heartbeatMs: 60_000, leaseGraceMs: 240_000, idleLogMs: 600_000, retryDelaysMs: [5_000, 20_000, 60_000] });
-    const config = readHarnessConfig({ ...env, TIRION_RUN_AS: "test", TIRION_TIMEOUT_S: "12", HARNESS_MAX_TOOL_CALLS: "0", HARNESS_RETRY_DELAYS_MS: "0, 2" });
+    assert.deepEqual(defaults.intervals, {
+        claimMs: 5_000, heartbeatMs: 60_000, leaseGraceMs: 240_000, idleLogMs: 600_000, healthMs: 3_600_000,
+        retryDelaysMs: [5_000, 20_000, 60_000],
+    });
+    const config = readHarnessConfig({ ...env, TIRION_RUN_AS: "test", TIRION_TIMEOUT_S: "12", HARNESS_MAX_TOOL_CALLS: "0",
+        HARNESS_RETRY_DELAYS_MS: "0, 2", HEALTH_INTERVAL_MS: "99" });
     assert.equal(config.tirion.runAs, "test");
     assert.equal(config.tirion.timeoutSeconds, 12);
     assert.equal(config.limits.maxToolCalls, 0);
     assert.deepEqual(config.intervals.retryDelaysMs, [0, 2]);
+    assert.equal(config.intervals.healthMs, 99);
+    assert.throws(() => readHarnessConfig({ ...env, HEALTH_INTERVAL_MS: "0" }), /HEALTH_INTERVAL_MS/u);
     for (const value of ["", "-1", "1.2", "1e3", "9007199254740992", "fixture-secret"]) {
         assert.throws(() => readHarnessConfig({ ...env, HARNESS_HEARTBEAT_MS: value }), { message: "HARNESS_HEARTBEAT_MS must be an integer >= 1" });
     }

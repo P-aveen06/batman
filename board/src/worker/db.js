@@ -76,6 +76,25 @@ export async function patchTask(db, id, input, now) {
     return card(row);
 }
 
+function healthStatus(row) {
+    if (!row) return null;
+    const failures = JSON.parse(row.failures);
+    return { healthy: failures.length === 0, failures, checked_at: row.checked_at };
+}
+
+export async function getHarnessHealth(db) {
+    return healthStatus(await db.prepare("SELECT failures, checked_at FROM harness_health WHERE id = 1").first());
+}
+
+export async function saveHarnessHealth(db, now, failures) {
+    const row = await db.prepare(`
+        INSERT INTO harness_health (id, failures, checked_at) VALUES (1, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET failures = excluded.failures, checked_at = excluded.checked_at
+        RETURNING failures, checked_at
+    `).bind(jsonText(failures), now).first();
+    return healthStatus(row);
+}
+
 export async function usedRuns(db, day) {
     const row = await db.prepare("SELECT count FROM run_counter WHERE day = ?").bind(day).first();
     return row?.count ?? 0;

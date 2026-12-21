@@ -9,7 +9,7 @@ import { runBuilder } from "../agents/builder.js";
 import { runPlanner } from "../agents/planner.js";
 import { addTokens } from "../lib/agent-events.js";
 import { idempotencyKey } from "../lib/board-client.js";
-import { readHarnessConfig, subprocessEnv } from "../lib/config.js";
+import { appEnv, readHarnessConfig } from "../lib/config.js";
 import { commitStep, createAskpass, ensureClone, findTrailerCommit, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
 import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
@@ -35,7 +35,8 @@ async function installDependencies({ workspace, secrets }, command) {
     const dir = join(workspace, ".nightshift");
     const stamp = join(dir, "install.sha");
     const lock = await readIfPresent(join(workspace, "package-lock.json"));
-    const hash = lock && createHash("sha256").update(lock).digest("hex");
+    // A stamp from the production environment may describe an install without devDependencies.
+    const hash = lock && createHash("sha256").update("app-env-v1\0").update(lock).digest("hex");
     if (hash && statSync(join(workspace, "node_modules"), { throwIfNoEntry: false })?.isDirectory() &&
         (await readIfPresent(stamp, "utf8"))?.trim() === hash) return;
 
@@ -46,7 +47,7 @@ async function installDependencies({ workspace, secrets }, command) {
     await writeFile(logFile, "", { flag: "wx", mode: 0o600 });
     try {
         await exec("/bin/sh", ["-c", 'exec /bin/sh -c "$1" > "$2" 2>&1', "nightshift-install", command, logFile], {
-            cwd: workspace, env: subprocessEnv(),
+            cwd: workspace, env: appEnv(),
         });
     } catch {
         throw new Error("Dependency install failed; see .nightshift/install.log");
@@ -112,6 +113,9 @@ async function implement(run, config, stepId, startCommit, briefText, message) {
     leaseSignal?.throwIfAborted();
     reapStaleTirion(workspace, log);
     await resetTo({ workspace, sha: startCommit });
+    // Prepare may have been replayed, and the reset can change the lockfile.
+    await installDependencies(run, config.app.installCmd);
+    leaseSignal?.throwIfAborted();
     const resultFile = join(workspace, ".nightshift", `${threadId}-${stepId}.json`);
     const alias = `nightshift-${randomUUID()}`;
     const result = await runTirion({ workspace, briefText: `${briefText}\n\n${ENVIRONMENT}`, resultFile, alias, signal: leaseSignal, config, log });

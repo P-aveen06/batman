@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadJobs } from "./jobs/index.js";
 import { createBoardClient, idempotencyKey, LeaseLostError } from "./lib/board-client.js";
 import { environmentSecrets, readHarnessConfig, safeError, safeText } from "./lib/config.js";
+import { createHealthCheck, monitorHealth } from "./lib/health.js";
 import { runContext, withRunContext } from "./lib/run-context.js";
 import { createRunLog, harnessSha } from "./lib/run-log.js";
 import { createState, stepsFingerprint } from "./lib/state.js";
@@ -107,8 +108,12 @@ async function prepareThread(run, job) {
     const steps = stepsFingerprint(job.STEPS);
     const base = `${ctx.job}-${ctx.attempt}`;
     const { latest, next } = restartSlots(state, card, base);
-    const thread = current.registering ? latest : current.threadId;
-    const prior = state.readManifest(card, thread);
+    let thread = current.registering ? latest : current.threadId;
+    let prior = state.readManifest(card, thread);
+    if (current.registering && prior?.resultPosted) {
+        thread = next;
+        prior = null;
+    }
     const restart = prior && (prior.jobVersion !== job.VERSION || prior.stepsFingerprint !== steps);
     if (restart) {
         await job.onRestart?.({ manifest: prior, workspace });
@@ -216,6 +221,10 @@ async function reportResult(run, body, shutdown) {
         run.loseLease();
         return finish(run, "lease_lost");
     }
+    if (ctx.job === "build" && ["done", "failed"].includes(body.outcome)) {
+        const manifest = ctx.state.readManifest(ctx.card, ctx.threadId);
+        ctx.state.writeManifest(ctx.card, ctx.threadId, { ...manifest, resultPosted: true });
+    }
     finish(run, body.outcome);
 }
 
@@ -232,7 +241,9 @@ function waitForClaim(ms, timers, signal) {
     });
 }
 
-export function createDispatcher({ config, board, jobs, state, log, clock = Date, timers = globalThis }) {
+export function createDispatcher({
+    config, board, jobs, state, log, clock = Date, timers = globalThis, checkHealth = createHealthCheck(config),
+}) {
     const { holder, intervals } = config;
     const shutdownController = new AbortController();
     const shutdown = shutdownController.signal;
@@ -242,6 +253,7 @@ export function createDispatcher({ config, board, jobs, state, log, clock = Date
     let active;
     let lifetime;
     let stopReason;
+    let canClaim = true;
 
     async function adopt(run) {
         const { fields, ctx } = run;
@@ -250,6 +262,11 @@ export function createDispatcher({ config, board, jobs, state, log, clock = Date
             beat = await board.heartbeat(ctx.card, ctx.leaseEpoch);
         } catch (error) {
             if (!(error instanceof LeaseLostError)) throw error;
+            // A committed result releases its lease, but the board still accepts its idempotent replay.
+            if (run.current.pendingResult) {
+                await reportResult(run, run.current.pendingResult, shutdown);
+                return true;
+            }
             run.loseLease();
             finish(run, "lease_lost");
             return false;
@@ -279,7 +296,7 @@ export function createDispatcher({ config, board, jobs, state, log, clock = Date
             const run = wrap(open);
             if (await withRunContext(run.ctx, () => adopt(run))) return;
         }
-        if (shutdown.aborted) return;
+        if (shutdown.aborted || !canClaim) return;
         const claimed = await board.claim(holder);
         if (!claimed) return trackIdle();
         idleSince = undefined;
@@ -295,17 +312,34 @@ export function createDispatcher({ config, board, jobs, state, log, clock = Date
         return active;
     }
 
+    const wait = (ms) => waitForClaim(ms, timers, shutdown);
+
+    async function claimLoop() {
+        while (!shutdown.aborted) {
+            try {
+                await runOnce();
+            } catch (error) {
+                log.warn("recovery", { details: { reason: "cycle_failed", error: safeError(error, secrets) } });
+            }
+            await wait(intervals.claimMs);
+        }
+    }
+
     async function loop() {
         state.acquireLock();
         try {
             log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
-            while (!shutdown.aborted) {
-                try {
-                    await runOnce();
-                } catch (error) {
-                    log.warn("recovery", { details: { reason: "cycle_failed", error: safeError(error, secrets) } });
-                }
-                await waitForClaim(intervals.claimMs, timers, shutdown);
+            canClaim = false;
+            const health = monitorHealth({
+                check: checkHealth, report: board.health, log, intervalMs: intervals.healthMs, wait, signal: shutdown,
+                setHealthy: (healthy) => { canClaim = healthy; },
+            }).catch((error) => { if (!shutdown.aborted) throw error; });
+            const claims = claimLoop();
+            try {
+                await Promise.all([health, claims]);
+            } finally {
+                shutdownController.abort("shutdown");
+                await Promise.allSettled([health, claims]);
             }
         } finally {
             try {

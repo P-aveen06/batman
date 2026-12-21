@@ -11,10 +11,12 @@ import { fileURLToPath } from "node:url";
 import { createDispatcher, createMirror } from "../dispatcher.js";
 import { createBoardClient, LeaseLostError } from "../lib/board-client.js";
 import { readHarnessConfig } from "../lib/config.js";
+import { createHealthCheck } from "../lib/health.js";
 import { withRunContext } from "../lib/run-context.js";
 import { createRunLog } from "../lib/run-log.js";
 import { createState, stepsFingerprint } from "../lib/state.js";
 import { JOBS } from "./fixtures/fake-jobs.js";
+import { routeHealthFetch, setupHealthApis } from "./fixtures/health-support.js";
 
 const token = "mock-harness-secret";
 const task = { id: 42, attempt: 1, title: "Fixture card" };
@@ -25,9 +27,17 @@ function reply(res, status, body) {
     res.end(JSON.stringify(body));
 }
 
+function healthReply(fake, req, res, body) {
+    if (req.headers["x-lease-epoch"]) return reply(res, 400, {});
+    fake.healthReports.push(body);
+    return reply(res, 200, body);
+}
+
 function routeBoard(fake, req, res, body) {
     if (req.method !== "POST" || req.headers.authorization !== `Bearer ${token}`) return reply(res, 401, {});
+    if (req.url === "/api/harness/health") return healthReply(fake, req, res, body);
     if (req.url === "/api/harness/claim") {
+        fake.claims++;
         if (!fake.queued) return reply(res, 204);
         fake.queued = false;
         fake.lease = {
@@ -64,7 +74,8 @@ function routeBoard(fake, req, res, body) {
 
 async function setup(t, overrides = {}, mirror) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-dispatcher-"));
-    const fake = { queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [], faults: new Map() };
+    const fake = { queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [],
+        faults: new Map(), claims: 0, healthReports: [] };
     const server = createServer(async (req, res) => {
         let text = "";
         for await (const chunk of req) text += chunk;
@@ -94,7 +105,7 @@ async function setup(t, overrides = {}, mirror) {
         fake, state, workspace, dir, env, config, log, board,
         logs: () => lines(logFile).map((line) => JSON.parse(line)),
         trace: () => lines(join(workspace, "trace")),
-        dispatcher: createDispatcher({ config, board, jobs: JOBS, state, log }),
+        dispatcher: createDispatcher({ config, board, jobs: JOBS, state, log, checkHealth: async () => [] }),
     };
 }
 
@@ -137,8 +148,10 @@ function results(h) {
     return [...h.fake.results.values()].map(({ outcome, idempotency_key }) => [outcome, idempotency_key]);
 }
 
-function startChild(t, h) {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("../dispatcher.js", import.meta.url))], {
+function startChild(t, h, api) {
+    const preload = `globalThis.fetch = (${routeHealthFetch.toString()})(${JSON.stringify(api.url)});`;
+    const child = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`,
+        fileURLToPath(new URL("../dispatcher.js", import.meta.url))], {
         env: { ...process.env, ...h.env, NIGHTSHIFT_JOBS_MODULE: new URL("./fixtures/fake-jobs.js", import.meta.url).href },
         stdio: "ignore",
     });
@@ -222,6 +235,42 @@ test("claims and completes three steps, retrying a lost result acknowledgment wi
     await h.assertLocalTransitions(["done"]);
 });
 
+for (const outcome of ["done", "failed"]) {
+    test(`re-claiming the same build attempt after ${outcome} runs every step in a new thread`, async (t) => {
+        const h = await setup(t);
+        const failure = join(h.workspace, "fail-03-three");
+        if (outcome === "failed") writeFileSync(failure, "Last step failed");
+        await h.dispatcher.runOnce();
+        assert.deepEqual(results(h), [[outcome, `card-42:build-1:result-1:${outcome}`]]);
+        assert.equal(h.state.readManifest(task.id, "build-1").resultPosted, true);
+
+        rmSync(failure, { force: true });
+        h.fake.queued = true;
+        await h.dispatcher.runOnce();
+        const firstTrace = outcome === "done" ? allSteps : allSteps.slice(0, -1);
+        assert.deepEqual(h.trace(), [...firstTrace, ...allSteps]);
+        assert.deepEqual(results(h).at(-1), ["done", "card-42:build-1.r1:result-1:done"]);
+        assert.ok(!h.logs().some(({ event }) => ["resumed", "step_replayed"].includes(event)));
+    });
+}
+
+test("recovers a committed build result even if its lease was released before acknowledgment", async (t) => {
+    const h = await setup(t);
+    h.fake.faults.set("result", ["commit-503"]);
+    const board = createBoardClient({ ...h.config, retryDelaysMs: [] });
+    const dispatcher = createDispatcher({ ...h, board, jobs: JOBS });
+    await assert.rejects(dispatcher.runOnce(), /Board HTTP 503/u);
+    assert.equal(h.fake.lease, undefined);
+    const pending = h.state.readCurrent().pendingResult;
+    assert.equal(h.state.readManifest(task.id, "build-1").resultPosted, undefined);
+
+    await h.dispatcher.runOnce();
+    assert.deepEqual(h.fake.resultRequests, [pending, pending]);
+    assert.equal(h.state.readManifest(task.id, "build-1").resultPosted, true);
+    assert.equal(h.state.readCurrent(), null);
+    assert.deepEqual(h.trace(), allSteps);
+});
+
 test("recovers a pending result after the first set of retries is exhausted", async (t) => {
     const h = await setup(t);
     h.fake.faults.set("result", [503, 503, 503]);
@@ -303,6 +352,13 @@ test("result 409 still records lease loss and clears the run", async (t) => {
     assert.equal(h.state.readCurrent(), null);
     assert.ok(h.logs().some(({ event, level }) => event === "lease_lost" && level === "warn"));
     assert.deepEqual(h.logs().find(({ event }) => event === "card_moved").details, { outcome: "lease_lost" });
+    assert.equal(h.state.readManifest(task.id, "build-1").resultPosted, undefined);
+
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    assert.deepEqual(h.trace(), allSteps);
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-2:done"]]);
+    assert.deepEqual(h.logs().filter(({ event }) => event === "step_replayed").map(({ step }) => step), JOBS.build.STEPS);
 });
 
 test("lease grace expires even if a heartbeat request never settles", async (t) => {
@@ -322,16 +378,17 @@ test("lease grace expires even if a heartbeat request never settles", async (t) 
 });
 
 test("SIGKILL restart adopts the same lease, replays the first step, and completes", { timeout: 15_000 }, async (t) => {
-    const h = await setup(t);
+    const api = await setupHealthApis(t);
+    const h = await setup(t, api.env);
     const release = gateStep(h);
-    const first = startChild(t, h);
+    const first = startChild(t, h, api);
     await until(() => h.trace().includes("start 02-two"));
     assert.equal(h.state.readCurrent().task.title, task.title);
     first.child.kill("SIGKILL");
     assert.deepEqual(await first.exited, [null, "SIGKILL"]);
     release();
 
-    const second = startChild(t, h);
+    const second = startChild(t, h, api);
     await until(() => h.fake.results.size === 1 && !h.state.readCurrent());
     second.child.kill("SIGTERM");
     assert.deepEqual(await second.exited, [0, null]);
@@ -373,14 +430,95 @@ test("stop keeps current state and a recovery transport error neither clears it 
     assert.equal(h.fake.resultRequests.length, 0);
     const saved = h.state.readCurrent();
     assert.equal(saved.threadId, "build-1");
-    h.fake.faults.set("heartbeat", ["drop", "drop", "drop"]);
-    const replacement = createDispatcher({ ...h, jobs: JOBS });
+    // Fault only the replacement's heartbeat; an in-flight heartbeat from the stopped process can still arrive.
+    let failRecovery = true;
+    const board = createBoardClient({
+        ...h.config, retryDelaysMs: [],
+        fetch(url, options) {
+            if (failRecovery && url.endsWith("/heartbeat")) {
+                failRecovery = false;
+                throw new Error("Connection closed");
+            }
+            return fetch(url, options);
+        },
+    });
+    const replacement = createDispatcher({ ...h, board, jobs: JOBS });
     await assert.rejects(replacement.runOnce(), /Board request failed/u);
     assert.deepEqual(h.state.readCurrent(), saved);
     assert.equal(h.fake.epochs, 1);
     await replacement.runOnce();
     assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
     assert.deepEqual(h.trace(), allSteps);
+});
+
+test("stops claiming on health failure, finishes an active card, and resumes after recovery", async (t) => {
+    const api = await setupHealthApis(t);
+    const h = await setup(t, { ...api.env, HEALTH_INTERVAL_MS: "80000" });
+    const interval = h.config.intervals.healthMs;
+    const recoveryInterval = 300_000;
+    const scheduled = new Map();
+    const timers = {
+        setInterval, clearInterval,
+        setTimeout(callback, ms) {
+            if (![interval, recoveryInterval].includes(ms)) return setTimeout(callback, ms);
+            scheduled.set(ms, callback);
+            return ms;
+        },
+        clearTimeout(id) { if (!scheduled.delete(id)) clearTimeout(id); },
+    };
+    async function runScheduled(ms) {
+        await until(() => scheduled.has(ms));
+        scheduled.get(ms)();
+    }
+    const checkHealth = createHealthCheck(h.config, { fetch: api.fetch, openCode: { apiKey: api.env.OPENCODE_API_KEY } });
+    const dispatcher = createDispatcher({ ...h, jobs: JOBS, checkHealth, timers });
+    const release = gateStep(h);
+    api.replies.sonar.push(401, 401, { body: { valid: false } });
+    const started = dispatcher.start();
+    try {
+        await until(() => scheduled.has(recoveryInterval));
+        await dispatcher.runOnce();
+        assert.equal(h.fake.claims, 0);
+        await runScheduled(recoveryInterval);
+        await until(() => scheduled.has(recoveryInterval));
+        assert.equal(h.fake.claims, 0);
+        assert.deepEqual(h.fake.healthReports, [{ healthy: false, failures: [{ service: "sonar", status: 401 }] }]);
+        await runScheduled(recoveryInterval);
+        await until(() => scheduled.has(recoveryInterval));
+        assert.deepEqual(h.fake.healthReports.at(-1), { healthy: false, failures: [{ service: "sonar", status: "invalid_credentials" }] });
+
+        await runScheduled(recoveryInterval);
+        await until(() => h.trace().includes("start 02-two"));
+        assert.equal(h.fake.claims, 1);
+        api.replies.github.push(403);
+        await runScheduled(interval);
+        await until(() => scheduled.has(recoveryInterval));
+        h.fake.queued = true;
+        release();
+        await until(() => h.fake.results.size === 1);
+        await dispatcher.runOnce();
+        assert.equal(h.fake.claims, 1);
+        assert.equal(h.fake.results.values().next().value.outcome, "done");
+
+        await runScheduled(recoveryInterval);
+        await until(() => h.fake.results.size === 2 && h.fake.healthReports.length === 5);
+        assert.equal(h.fake.epochs, 2);
+        const entries = h.logs();
+        assert.deepEqual(entries.filter(({ event, level }) => event === "health_check_failed" && level === "error")
+            .map(({ details }) => details), [
+            { service: "sonar", status: 401 }, { service: "sonar", status: "invalid_credentials" }, { service: "github", status: 403 },
+        ]);
+        assert.equal(entries.filter(({ event }) => event === "health_check_recovered").length, 2);
+        assert.deepEqual(h.fake.healthReports.map(({ healthy }) => healthy), [false, false, true, false, true]);
+        for (const secret of [token, ...api.secrets]) {
+            assert.ok(!JSON.stringify(entries).includes(secret), "credential in run log");
+            assert.ok(!JSON.stringify(h.fake.healthReports).includes(secret), "credential in health report");
+        }
+    } finally {
+        release();
+        await dispatcher.stop();
+        await started;
+    }
 });
 
 test("reports step errors in one line with secrets redacted", async (t) => {

@@ -18,12 +18,34 @@ function heartbeat(claimed) {
 }
 
 test("requires the harness token on every harness route, even when no secret is configured", async () => {
-    for (const path of ["/claim", "/tasks/id/heartbeat", "/tasks/id/events", "/tasks/id/result", "/tasks/id/acceptance-checks"]) {
+    for (const path of ["/claim", "/health", "/tasks/id/heartbeat", "/tasks/id/events", "/tasks/id/result", "/tasks/id/acceptance-checks"]) {
         expect(await expectJson(harness(path, { auth: false }), 401)).toEqual({ error: "Unauthorized" });
     }
     await expectJson(harness("/claim", { auth: "wrong" }), 401);
     await expectJson(harness("/claim", { overrides: { HARNESS_TOKEN: undefined } }), 401);
     expect((await claim()).status).toBe(204);
+});
+
+test("publishes only the latest global health report, without a lease or credential data", async () => {
+    expect(await expectJson(call("/health"), 200)).toBeNull();
+    const checkedAt = "2026-12-19T12:00:00.000Z";
+    setTime(checkedAt);
+    const failure = { service: "sonar", status: 401 };
+    const status = { healthy: false, failures: [failure], checked_at: checkedAt };
+    const body = { healthy: false, failures: [{ ...failure, token: "do not store this" }], token: "also secret" };
+    expect(await expectJson(harness("/health", { body }), 200)).toEqual(status);
+    expect(await expectJson(call("/health"), 200)).toEqual(status);
+
+    const recovered = { healthy: true, failures: [] };
+    const recoveryTime = "2026-12-19T12:05:00.000Z";
+    setTime(recoveryTime);
+    await expectJson(harness("/health", { body: recovered, auth: "wrong" }), 401);
+    await expectJson(harness("/health", { body: { ...recovered, failures: [failure] } }), 400);
+    await expectJson(harness("/health", { body: { ...body, failures: [{ ...failure, status: "arbitrary text" }] } }), 400);
+    expect(await expectJson(call("/health"), 200)).toEqual(status);
+    const saved = await expectJson(harness("/health", { body: recovered }), 200);
+    expect(saved).toEqual({ ...recovered, checked_at: recoveryTime });
+    expect(await expectJson(call("/health"), 200)).toEqual(saved);
 });
 
 test("claims in stage priority and position order, skipping cards with live leases", async () => {

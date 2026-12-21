@@ -25,6 +25,7 @@ function readIntervals(env) {
         heartbeatMs: integer(env.HARNESS_HEARTBEAT_MS, "HARNESS_HEARTBEAT_MS", 60_000),
         leaseGraceMs: integer(env.HARNESS_LEASE_GRACE_MS, "HARNESS_LEASE_GRACE_MS", 240_000),
         idleLogMs: integer(env.HARNESS_IDLE_LOG_MS, "HARNESS_IDLE_LOG_MS", 600_000),
+        healthMs: integer(env.HEALTH_INTERVAL_MS, "HEALTH_INTERVAL_MS", 3_600_000),
         retryDelaysMs: delays ? Object.freeze(delays) : DEFAULT_RETRY_DELAYS_MS,
     });
 }
@@ -43,6 +44,14 @@ export function subprocessEnv(env = process.env) {
     const secretName = /(?:^|_)(?:token|secret|password|api_key|access_key|private_key|auth)$/iu;
     return Object.fromEntries(Object.entries(env).filter(([name]) =>
         !PRIVATE_ENV.has(name.toUpperCase()) && !secretName.test(name)));
+}
+
+export function appEnv(env = process.env) {
+    const app = subprocessEnv(env);
+    for (const name of Object.keys(app)) {
+        if (/^(?:NODE_ENV|NPM_CONFIG_OMIT|NPM_CONFIG_PRODUCTION)$/iu.test(name)) delete app[name];
+    }
+    return app;
 }
 
 function repoName(repoUrl) {

@@ -8,6 +8,16 @@ import { useBoard } from "./use-board.js";
 
 // Only the move/reorder callbacks persist changes to this server-owned board.
 const ignoreCardsChange = () => {};
+const serviceNames = { sonar: "Sonar", github: "GitHub", opencode: "OpenCode" };
+
+function HealthBanner({ health }) {
+    if (health?.healthy !== false) return null;
+    const failures = health.failures.map(({ service, status }) => {
+        const reason = typeof status === "number" ? `HTTP ${status}` : status.replaceAll("_", " ");
+        return `${serviceNames[service]} (${reason})`;
+    });
+    return <div className="board-alert" role="alert">Harness is not claiming new cards: {failures.join(", ")}.</div>;
+}
 
 export function App() {
     const board = useBoard();
@@ -21,6 +31,7 @@ export function App() {
                 <h1>Nightshift board</h1>
                 <UsageBadge usage={board.usage} />
             </header>
+            <HealthBanner health={board.health} />
             <section className="new-card" aria-labelledby="new-card-heading">
                 <h2 id="new-card-heading">New card</h2>
                 <CardForm onSave={board.create} isSaving={board.isSaving} />

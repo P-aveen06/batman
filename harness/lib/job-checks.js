@@ -2,7 +2,7 @@ import { fork, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { subprocessEnv } from "./config.js";
+import { appEnv } from "./config.js";
 import { runCheckSuite } from "./checks/index.js";
 import { isFailedCheck } from "./check-status.js";
 import { truncateBytes } from "./sanitize.js";
@@ -13,7 +13,7 @@ const MAX_FAILURES = 4 * 1024;
 
 async function runCommand(command, cwd) {
     if (!command) return { pass: true, output: "" };
-    const child = spawn(command, [], { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, [], { cwd, env: appEnv(), shell: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
         stream.setEncoding("utf8");
@@ -51,7 +51,7 @@ if (process.argv[2] === "--check-worker" && process.send) {
 
 async function checkInChild(input) {
     const worker = fork(WORKER, ["--check-worker"], {
-        env: subprocessEnv(), execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
+        env: appEnv(), execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
     const result = new Promise((resolve, reject) => {
         worker.once("message", resolve);

@@ -37,6 +37,8 @@ sudo systemctl stop nightshift-harness
 sudo systemctl restart nightshift-harness
 ```
 
+Before claiming work and then every hour (`HEALTH_INTERVAL_MS` in `harness.env`), the harness checks Sonar authentication, GitHub push permission for `HARNESS_REPO_URL`, and OpenCode authentication via the Console model list. The OpenCode key must be able to list models. When a check fails, the harness stops claiming new cards, posts a board banner, and rechecks every five minutes. An active card is not interrupted. The board Worker and its `0002_harness_health.sql` D1 migration must be deployed for the banner to work.
+
 On stop or restart, systemd sends `SIGTERM` to all processes in the service's cgroup. The dispatcher stops claiming work and has up to 10 minutes for the current step to finish or unwind; cancellable work can stop sooner. After the timeout systemd kills any remaining service processes. The next start adopts the saved lease if it is still valid and resumes from the journal.
 
 Both `paveenkumar` and `tirion` are members of `nightshift`. The `workspaces/` root, each `card-<id>/` workspace, and each workspace's `.nightshift/` directory use setgid mode `2770`, so both users can access them and newly created entries inherit the group. The unit uses `UMask=0007`, and the harness sets `core.sharedRepository=group` on fresh and reused clones so Git can share repository data. Tirion writes its result in `.nightshift/`; the harness still writes its own process-group marker.

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/build.js";
-import { fakeToken, git, markTestsFail, setupJobs } from "./fixtures/jobs-support.js";
+import { LeaseLostError } from "../lib/board-client.js";
+import { fakeToken, git, markTestsFail, setupJobs, until } from "./fixtures/jobs-support.js";
 
 const branch = "agent/task-42";
 const installCmd = "node fixture.cjs install && mkdir -p node_modules && touch node_modules/.installed";
@@ -32,6 +33,14 @@ function tirionBrief(h, step) {
 
 function buildCommits(h) {
     return git(h.workspace, "log", "origin/main..HEAD", "--format=%s").split("\n");
+}
+
+function loseNextResult(h) {
+    const result = h.board.result;
+    h.board.result = async () => {
+        h.board.result = result;
+        throw new LeaseLostError();
+    };
 }
 
 test("build prepares, plans, runs Tirion and checks, then posts redacted Builder remarks", async (t) => {
@@ -79,9 +88,72 @@ test("prepare installs once per lockfile in the same workspace", async (t) => {
         await h.dispatch("build");
         assert.equal(h.results.at(-1).remarks, "Stop before workspace checks");
         assert.equal(readFileSync(countFile, "utf8"), "install\n".repeat(installs));
-        assert.equal(readFileSync(stampFile, "utf8").trim(), createHash("sha256").update(contents).digest("hex"));
+        assert.equal(readFileSync(stampFile, "utf8").trim(), createHash("sha256").update("app-env-v1\0").update(contents).digest("hex"));
     }
     assert.equal(h.entries().filter(({ event, step }) => event === "step_succeeded" && step === STEPS[0]).length, 3);
+});
+
+test("target app commands strip harness production flags and secrets, even after a legacy install", async (t) => {
+    const h = await setupInstalledBuild(t, `env >> .nightshift/install-env && ${installCmd}`);
+    const inherited = { NODE_ENV: "production", npm_config_omit: "dev", NPM_CONFIG_PRODUCTION: "true", MY_TEST_SECRET: "app-env-test-secret" };
+    const original = Object.entries(inherited).map(([name]) => [name, process.env[name]]);
+    Object.assign(process.env, inherited);
+    t.after(() => {
+        for (const [name, value] of original) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    });
+    h.config.app = {
+        ...h.config.app,
+        testCmd: "env > .nightshift/test-env; node fixture.cjs test",
+        buildCmd: "env > .nightshift/build-env; node fixture.cjs build",
+        startCmd: `/bin/sh -c 'env > .nightshift/start-env; exec node fixture.cjs start'`,
+    };
+    const planner = h.agents.runPlanner;
+    h.agents.runPlanner = (input) => {
+        // Prepare must have run the install before the check worker can append its own snapshot.
+        assert.match(readFileSync(join(h.workspace, ".nightshift/install-env"), "utf8"), /^PATH=/mu);
+        return planner(input);
+    };
+    await h.dispatch("build");
+    const dir = join(h.workspace, ".nightshift");
+    assert.equal(h.results[0].outcome, "done");
+    const legacyHash = createHash("sha256").update(lock).digest("hex");
+    writeFileSync(join(dir, "install.sha"), `${legacyHash}\n`);
+    writeFileSync(join(dir, "install-env"), "");
+    h.card.attempt++;
+    await h.dispatch("build");
+    assert.equal(h.results[1].outcome, "done");
+    for (const command of ["install", "test", "build", "start"]) {
+        const env = readFileSync(join(dir, `${command}-env`), "utf8");
+        assert.match(env, /^PATH=/mu);
+        assert.doesNotMatch(env, /^(?:node_env|npm_config_(?:omit|production)|my_test_secret|github_token|sonar_token|harness_token|opencode_api_key)=/imu);
+    }
+    assert.equal(readFileSync(join(dir, "install-env"), "utf8").match(/^PATH=/gmu).length, 2);
+    assert.equal(process.env.NODE_ENV, "production");
+});
+
+test("replayed prepare reinstalls missing node_modules before Tirion runs", async (t) => {
+    const h = await setupInstalledBuild(t);
+    const planner = h.agents.runPlanner;
+    h.agents.runPlanner = async (input) => {
+        h.hold = true;
+        await until(() => h.entries().some(({ event }) => event === "hold_requested"));
+        return planner(input);
+    };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "paused");
+    assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));
+    assert.ok(existsSync(join(h.workspace, ".nightshift", "install.sha")));
+    rmSync(join(h.workspace, "node_modules"), { recursive: true });
+
+    h.hold = false;
+    await h.dispatch("build");
+    assert.equal(h.results[1].outcome, "done");
+    assert.deepEqual(h.entries().filter(({ event }) => event === "step_replayed").map(({ step }) => step), STEPS.slice(0, 2));
+    assert.ok(existsSync(join(h.workspace, "node_modules", ".installed")));
+    assert.match(tirionBrief(h, STEPS[2]), /Dependencies are already installed/u);
 });
 
 test("install failure fails prepare and keeps command output out of the run log", async (t) => {
@@ -113,8 +185,9 @@ test("Planner needs-human and hard errors resolve as failed without launching Ti
     assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));
 });
 
-test("failed checks get one fix pass with their evidence and a second check", async (t) => {
+test("failed checks get one fix pass with dependencies restored, failure evidence, and a second check", async (t) => {
     const h = await setupInstalledBuild(t);
+    h.config.app = { ...h.config.app, testCmd: "node fixture.cjs test || { rm -rf node_modules; exit 1; }" };
     const planner = h.agents.runPlanner;
     h.agents.runPlanner = (input) => {
         markTestsFail(h);
@@ -149,25 +222,28 @@ test("recovers a Tirion trailer commit left before the success journal write", a
             return journal.save(record);
         },
     });
+    loseNextResult(h);
     await h.dispatch("build");
-    assert.equal(h.results[0].outcome, "failed");
+    assert.equal(h.results.length, 0);
     assert.deepEqual(buildCommits(h), ["Implement Nightshift plan"]);
     await h.dispatch("build");
-    assert.equal(h.results[1].outcome, "done");
+    assert.equal(h.results[0].outcome, "done");
     assert.deepEqual(buildCommits(h), ["Implement Nightshift plan"]);
     assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 1);
 });
 
 test("build version restart resets to the manifest start and writes only the new thread artifacts", async (t) => {
     const h = await setupJobs(t);
+    loseNextResult(h);
     await h.dispatch("build");
+    assert.equal(h.results.length, 0);
     const manifest = h.state.readManifest(42, "build-1");
     h.state.writeManifest(42, "build-1", { ...manifest, jobVersion: 0 });
     const oldPlan = h.get("build", "plan");
     const planner = h.agents.runPlanner;
     h.agents.runPlanner = async (input) => ({ ...await planner(input), brief: "New thread brief" });
     await h.dispatch("build");
-    assert.equal(h.results[1].idempotency_key, "card-42:build-1.r1:result-1:done");
+    assert.equal(h.results[0].idempotency_key, "card-42:build-1.r1:result-1:done");
     assert.equal(h.artifacts.latestThread(42, "build", 1), "build-1.r1");
     assert.deepEqual(h.artifacts.read(42, "build-1", "plan"), oldPlan);
     assert.equal(h.get("build", "plan").brief, "New thread brief");

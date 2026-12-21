@@ -24,6 +24,25 @@ function leaseExpiry({ clock, config }) {
     return new Date(clock.getTime() + config.leaseMinutes * 60_000).toISOString();
 }
 
+const healthServices = new Set(["sonar", "github", "opencode"]);
+const healthStatuses = new Set(["invalid_credentials", "missing_credential", "missing_push_permission", "invalid_response", "network_error"]);
+
+function validFailure(failure) {
+    const { service, status } = failure ?? {};
+    return healthServices.has(service) && (healthStatuses.has(status) || (Number.isInteger(status) && status >= 201 && status < 600));
+}
+
+function validFailures(failures) {
+    return Array.isArray(failures) && failures.length <= healthServices.size && failures.every(validFailure) &&
+        new Set(failures.map(({ service }) => service)).size === failures.length;
+}
+
+async function health({ request, database, now }) {
+    const { healthy, failures } = await readInput(request, { healthy: (value) => typeof value === "boolean", failures: validFailures });
+    if (healthy !== (failures.length === 0)) throw new HttpError(400, "Invalid health status");
+    return json(await db.saveHarnessHealth(database, now, failures.map(({ service, status }) => ({ service, status }))));
+}
+
 async function claim(context) {
     const { request, database, now } = context;
     const { holder } = await readInput(request, { holder: nonBlank });
@@ -121,6 +140,7 @@ async function result(context, id) {
 }
 
 export const harnessRoutes = [
+    ["POST", /^\/api\/harness\/health$/, health],
     ["POST", /^\/api\/harness\/claim$/, claim],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/heartbeat$/, heartbeat],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/events$/, appendEvent],

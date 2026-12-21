@@ -87,7 +87,12 @@ async function move(context, id) {
     throw writeConflict();
 }
 
+async function health({ database }) {
+    return json(await db.getHarnessHealth(database));
+}
+
 export const taskRoutes = [
+    ["GET", /^\/api\/health$/, health],
     ["GET", /^\/api\/tasks$/, list],
     ["POST", /^\/api\/tasks$/, create],
     ["PATCH", /^\/api\/tasks\/([^/]+)$/, patch],

@@ -42,6 +42,7 @@ beforeEach(() => {
     routes = new Map();
     respond("GET", "/api/tasks", { todo: [second, task] });
     respond("GET", "/api/usage", { used: 3, limit: 10 });
+    respond("GET", "/api/health", null);
     respond("GET", timelinePath, events);
     fetchMock = vi.fn(async (url, { method }) => {
         const route = routes.get(`${method} ${url}`);
@@ -163,6 +164,21 @@ it("posts a comment and reloads the timeline after success", async () => {
 async function advance(ms) {
     await act(() => vi.advanceTimersByTimeAsync(ms));
 }
+
+it("shows the harness health banner until the next poll sees recovery", async () => {
+    vi.useFakeTimers();
+    respond("GET", "/api/health", { healthy: false, failures: [
+        { service: "sonar", status: "invalid_credentials" }, { service: "github", status: 403 },
+    ] });
+    render(<App />);
+    await advance(0);
+    expect(screen.getByRole("alert")).toHaveTextContent("Harness is not claiming new cards: Sonar (invalid credentials), GitHub (HTTP 403).");
+    expect(queue("todo").getByText(task.title)).toBeVisible();
+
+    respond("GET", "/api/health", { healthy: true, failures: [] });
+    await advance(5_000);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
 
 it("refreshes cards and usage every five seconds without replacing the user's drafts", async () => {
     vi.useFakeTimers();

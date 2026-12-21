@@ -19,4 +19,6 @@ Harness calls use `Authorization: Bearer <HARNESS_TOKEN>`. A claim returns `{ ta
 
 `POST /api/harness/tasks/:id/acceptance-checks` accepts an `acceptance_checks` array and non-blank `idempotency_key`. A live Build lease at attempt 1 can save checks and receive the updated card. While those conditions still hold, replaying the key returns the original saved card without changing the checks or duplicating the timeline event.
 
+`POST /api/harness/health` requires the harness token but no lease. It replaces the latest global health report (`healthy` and a list of `{ service, status }` failures). The board polls `GET /api/health` to show or clear the warning banner. Apply `0002_harness_health.sql` to the deployed D1 database before rolling out this Worker.
+
 The run budget resets at midnight in Asia/Kolkata. Resuming a card held from Build consumes one run, just like moving a card from To Do into Build. Reorders, later jobs, and automatic fixes do not consume runs.

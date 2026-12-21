@@ -19,6 +19,7 @@ export function useBoard() {
             bindings.DB.prepare("DELETE FROM task_events"),
             bindings.DB.prepare("DELETE FROM tasks"),
             bindings.DB.prepare("DELETE FROM run_counter"),
+            bindings.DB.prepare("DELETE FROM harness_health"),
         ]);
         vi.useFakeTimers({ toFake: ["Date"] });
     });

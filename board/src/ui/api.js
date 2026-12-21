@@ -16,6 +16,7 @@ const taskPath = (id) => `/tasks/${encodeURIComponent(id)}`;
 
 export const getTasks = () => request("/tasks");
 export const getUsage = () => request("/usage");
+export const getHealth = () => request("/health");
 export const createTask = (card) => request("/tasks", "POST", card);
 export const updateTask = (id, patch) => request(taskPath(id), "PATCH", patch);
 export const moveTask = (id, to, position) => request(`${taskPath(id)}/move`, "POST", { to, position });

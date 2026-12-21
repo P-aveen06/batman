@@ -51,17 +51,18 @@ export function createBoardClient({
         }
     }
 
-    async function post(route, body, epoch) {
+    async function post(route, body, epoch, signal) {
         const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
         if (epoch !== undefined) headers["X-Lease-Epoch"] = epoch;
-        const options = { method: "POST", headers, body: JSON.stringify(body), redirect: "error" };
+        const options = { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal };
         for (let attempt = 0; ; attempt++) {
             try {
                 return await send(route, options);
             } catch (error) {
-                if (error.status < 500 || attempt >= retryDelaysMs.length) throw error;
+                if (signal?.aborted || error.status < 500 || attempt >= retryDelaysMs.length) throw error;
                 log?.warn("recovery", { details: { reason: "board_retry", status: error.status, retry: attempt + 1 } });
-                await sleep(retryDelaysMs[attempt]);
+                if (signal) await sleep(retryDelaysMs[attempt], undefined, { signal });
+                else await sleep(retryDelaysMs[attempt]);
             }
         }
     }
@@ -69,6 +70,7 @@ export function createBoardClient({
     const task = (id, epoch, route, body) => post(`/tasks/${encodeURIComponent(id)}/${route}`, body, epoch);
     return {
         claim: (holder) => post("/claim", { holder }),
+        health: (body, signal) => post("/health", body, undefined, signal),
         heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}),
         result: (id, epoch, body) => task(id, epoch, "result", body),
         event: (id, epoch, body) => task(id, epoch, "events", body),

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createTask, getTasks, getUsage, moveTask, postComment, updateTask } from "./api.js";
+import { createTask, getHealth, getTasks, getUsage, moveTask, postComment, updateTask } from "./api.js";
 import { applySavedCard, placeCard, toBoardCards } from "./board-model.js";
 
 export function useBoard() {
     const [cards, setCards] = useState([]);
     const [usage, setUsage] = useState(null);
+    const [health, setHealth] = useState(null);
     const [isLoading, setLoading] = useState(true);
     const [isSaving, setSaving] = useState(false);
     const [error, setError] = useState(null);
@@ -20,10 +21,11 @@ export function useBoard() {
             const version = current.version;
             const isCurrent = () => !stopped && version === current.version;
             try {
-                const [tasks, quota] = await Promise.all([getTasks(), getUsage()]);
+                const [tasks, quota, status] = await Promise.all([getTasks(), getUsage(), getHealth().catch(() => undefined)]);
                 if (isCurrent()) {
                     setCards(toBoardCards(tasks));
                     setUsage(quota);
+                    if (status !== undefined) setHealth(status);
                 }
             } catch (failure) {
                 if (isCurrent()) setError(failure.message);
@@ -90,7 +92,7 @@ export function useBoard() {
     }
 
     return {
-        cards, usage, isLoading, isSaving, error, beginDrag, move,
+        cards, usage, health, isLoading, isSaving, error, beginDrag, move,
         dismissError: () => setError(null),
         create: (task) => saveCard(() => createTask(task)),
         update: (id, patch) => saveCard(() => updateTask(id, patch)),
