@@ -1,0 +1,292 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { environmentSecrets, safeError, safeText, subprocessEnv } from "./config.js";
+
+const TERM_GRACE_MS = 10_000;
+const OUTPUT_LIMIT = 8 * 1024 * 1024;
+const PRIVATE_READ = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const pgidFile = (workspace) => join(workspace, ".nightshift", "tirion.pgid");
+
+export function tirionArgv({ workspace, resultFile, alias, config }) {
+    if (typeof alias !== "string" || !/^[A-Za-z0-9-]+$/u.test(alias)) {
+        throw new TypeError("Invalid Tirion session alias");
+    }
+    const { bin, runAs, profile, model, reasoning, timeoutSeconds } = config.tirion;
+    if (typeof bin !== "string" || !bin || bin.startsWith("-")) throw new TypeError("Invalid Tirion executable");
+    const args = [
+        "-C", workspace, "--mode", "build", "--access", "workspace",
+        "--build-provider-profile", profile, "--build-base-model", model, "--reasoning-effort", reasoning,
+        "--prompt-permission-mode", "fail-on-ask", "--session-id", alias, "--format", "result-json",
+        "--result-file", resultFile, "--timeout", String(timeoutSeconds), "-q", "-p", "-",
+    ];
+    return runAs ? { command: "sudo", args: ["-n", "-u", runAs, "-H", bin, ...args] } : { command: bin, args };
+}
+
+function parsePgid(value) {
+    const pgid = Number(value);
+    return /^[1-9]\d*$/u.test(value) && pgid > 1 && pgid <= 0x7fffffff ? pgid : null;
+}
+
+function signalGroup(pgid, signal) {
+    try {
+        process.kill(-pgid, signal);
+        return true;
+    } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+        return false;
+    }
+}
+
+function unlinkIfPresent(file) {
+    try {
+        unlinkSync(file);
+    } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+    }
+}
+
+function readPgid(file) {
+    let fd;
+    try {
+        fd = openSync(file, PRIVATE_READ);
+        if (!fstatSync(fd).isFile()) return null;
+        const buffer = Buffer.alloc(32);
+        const size = readSync(fd, buffer, 0, buffer.length);
+        return size < buffer.length ? parsePgid(buffer.toString("utf8", 0, size).trim()) : null;
+    } catch (error) {
+        if (error.code === "ENOENT" || error.code === "ELOOP") return null;
+        throw error;
+    } finally {
+        if (fd !== undefined) closeSync(fd);
+    }
+}
+
+function isHarnessGroup(pgid) {
+    const options = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: subprocessEnv() };
+    // Darwin ps is setuid, so use pgrep there (its -a includes ancestors).
+    if (process.platform === "darwin") {
+        const hasHarnessPid = (group) => {
+            const probe = spawnSync("/usr/bin/pgrep", ["-a", "-g", String(group), "-P", String(process.ppid)], options);
+            if (probe.error || (probe.status !== 0 && probe.status !== 1)) throw new Error("Cannot verify group membership");
+            return (probe.stdout ?? "").trim().split(/\s+/u).includes(String(process.pid));
+        };
+        // Verify the probe can find us before relying on a negative result.
+        if (!hasHarnessPid(0)) throw new Error("Cannot verify group membership");
+        return hasHarnessPid(pgid);
+    }
+    const ownGroup = parsePgid(execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(process.pid)], options).trim());
+    if (!ownGroup) throw new Error("Cannot verify group membership");
+    return pgid === ownGroup;
+}
+
+export function reapStaleTirion(workspace, log) {
+    let pgid;
+    let killed = false;
+    try {
+        const dir = join(workspace, ".nightshift");
+        const file = pgidFile(workspace);
+        const info = lstatSync(dir, { throwIfNoEntry: false });
+        if (!info) return false;
+        if (!info.isDirectory()) throw new Error("Invalid Tirion state directory");
+        pgid = readPgid(file);
+        if (pgid && pgid !== process.pid && pgid !== process.ppid && signalGroup(pgid, 0) && !isHarnessGroup(pgid)) {
+            killed = signalGroup(pgid, "SIGKILL");
+        }
+        unlinkIfPresent(file);
+    } catch {
+        // Native filesystem/child-process errors can contain paths or argv.
+        throw new Error("Unable to reap stale Tirion process group");
+    }
+    if (killed) {
+        try {
+            log?.warn("recovery", { details: { reason: "stale_tirion", pgid } });
+        } catch {
+            throw new Error("Unable to log Tirion recovery");
+        }
+    }
+    return killed;
+}
+
+async function stopGroup(pgid) {
+    if (!signalGroup(pgid, "SIGTERM")) return;
+    const deadline = performance.now() + TERM_GRACE_MS;
+    while (signalGroup(pgid, 0)) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+            signalGroup(pgid, "SIGKILL");
+            return;
+        }
+        await sleep(Math.min(50, remaining));
+    }
+}
+
+function capture(stream) {
+    let chunks = [];
+    let bytes = 0;
+    let failed = false;
+    stream.on("data", (chunk) => {
+        bytes += chunk.length;
+        if (bytes > OUTPUT_LIMIT) chunks = [];
+        else chunks.push(chunk);
+    });
+    stream.on("error", () => { failed = true; });
+    return () => {
+        // Never persist a truncated byte sequence: it might contain part of a secret.
+        if (failed || bytes > OUTPUT_LIMIT) return "[Tirion output omitted: stream error or size limit]\n";
+        return Buffer.concat(chunks, bytes).toString("utf8");
+    };
+}
+
+async function launch({ command, args, marker, briefText, signal }) {
+    const child = spawn(command, args, { detached: true, env: subprocessEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    let spawnFailed = false;
+    const closed = new Promise((resolve) => {
+        child.once("error", () => { spawnFailed = true; });
+        child.once("close", (code, exitSignal) => resolve({ code, signal: exitSignal, spawnFailed }));
+    });
+    const stdout = capture(child.stdout);
+    const stderr = capture(child.stderr);
+    // Tirion may terminate before consuming its full prompt.
+    child.stdin.on("error", () => {});
+
+    let ownsMarker = false;
+    let canRemoveMarker = false;
+    let aborting;
+    let rejectStop;
+    const stopFailure = new Promise((_, reject) => { rejectStop = reject; });
+    const onAbort = () => {
+        if (!child.pid || aborting) return;
+        aborting = stopGroup(child.pid);
+        aborting.catch(rejectStop);
+    };
+    try {
+        if (child.pid) {
+            const fd = openSync(marker, "wx", 0o600);
+            ownsMarker = true;
+            try {
+                writeFileSync(fd, `${child.pid}\n`);
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+        child.stdin.end(briefText);
+        const exit = await Promise.race([closed, stopFailure]);
+        // A detached descendant may have closed stdio and outlived the leader.
+        await aborting;
+        canRemoveMarker = true;
+        return { exit, stdout, stderr };
+    } catch (error) {
+        if (child.pid) {
+            signalGroup(child.pid, "SIGKILL");
+            await closed;
+        }
+        canRemoveMarker = true;
+        throw error;
+    } finally {
+        signal?.removeEventListener("abort", onAbort);
+        if (ownsMarker && canRemoveMarker) unlinkIfPresent(marker);
+    }
+}
+
+function readResult(file) {
+    const fd = openSync(file, PRIVATE_READ);
+    try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.size > OUTPUT_LIMIT) throw new Error("Invalid Tirion result file");
+        const result = JSON.parse(readFileSync(fd, "utf8"));
+        if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid Tirion result object");
+        return result;
+    } finally {
+        closeSync(fd);
+    }
+}
+
+function scrubUsage(value, clean) {
+    if (typeof value === "string") return clean(value);
+    if (Array.isArray(value)) return value.map((item) => scrubUsage(item, clean));
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key), scrubUsage(item, clean)]));
+}
+
+function missingResultReason(exit, signal) {
+    if (exit.spawnFailed) return "spawn_failed";
+    if (signal?.aborted) return "aborted";
+    return "missing_or_invalid_result";
+}
+
+async function collectRun({ workspace, briefText, resultFile, signal, log }, argv, clean, redactions) {
+    if (signal?.aborted) return { reason: "aborted_before_spawn" };
+    let exit;
+    let result;
+    try {
+        if ([argv.command, ...argv.args].some((value) => clean(value) !== value)) {
+            throw new Error("Credentials are not permitted in Tirion arguments");
+        }
+        reapStaleTirion(workspace, log);
+        const stateDir = join(workspace, ".nightshift");
+        mkdirSync(stateDir, { mode: 0o2770, recursive: true });
+        chmodSync(stateDir, 0o2770);
+        const stdoutFile = `${resultFile}.stdout.log`;
+        const stderrFile = `${resultFile}.stderr.log`;
+        for (const file of [resultFile, stdoutFile, stderrFile]) unlinkIfPresent(file);
+        const run = await launch({ ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal });
+        exit = run.exit;
+        try {
+            result = readResult(resultFile);
+        } catch {
+            // Do not forward parser or native I/O errors that can contain raw output.
+        }
+        writeFileSync(stdoutFile, clean(run.stdout()), { flag: "wx", mode: 0o600 });
+        writeFileSync(stderrFile, clean(run.stderr()), { flag: "wx", mode: 0o600 });
+        return { exit, result, reason: result ? undefined : missingResultReason(exit, signal) };
+    } catch (error) {
+        return { exit, result, reason: safeError(error, redactions) };
+    }
+}
+
+export function tirionSessionTokens(session) {
+    const fields = { in: session?.input_tokens, out: session?.output_tokens,
+        cached: session?.cached_input_tokens, reasoning: session?.reasoning_output_tokens };
+    return Object.fromEntries(Object.entries(fields).filter(([, count]) => Number.isFinite(count)));
+}
+
+export async function runTirion(input) {
+    const { config, log, signal } = input;
+    const started = performance.now();
+    const argv = tirionArgv(input);
+    const secrets = [config.token, config.githubToken, config.sonar?.token, ...environmentSecrets()]
+        .filter((value) => typeof value === "string" && value.length > 0);
+    // stdout can be result-json, with secrets escaped as part of JSON strings.
+    const redactions = [...new Set(secrets.flatMap((text) => [text, JSON.stringify(text).slice(1, -1)]))]
+        .sort((a, b) => b.length - a.length);
+    const clean = (value) => typeof value === "string" ? safeText(value, redactions) : null;
+    const { exit, result, reason } = await collectRun(input, argv, clean, redactions);
+    const rawClassification = result?.exit_classification;
+    const exitClassification = clean(rawClassification);
+    const ok = exit?.code === 0 && rawClassification === "success";
+    const usage = {
+        turn: scrubUsage(result?.usage?.turn ?? null, clean),
+        session: scrubUsage(result?.usage?.session ?? null, clean),
+    };
+    const tokens = tirionSessionTokens(usage.session);
+    const duration_ms = Math.round(performance.now() - started);
+    try {
+        log?.[ok ? "info" : "warn"]("tirion_run", {
+            duration_ms, tokens: Object.keys(tokens).length ? tokens : undefined, model: clean(config.tirion.model),
+            details: {
+                exit_code: exit?.code ?? null, signal: exit?.signal ?? null, exit_classification: exitClassification,
+                outcome_status: clean(result?.outcome?.status), aborted: signal?.aborted ?? false,
+                provider_requests: Array.isArray(result?.provider_requests) ? result.provider_requests.length : null,
+                reason,
+            },
+        });
+    } catch {
+        throw new Error("Unable to write Tirion run log");
+    }
+    return { ok, seconds: duration_ms / 1_000, finalText: clean(result?.final_text) ?? "", usage, exitClassification };
+}

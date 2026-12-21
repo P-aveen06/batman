@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createRunLog } from "../lib/run-log.js";
+import { reapStaleTirion, runTirion, tirionArgv } from "../lib/tirion.js";
+import { assertProcessStopped } from "./fixtures/assert-process-stopped.js";
+
+const fixture = new URL("./fixtures/fake-tirion.sh", import.meta.url);
+
+function setEnv(t, name, value) {
+    const old = process.env[name];
+    t.after(() => {
+        if (old === undefined) delete process.env[name];
+        else process.env[name] = old;
+    });
+    process.env[name] = value;
+}
+
+function setup(t) {
+    const dir = mkdtempSync(join(tmpdir(), "nightshift-tirion-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const workspace = join(dir, "workspace with spaces");
+    mkdirSync(workspace);
+    const bin = join(dir, "fake tirion");
+    copyFileSync(fixture, bin);
+    chmodSync(bin, 0o700);
+    const config = {
+        token: "fake-token-harness-42", githubToken: "fake-token-github-42", sonar: { token: "fake-token-sonar-42" },
+        tirion: { bin, runAs: null, profile: "test-provider", model: "test-model", reasoning: "low", timeoutSeconds: 12 },
+    };
+    const logFile = join(dir, "run-log.jsonl");
+    // Do not give the logger config secrets: the runner itself must sanitize its fields.
+    const log = createRunLog({ file: logFile, sha: "fixture" });
+    const step = "thread-1-step-2";
+    const privateDir = join(workspace, ".nightshift");
+    const resultFile = join(privateDir, `${step}.json`);
+    const options = { workspace, briefText: "Implement fixture.\nNext line.\n\n", resultFile, alias: "thread-1", config, log };
+    const readEvents = () => {
+        const raw = readFileSync(logFile, "utf8");
+        assert.doesNotMatch(raw, /fake-token|dummy-value/u);
+        return raw.trim().split("\n").map((line) => JSON.parse(line));
+    };
+    setEnv(t, "FAKE_TIRION_MODE", "success");
+    return { options, readEvents, privateDir, marker: join(privateDir, "tirion.pgid"), change: join(workspace, `fake-tirion-${step}.txt`) };
+}
+
+function assertSingleRun(readEvents) {
+    const [event, ...rest] = readEvents();
+    assert.deepEqual(rest, []);
+    assert.equal(event.event, "tirion_run");
+    assert.ok(Number.isFinite(event.duration_ms) && event.duration_ms >= 0);
+    return event;
+}
+
+function killForCleanup(pgid) {
+    try {
+        process.kill(-pgid, "SIGKILL");
+    } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+    }
+}
+
+async function waitUntil(predicate) {
+    const deadline = performance.now() + 3_000;
+    while (!predicate()) {
+        assert.ok(performance.now() < deadline, "Timed out waiting for fixture state");
+        await sleep(20);
+    }
+}
+
+function processRunning(pid) {
+    try {
+        process.kill(pid, 0);
+        // A container's init may not reap its adopted (and already stopped) zombies.
+        if (process.platform === "linux") {
+            const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+            return stat[stat.lastIndexOf(")") + 2] !== "Z";
+        }
+        return true;
+    } catch (error) {
+        if (error.code === "ESRCH" || error.code === "ENOENT") return false;
+        throw error;
+    }
+}
+
+test("runs Tirion with stdin, parses usage, and persists only redacted diagnostics", async (t) => {
+    const { options, readEvents, privateDir, marker, change } = setup(t);
+    const { resultFile, briefText } = options;
+    setEnv(t, "FAKE_TIRION_EMIT_SECRETS", "1");
+    setEnv(t, "FAKE_TIRION_EXPECT_BRIEF", briefText);
+    for (const name of ["HARNESS_TOKEN", "SONAR_TOKEN", "GITHUB_TOKEN", "OPENCODE_API_KEY", "GH_TOKEN", "NIGHTSHIFT_GIT_TOKEN"]) {
+        setEnv(t, name, "fake-token-env-42");
+    }
+    const previousUmask = process.umask(0o077);
+    t.after(() => { process.umask(previousUmask); });
+    const run = await runTirion(options);
+    assert.equal(run.ok, true);
+    assert.equal(run.exitClassification, "success");
+    assert.equal(run.finalText, "Fake Tirion finished");
+    assert.deepEqual(run.usage, {
+        turn: { input_tokens: 14, output_tokens: 4, cached_input_tokens: 2, reasoning_output_tokens: 1 },
+        session: { input_tokens: 30, output_tokens: 8 },
+    });
+    assert.equal(readFileSync(change, "utf8"), "built by thread-1\n");
+    assert.equal(existsSync(marker), false);
+    const mode = statSync(privateDir).mode;
+    assert.equal(mode & 0o777, 0o770);
+    await t.test("the shared Tirion state directory retains setgid", (permissions) => {
+        if (process.platform === "darwin" && !(mode & 0o2000)) {
+            permissions.skip("setgid was not retained on the directory");
+            return;
+        }
+        assert.equal(mode & 0o2770, 0o2770);
+    });
+    const stdout = readFileSync(`${resultFile}.stdout.log`, "utf8");
+    const stderr = readFileSync(`${resultFile}.stderr.log`, "utf8");
+    assert.match(stdout, /env=unset,unset,unset,unset,unset,unset/u);
+    assert.match(stdout, /stdout \[redacted\] \[redacted\]/u);
+    assert.match(stderr, /stderr \[redacted\] \[redacted\] \[redacted\]/u);
+    assert.doesNotMatch(stdout + stderr, /fake-token|dummy-value/u);
+    assert.equal(statSync(`${resultFile}.stdout.log`).mode & 0o777, 0o600);
+    assert.equal(statSync(`${resultFile}.stderr.log`).mode & 0o777, 0o600);
+    const event = assertSingleRun(readEvents);
+    assert.equal(run.seconds, event.duration_ms / 1_000);
+    assert.deepEqual(event.tokens, { in: 30, out: 8 });
+    assert.deepEqual(event.details, {
+        exit_code: 0, signal: null, exit_classification: "success", outcome_status: "completed", aborted: false, provider_requests: 2,
+    });
+});
+
+test("keeps credentials out of the Tirion subprocess environment", async (t) => {
+    const { options } = setup(t);
+    const secrets = ["OPENCODE_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN", "HARNESS_TOKEN", "MY_EXTRA_SECRET"];
+    const valueFor = (name) => `fixture-${name.toLowerCase()}-value`;
+    for (const name of secrets) setEnv(t, name, valueFor(name));
+    setEnv(t, "FAKE_TIRION_RESULT_FILE", options.resultFile);
+    writeFileSync(options.config.tirion.bin, `#!/bin/sh
+set -eu
+umask 077
+env > "$FAKE_TIRION_RESULT_FILE.env"
+printf '%s\\n' '{"exit_classification":"success"}' > "$FAKE_TIRION_RESULT_FILE"
+`);
+
+    assert.equal((await runTirion(options)).ok, true);
+    const childEnv = readFileSync(`${options.resultFile}.env`, "utf8");
+    assert.match(childEnv, /^FAKE_TIRION_MODE=success$/mu);
+    for (const name of secrets) {
+        assert.ok(!childEnv.includes(name), `Tirion received the name ${name}`);
+        assert.ok(!childEnv.includes(valueFor(name)), `Tirion received the value of ${name}`);
+    }
+});
+
+for (const [mode, code, classification] of [
+    ["fail", 1, "incomplete"], ["incomplete-zero", 0, "incomplete"], ["success-nonzero", 7, "success"],
+    ["invalid", 0, null], ["missing", 0, null],
+]) {
+    test(`reports failure for ${mode} and never reuses an old result`, async (t) => {
+        const { options, readEvents, privateDir, marker, change } = setup(t);
+        process.env.FAKE_TIRION_MODE = mode;
+        mkdirSync(privateDir, { mode: 0o700 });
+        writeFileSync(options.resultFile, '{"exit_classification":"success"}');
+        const run = await runTirion(options);
+        assert.equal(run.ok, false);
+        assert.equal(run.exitClassification, classification);
+        assert.equal(existsSync(marker), false);
+        assert.equal(existsSync(change), false);
+        const { details } = assertSingleRun(readEvents);
+        assert.equal(details.exit_code, code);
+        assert.equal(details.exit_classification, classification);
+        if (classification === null) assert.equal(details.reason, "missing_or_invalid_result");
+    });
+}
+
+test("redacts refused arguments and handles an executable that cannot be spawned", async (t) => {
+    const { options, readEvents, marker } = setup(t);
+    const bin = options.config.tirion.bin;
+    options.config.tirion.bin = `${bin}-${options.config.token}`;
+    assert.equal((await runTirion(options)).ok, false);
+    options.config.tirion.bin = `${bin}-missing`;
+    assert.equal((await runTirion(options)).ok, false);
+    const events = readEvents();
+    assert.deepEqual(events.map(({ event }) => event), ["tirion_run", "tirion_run"]);
+    assert.deepEqual(events.map(({ details }) => details.reason), ["Credentials are not permitted in Tirion arguments", "spawn_failed"]);
+    assert.equal(existsSync(marker), false);
+});
+
+test("builds sudo argv without invoking sudo and rejects unsafe aliases", async (t) => {
+    const { options, readEvents, marker } = setup(t);
+    const { config, workspace, resultFile } = options;
+    config.tirion.runAs = "other-user";
+    assert.deepEqual(tirionArgv(options), {
+        command: "sudo",
+        args: [
+            "-n", "-u", "other-user", "-H", config.tirion.bin, "-C", workspace, "--mode", "build", "--access", "workspace",
+            "--build-provider-profile", "test-provider", "--build-base-model", "test-model", "--reasoning-effort", "low",
+            "--prompt-permission-mode", "fail-on-ask", "--session-id", "thread-1", "--format", "result-json",
+            "--result-file", resultFile, "--timeout", "12", "-q", "-p", "-",
+        ],
+    });
+    for (const alias of ["", "--option with space", "session\n", "./session", `semi;${config.token}`]) {
+        assert.throws(() => tirionArgv({ ...options, alias }), { message: "Invalid Tirion session alias" });
+    }
+    const run = await runTirion({ ...options, signal: AbortSignal.abort(new Error(config.token)) });
+    assert.equal(run.ok, false);
+    assert.equal(existsSync(marker), false);
+    const { details } = assertSingleRun(readEvents);
+    assert.equal(details.aborted, true);
+    assert.equal(details.reason, "aborted_before_spawn");
+});
+
+test("reaps a stale detached process group and never signals the harness group", async (t) => {
+    const { options, readEvents, marker, privateDir } = setup(t);
+    mkdirSync(privateDir, { mode: 0o700 });
+    const child = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null && child.pid) killForCleanup(child.pid); });
+    const exited = once(child, "exit");
+    const ownGroupPids = process.platform === "darwin"
+        ? execFileSync("/usr/bin/pgrep", ["-a", "-g", "0"], { encoding: "utf8" }).trim().split(/\s+/u)
+        : [execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).trim()];
+    for (const invalid of ["-1", "0", "1", "9007199254740993", "123;true", String(process.pid), ...ownGroupPids]) {
+        writeFileSync(marker, `${invalid}\n`, { mode: 0o600 });
+        assert.equal(reapStaleTirion(options.workspace, options.log), false);
+        assert.equal(existsSync(marker), false);
+    }
+    writeFileSync(marker, `${child.pid}\n`, { mode: 0o600 });
+    assert.equal((await runTirion(options)).ok, true);
+    assert.deepEqual(await exited, [null, "SIGKILL"]);
+    const events = readEvents();
+    assert.deepEqual(events.map(({ event }) => event), ["recovery", "tirion_run"]);
+    assert.deepEqual(events[0].details, { reason: "stale_tirion", pgid: child.pid });
+    assert.equal(existsSync(marker), false);
+});
+
+test("lease abort escalates to KILL even when the leader exits and the child closes stdio", { timeout: 20_000 }, async (t) => {
+    const { options, readEvents, marker } = setup(t);
+    process.env.FAKE_TIRION_MODE = "sleep";
+    const controller = new AbortController();
+    const run = runTirion({ ...options, signal: controller.signal });
+    const readyFile = `${options.resultFile}.ready`;
+    const childFile = `${options.resultFile}.child`;
+    let pgid;
+    try {
+        await waitUntil(() => existsSync(readyFile) && existsSync(childFile));
+        pgid = Number(readFileSync(marker, "utf8"));
+        const descendant = Number(readFileSync(childFile, "utf8"));
+        assert.ok(pgid > 1 && descendant > 1 && pgid !== descendant);
+        assert.equal(statSync(marker).mode & 0o777, 0o600);
+        const abortedAt = performance.now();
+        controller.abort(new Error(options.config.token));
+        await assertProcessStopped(pgid);
+        assert.equal(processRunning(descendant), true);
+        assert.equal(existsSync(marker), true);
+        assert.equal((await run).ok, false);
+        assert.ok(performance.now() - abortedAt >= 9_900, "TERM grace elapsed before group was killed");
+        await waitUntil(() => !processRunning(descendant));
+        assert.equal(existsSync(marker), false);
+        const { details } = assertSingleRun(readEvents);
+        assert.equal(details.aborted, true);
+        assert.equal(details.reason, "aborted");
+        assert.equal(details.exit_code, 143);
+    } finally {
+        controller.abort();
+        if (pgid && existsSync(marker)) killForCleanup(pgid);
+        await run;
+    }
+});

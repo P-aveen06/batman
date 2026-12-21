@@ -1,0 +1,151 @@
+import { join } from "node:path";
+import { entrypoint, getWorkflowContext } from "@future-agi/omega-core";
+import { judgeReviewCheck, runFixBrief } from "../agents/gatekeeper.js";
+import { readHarnessConfig } from "../lib/config.js";
+import { decideValidation, needsFixBrief } from "../lib/decide.js";
+import { collectFindings } from "../lib/findings.js";
+import { createAskpass, gitIn, prepareBranch, pushBranch } from "../lib/git.js";
+import { createGitHub } from "../lib/github.js";
+import { runWorkspaceChecks } from "../lib/job-checks.js";
+import { jobStep, requireArtifact, tokenCount } from "../lib/job-step.js";
+import { truncateBytes } from "../lib/sanitize.js";
+import { createSonarClient } from "../lib/sonar-client.js";
+import { AnalysisTimeoutError, waitForAnalysis } from "../lib/sonar-wait.js";
+
+export const VERSION = 1;
+export const STEPS = ["01-e2e-check", "02-push", "03-draft-pr", "04-wait-analysis", "05-read-gate", "06-findings", "07-fix-brief", "08-decide"];
+
+async function reviewChecks(run, card, reviews, build, judge, options) {
+    if (!reviews.length) return [];
+    const remarks = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks").remarks;
+    const diff = run.clean(await gitIn(run.workspace, ["diff", "--no-ext-diff", "--no-textconv", build.startCommit, "HEAD", "--"]));
+    const results = [];
+    for (const check of reviews) {
+        const { result } = await run.callAgent("gatekeeper", judge, { check, card, remarks, diff, ...options });
+        results.push({ ...check, ...result, llmJudged: true });
+    }
+    return results;
+}
+
+async function e2e(run, config, card, judge, options) {
+    const build = requireArtifact(run.manifestFor("build", card.attempt), "Build manifest");
+    const { branch, startCommit: head } = await prepareBranch({ workspace: run.workspace, cardId: card.id, attempt: 2 });
+    if (card.branch && card.branch !== branch) throw new Error("Board branch does not match the Nightshift branch");
+    const checks = card.acceptance_checks ?? [];
+    const report = await runWorkspaceChecks(run, config, STEPS[0], checks.filter(({ type }) => type !== "review"));
+    const reviews = await reviewChecks(run, card, checks.filter(({ type }) => type === "review"), build, judge, options);
+    const byId = new Map([...report.checks, ...reviews].map((result) => [result.id, result]));
+    const result = { checks: checks.map((check) => byId.get(check.id) ?? checkResultNotRun(check)),
+        tests: report.tests, testsPass: report.testsPass, branch, head, reviewTokens: tokenCount(run.usage) };
+    run.save("checks", result);
+    run.save("tokens", { gatekeeper: result.reviewTokens });
+    return result;
+}
+
+function checkResultNotRun({ id, title, type }) {
+    return { id, title, type, passed: false, error: "Check did not run" };
+}
+
+async function push(run, config, card, { branch, head }) {
+    const { expectedRemoteSha } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");
+    const askpass = await createAskpass({ dataDir: config.dataDir, token: config.githubToken });
+    return pushBranch({ workspace: run.workspace, branch, expectedRemoteSha, askpass, allowedRepo: config.repoUrl, expectedHead: head });
+}
+
+async function draft(run, github, card, branch) {
+    let pull = await github.findPull({ branch });
+    if (!pull) {
+        const { remarks: body } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");
+        pull = await github.openDraftPull({ branch, base: "main", title: run.clean(`[Nightshift] ${card.title}`), body });
+    }
+    const pr = { number: pull.number, url: pull.html_url };
+    run.save("pr", pr);
+    return pr;
+}
+
+async function wait(run, config, pr, sha) {
+    const signal = getWorkflowContext()?.signal ?? run.holdSignal;
+    try {
+        const { token, projectKey, baseUrl } = config.sonar;
+        await waitForAnalysis({ token, projectKey, baseUrl, pr, sha, signal, log: run.log, ...config.sonarPoll });
+        return "reported";
+    } catch (error) {
+        if (error instanceof AnalysisTimeoutError) return "timeout";
+        throw error;
+    }
+}
+
+async function find(run, sonar, pr, card, { checks, tests }, gate) {
+    const result = await collectFindings({ sonar: { ...sonar, gate: () => gate }, pr, repoDir: run.workspace, checks, tests,
+        previousFindings: run.read("validation", card.attempt - 1, "findings") });
+    run.save("findings", result);
+    return result;
+}
+
+async function fix(run, config, sonar, card, input, getBrief, options) {
+    if (!await needsFixBrief(input)) return "skipped";
+    const { plan } = requireArtifact(run.read("build", card.attempt, "plan"), "Planner plan");
+    const { remarks, diffFacts } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");
+    const previousBrief = run.read("validation", card.attempt - 1, "fix-brief")?.markdown;
+    const { result, tokens } = await run.callAgent("gatekeeper", getBrief, {
+        card, plan, remarks, attempt: card.attempt, maxAttempts: card.retry_limit ?? card.attempt, previousBrief,
+        findingsResult: input.findingsResult, diffStat: diffFacts.diffStat, repoDir: run.workspace, sonar,
+        cacheDir: join(config.dataDir, "state", "sonar-rules"), ...options,
+    });
+    if (result.status === "failed") throw new Error(result.reason || "Gatekeeper could not write a fix brief");
+    run.save("fix-brief", result);
+    run.save("tokens", { gatekeeper: input.reviewTokens + tokenCount(tokens) });
+    return result.brief;
+}
+
+function findingsChecklist({ findings }) {
+    const lines = findings.map(({ id, source, file, lines: range, message }) => {
+        const location = file ? `${file}:${range?.[0] ?? "-"}` : "-";
+        return `- [ ] ${id} ${source} ${location} ${message}`.replace(/\s+/gu, " ").trimEnd();
+    });
+    return truncateBytes(lines.join("\n"), 4096);
+}
+
+async function decide(input, pr, remarks) {
+    const { verdict, reasons } = await decideValidation(input);
+    if (verdict === "green") {
+        return { outcome: "done", branch: input.branch, pr_url: pr.url, pr_number: pr.number, remarks };
+    }
+    if (verdict === "red") return { outcome: "red", remarks: findingsChecklist(input.findingsResult) || reasons.join("; ") };
+    return { outcome: "failed", remarks: reasons.join("; ") };
+}
+
+export function create({ journal, agents = {}, config = readHarnessConfig(), provider, githubApiUrl } = {}) {
+    if (!config.githubToken) throw new Error("GITHUB_TOKEN is required for validation");
+    if (!config.sonar.projectKey) throw new Error("SONAR_PROJECT_KEY is required for validation");
+    const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl });
+    const sonar = createSonarClient(config.sonar);
+    const { judgeReviewCheck: judge = judgeReviewCheck, runFixBrief: getBrief = runFixBrief } = agents;
+    const options = { provider, limits: config.limits };
+    const step = (index, fn) => jobStep(STEPS[index], config, fn);
+    const e2eStep = step(0, (run, card) => e2e(run, config, card, judge, options));
+    const pushStep = step(1, (run, card, checks) => push(run, config, card, checks));
+    const draftStep = step(2, (run, card, branch) => draft(run, github, card, branch));
+    const waitStep = step(3, (run, pr, sha) => wait(run, config, pr, sha));
+    const gateStep = step(4, async (run, pr, checks) => {
+        const gate = await sonar.gate(pr);
+        run.save("checks", { ...checks, gate });
+        return gate;
+    });
+    const findingsStep = step(5, (run, pr, card, checks, gate) => find(run, sonar, pr, card, checks, gate));
+    const fixStep = step(6, (run, card, input) => fix(run, config, sonar, card, input, getBrief, options));
+    const decideStep = step(7, (run, card, input, pr) => decide(input, pr, run.read("build", card.attempt, "remarks")?.remarks));
+
+    return entrypoint({ name: "validation", journal }, async ({ card }) => {
+        const checks = await e2eStep(card);
+        const sha = await pushStep(card, checks);
+        const pr = await draftStep(card, checks.branch);
+        const status = await waitStep(pr.number, sha);
+        if (status === "timeout") return { outcome: "failed", remarks: "Sonar did not report an analysis within 30 minutes" };
+        const gate = await gateStep(pr.number, checks);
+        const findingsResult = await findingsStep(pr.number, card, checks, gate);
+        const input = { ...checks, gate, findingsResult, sonarReported: true };
+        const brief = await fixStep(card, input);
+        return decideStep(card, { ...input, fixBrief: brief === "skipped" ? undefined : brief }, pr);
+    });
+}

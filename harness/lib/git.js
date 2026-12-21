@@ -1,0 +1,239 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { environmentSecrets, subprocessEnv } from "./config.js";
+
+const exec = promisify(execFile);
+const TRAILER = "Nightshift-Step";
+const CARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const INSPECTION_COMMANDS = new Set(["diff", "log", "ls-files", "merge-base", "rev-list", "rev-parse", "show", "status"]);
+const ASKPASS_SCRIPT = `#!/bin/sh
+case "$1" in
+    [Uu]sername*) printf '%s\\n' 'x-access-token' ;;
+    [Pp]assword*) printf '%s\\n' "$NIGHTSHIFT_GIT_TOKEN" ;;
+    *) exit 1 ;;
+esac
+`;
+const GIT_OPTIONS = ["-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "http.followRedirects=false"];
+
+export async function createAskpass({ dataDir, token }) {
+    if (typeof token !== "string" || !token || /[\r\n\0]/u.test(token)) throw new Error("Invalid Git credential");
+    const root = resolve(dataDir);
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const dir = await mkdtemp(join(root, "git-askpass-"));
+    const scriptPath = join(root, "git-askpass");
+    const temporary = join(dir, "askpass");
+    try {
+        await writeFile(temporary, ASKPASS_SCRIPT, { flag: "wx", mode: 0o700 });
+        await rename(temporary, scriptPath);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+    // Keep the credential available to the runner without including it in ordinary object logs.
+    return Object.freeze(Object.defineProperty({ scriptPath }, "token", { value: token }));
+}
+
+function gitEnv(askpass) {
+    const env = Object.fromEntries(Object.entries(subprocessEnv()).filter(([name]) => !/^GIT_/iu.test(name)));
+    env.GIT_TERMINAL_PROMPT = "0";
+    if (askpass) {
+        env.GIT_ASKPASS = askpass.scriptPath;
+        env.NIGHTSHIFT_GIT_TOKEN = askpass.token;
+    }
+    return env;
+}
+
+async function run(workspace, args, { askpass, allowMissing = false, operation = args[0] } = {}) {
+    try {
+        const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
+            cwd: workspace, env: gitEnv(askpass), maxBuffer: 16 * 1024 * 1024,
+        });
+        return stdout;
+    } catch (error) {
+        if (allowMissing && error.code === 1) return null;
+        // Child errors can include argv, stderr, and credentials. Do not retain them as a cause.
+        const exit = Number.isInteger(error.code) ? ` (exit ${error.code})` : "";
+        throw new Error(`Git ${operation} failed${exit}`);
+    }
+}
+
+function assertRepoUrl(url, askpass) {
+    if (typeof url !== "string" || !url || url.startsWith("-") || /[\r\n\0]/u.test(url)) throw new Error("Invalid Git repository URL");
+    if ([askpass?.token, ...environmentSecrets()].some((secret) => secret && url.includes(secret))) {
+        throw new Error("Invalid Git repository URL");
+    }
+    if (url.includes("://")) {
+        const parsed = URL.parse(url);
+        if (!parsed || !["https:", "file:"].includes(parsed.protocol) || parsed.username || parsed.password ||
+            parsed.search || parsed.hash) throw new Error("Invalid Git repository URL");
+    } else if (url.includes(":")) {
+        throw new Error("Invalid Git repository URL");
+    }
+}
+
+function allowedUrl(allowedRepo) {
+    return typeof allowedRepo === "string" && /^[\w.-]+\/[\w.-]+$/u.test(allowedRepo) && !allowedRepo.startsWith("./") &&
+        !allowedRepo.startsWith("../") ? `https://github.com/${allowedRepo.replace(/\.git$/u, "")}.git` : allowedRepo;
+}
+
+async function configUrls(workspace, name) {
+    const output = await run(workspace, ["config", "--null", "--get-all", name], { allowMissing: true });
+    return output === null ? [] : output.split("\0").slice(0, -1);
+}
+
+async function assertOrigin(workspace, expected) {
+    const fetchUrls = await configUrls(workspace, "remote.origin.url");
+    const pushUrls = await configUrls(workspace, "remote.origin.pushurl");
+    if (fetchUrls.length !== 1 || pushUrls.length > 1 || [...fetchUrls, ...pushUrls].some((url) => url !== expected)) {
+        throw new Error("Git origin repository does not match the allowed repository");
+    }
+    for (const mode of [[], ["--push"]]) {
+        const effective = await run(workspace, ["remote", "get-url", ...mode, "--all", "origin"]);
+        if (effective !== `${expected}\n`) throw new Error("Git effective origin repository does not match the allowed repository");
+    }
+}
+
+export async function ensureClone({ repoUrl, workspace, askpass }) {
+    assertRepoUrl(repoUrl, askpass);
+    const source = localPath(repoUrl);
+    const target = resolve(workspace);
+    if (existsSync(join(target, ".git"))) {
+        await assertOrigin(target, source);
+        await run(target, ["config", "core.sharedRepository", "group"]);
+        await run(target, ["fetch", "--prune", "--no-recurse-submodules", "--upload-pack=git-upload-pack", "origin"], { askpass });
+        return workspace;
+    }
+    const parent = dirname(target);
+    await mkdir(parent, { recursive: true });
+    const effective = await run(parent, ["ls-remote", "--get-url", "--", source]);
+    if (effective !== `${source}\n`) throw new Error("Git effective clone repository does not match the requested repository");
+    await run(parent, ["clone", "-c", "core.sharedRepository=group", "--no-recurse-submodules", "--", source, target], { askpass });
+    return workspace;
+}
+
+function localPath(url) {
+    return url.includes("://") ? url : resolve(url);
+}
+
+function sha(value) {
+    if (typeof value !== "string" || !OBJECT_ID.test(value)) throw new Error("Invalid Git commit SHA");
+    return value;
+}
+
+async function refSha(workspace, ref, { allowMissing = false } = {}) {
+    const output = await run(workspace, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowMissing });
+    return output === null ? null : sha(output.trim());
+}
+
+export function headSha(workspace) {
+    return refSha(workspace, "HEAD");
+}
+
+async function branchRef(workspace, branch) {
+    if (typeof branch !== "string" || !branch.startsWith("agent/")) throw new Error("Git branch must start with agent/");
+    const ref = `refs/heads/${branch}`;
+    await run(workspace, ["check-ref-format", ref]);
+    return ref;
+}
+
+export async function prepareBranch({ workspace, cardId, attempt }) {
+    if (!["string", "number"].includes(typeof cardId) || !CARD_ID.test(cardId) || !Number.isSafeInteger(attempt) || attempt < 1) {
+        throw new Error("Invalid Git branch attempt");
+    }
+    const branch = `agent/task-${cardId}`;
+    const local = await branchRef(workspace, branch);
+    const remote = `refs/remotes/origin/${branch}`;
+    if (attempt === 1) {
+        await run(workspace, ["switch", "--no-track", "-C", branch, "refs/remotes/origin/main"]);
+    } else if (await refSha(workspace, local, { allowMissing: true })) {
+        await run(workspace, ["switch", "--no-guess", branch]);
+    } else {
+        await run(workspace, ["switch", "--no-track", "-c", branch, remote]);
+    }
+    return { branch, startCommit: await headSha(workspace) };
+}
+
+function stepTrailer(stepId) {
+    if (typeof stepId !== "string" || !stepId || stepId !== stepId.trim() || /[\r\n\0]/u.test(stepId)) {
+        throw new Error("Invalid Git step ID");
+    }
+    return `${TRAILER}: ${stepId}`;
+}
+
+export async function commitStep({ workspace, stepId, message }) {
+    const trailer = stepTrailer(stepId);
+    await run(workspace, ["add", "-A", "--", ".", ":(top,exclude).nightshift"]);
+    // A tool may already have staged the harness's private files.
+    await run(workspace, ["reset", "--quiet", "HEAD", "--", ":(top).nightshift"]);
+    const clean = await run(workspace, ["diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv"], { allowMissing: true });
+    if (clean !== null) return null;
+    const identity = ["author", "committer"].flatMap((role) => ["-c", `${role}.name=nightshift-harness`, "-c", `${role}.email=harness@localhost`]);
+    await run(workspace, [...identity, "commit", "--no-gpg-sign", "--cleanup=verbatim", "-m", message, "-m", trailer], { operation: "commit" });
+    return headSha(workspace);
+}
+
+function range(startCommit) {
+    return `${sha(startCommit)}..HEAD`;
+}
+
+export async function findTrailerCommit({ workspace, startCommit, stepId }) {
+    const expected = stepTrailer(stepId);
+    const records = (await run(workspace, ["-c", "trailer.separators=:", "log", "-z",
+        `--format=%H%x00%(trailers:key=${TRAILER})`, range(startCommit), "--"], { operation: "log" })).split("\0");
+    for (let i = 0; i + 1 < records.length; i += 2) {
+        if (records[i + 1].split("\n").includes(expected)) return sha(records[i]);
+    }
+    return null;
+}
+
+export async function resetTo({ workspace, sha: target }) {
+    await run(workspace, ["reset", "--hard", sha(target)]);
+    await run(workspace, ["clean", "-fd", "-e", ".nightshift"]);
+}
+
+export async function trackedRemoteSha(workspace, branch) {
+    await branchRef(workspace, branch);
+    return refSha(workspace, `refs/remotes/origin/${branch}`, { allowMissing: true });
+}
+
+export async function pushBranch({ workspace, branch, expectedRemoteSha, askpass, allowedRepo, expectedHead }) {
+    const ref = await branchRef(workspace, branch);
+    const expected = expectedRemoteSha == null || expectedRemoteSha === "" ? "" : sha(expectedRemoteSha);
+    const url = allowedUrl(allowedRepo);
+    assertRepoUrl(url, askpass);
+    await assertOrigin(workspace, localPath(url));
+    const head = await headSha(workspace);
+    if (expectedHead !== undefined && head !== expectedHead) throw new Error("Git HEAD changed after validation checks");
+    const output = await run(workspace, ["ls-remote", "--refs", "--upload-pack=git-upload-pack", "--", "origin", ref], { askpass });
+    const remote = readRemoteSha(output, ref);
+    if (remote === head) return head;
+    if (remote !== expected) throw new Error("Git remote branch changed (force-with-lease expectation failed)");
+    await run(workspace, ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no", "--receive-pack=git-receive-pack",
+        `--force-with-lease=${ref}:${expected}`, "--", "origin", `HEAD:${ref}`], { askpass });
+    return head;
+}
+
+function readRemoteSha(output, ref) {
+    if (output === "") return "";
+    const [value, name, ...rest] = output.trimEnd().split("\t");
+    if (name !== ref || rest.length) throw new Error("Unexpected Git remote branch response");
+    return sha(value);
+}
+
+export async function commitsSince({ workspace, startCommit }) {
+    const fields = (await run(workspace, ["log", "--reverse", "-z", "--format=%H%x00%s", range(startCommit), "--"])).split("\0");
+    const commits = [];
+    for (let index = 0; index + 1 < fields.length; index += 2) {
+        commits.push({ sha: sha(fields[index]), subject: fields[index + 1] });
+    }
+    return commits;
+}
+
+// For trusted local inspection only. Network operations must use the guarded helpers above.
+export async function gitIn(workspace, args) {
+    if (!Array.isArray(args) || !INSPECTION_COMMANDS.has(args[0])) throw new Error("Git inspection command is not allowed");
+    return run(workspace, args, { operation: "inspection" });
+}
