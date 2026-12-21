@@ -9,7 +9,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createDispatcher, createMirror } from "../dispatcher.js";
-import { createBoardClient } from "../lib/board-client.js";
+import { createBoardClient, LeaseLostError } from "../lib/board-client.js";
 import { readHarnessConfig } from "../lib/config.js";
 import { withRunContext } from "../lib/run-context.js";
 import { createRunLog } from "../lib/run-log.js";
@@ -62,12 +62,13 @@ function routeBoard(fake, req, res, body) {
     }
 }
 
-async function setup(t, overrides = {}) {
+async function setup(t, overrides = {}, mirror) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-dispatcher-"));
     const fake = { queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [], faults: new Map() };
     const server = createServer(async (req, res) => {
         let text = "";
         for await (const chunk of req) text += chunk;
+        if (fake.beforeHeartbeat && req.url.endsWith("/heartbeat")) await fake.beforeHeartbeat();
         routeBoard(fake, req, res, JSON.parse(text || "{}"));
     });
     t.after(() => {
@@ -86,7 +87,7 @@ async function setup(t, overrides = {}) {
     const state = createState(dir);
     const workspace = state.workspaceFor(task.id);
     const logFile = join(dir, "state", "run-log.jsonl");
-    const log = createRunLog({ file: logFile, sha: "test-sha", secrets: [token] });
+    const log = createRunLog({ file: logFile, sha: "test-sha", secrets: [token], mirror });
     const board = createBoardClient({ ...config, retryDelaysMs: config.intervals.retryDelaysMs });
     const lines = (file) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
     return {
@@ -95,6 +96,27 @@ async function setup(t, overrides = {}) {
         trace: () => lines(join(workspace, "trace")),
         dispatcher: createDispatcher({ config, board, jobs: JOBS, state, log }),
     };
+}
+
+async function setupWithMirror(t) {
+    const send = createMirror();
+    const mirrored = [];
+    const pending = [];
+    const h = await setup(t, {}, (entry) => {
+        mirrored.push(entry.event);
+        const request = send(entry);
+        pending.push(request);
+        return request;
+    });
+    h.assertLocalTransitions = async (outcomes) => {
+        await Promise.allSettled(pending);
+        assert.ok(mirrored.includes("claim"));
+        assert.ok(!mirrored.some((event) => ["paused", "card_moved"].includes(event)));
+        const entries = h.logs();
+        assert.deepEqual(entries.filter(({ event }) => event === "card_moved").map(({ details }) => details.outcome), outcomes);
+        assert.ok(!entries.some(({ level, details }) => level === "warn" && details?.reason === "mirror_failed"));
+    };
+    return h;
 }
 
 async function until(predicate, timeout = 6_000) {
@@ -160,9 +182,35 @@ test("mirror skips writes without a run and reuses event keys in a fresh run of 
 });
 
 test("claims and completes three steps, retrying a lost result acknowledgment with the same key", async (t) => {
-    const h = await setup(t);
+    const h = await setupWithMirror(t);
     h.fake.faults.set("result", ["commit-503"]);
-    await h.dispatcher.runOnce();
+    const { promise: heartbeatGate, resolve: answerHeartbeat } = Promise.withResolvers();
+    let heartbeatArrived = false;
+    h.fake.beforeHeartbeat = () => {
+        heartbeatArrived = true;
+        return heartbeatGate;
+    };
+    let heartbeat;
+    const client = createBoardClient({
+        ...h.config, retryDelaysMs: h.config.intervals.retryDelaysMs,
+        async sleep() {
+            // Deliver the 409 after the board releases the lease but before retrying the result.
+            answerHeartbeat();
+            await assert.rejects(heartbeat, LeaseLostError);
+        },
+    });
+    const board = {
+        ...client,
+        heartbeat: (...args) => { heartbeat = client.heartbeat(...args); return heartbeat; },
+    };
+    const dispatcher = createDispatcher({ ...h, board, jobs: JOBS });
+    const release = gateStep(h);
+    t.after(release);
+    t.after(answerHeartbeat);
+    const running = dispatcher.runOnce();
+    await until(() => heartbeatArrived && h.fake.events.size === 1);
+    release();
+    await running;
     assert.deepEqual(h.trace(), allSteps);
     assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
     assert.equal(h.fake.resultRequests.length, 2);
@@ -170,6 +218,8 @@ test("claims and completes three steps, retrying a lost result acknowledgment wi
     assert.equal(h.fake.resultRequests[0].branch, "test-branch");
     assert.equal(h.state.readCurrent(), null);
     assert.equal(h.logs().filter(({ event }) => event === "step_succeeded").length, 3);
+    assert.ok(!h.logs().some(({ event }) => event === "lease_lost"));
+    await h.assertLocalTransitions(["done"]);
 });
 
 test("recovers a pending result after the first set of retries is exhausted", async (t) => {
@@ -187,7 +237,7 @@ test("recovers a pending result after the first set of retries is exhausted", as
 });
 
 test("hold waits for the running step, and a resumed claim replays finished steps", async (t) => {
-    const h = await setup(t);
+    const h = await setupWithMirror(t);
     const release = gateStep(h);
     t.after(release);
     const paused = h.dispatcher.runOnce();
@@ -210,6 +260,7 @@ test("hold waits for the running step, and a resumed claim replays finished step
     assert.deepEqual(results(h), [["paused", "card-42:build-1:result-1:paused"], ["done", "card-42:build-1:result-2:done"]]);
     assert.equal(h.state.readManifest(task.id, "build-1").invocations, 2);
     assert.equal(h.logs().filter(({ event }) => event === "resumed").length, 1);
+    await h.assertLocalTransitions(["paused", "done"]);
 });
 
 test("hold during the last step keeps the completed outcome without logging paused", async (t) => {
@@ -240,6 +291,18 @@ test("heartbeat 409 discards the lease without reporting a result", async (t) =>
     assert.deepEqual(h.trace(), allSteps.slice(0, 4));
     assert.equal(h.fake.resultRequests.length, 0);
     assert.equal(h.state.readCurrent(), null);
+});
+
+test("result 409 still records lease loss and clears the run", async (t) => {
+    const h = await setup(t);
+    h.fake.faults.set("result", [409]);
+    await h.dispatcher.runOnce();
+    assert.deepEqual(h.trace(), allSteps);
+    assert.equal(h.fake.resultRequests.length, 1);
+    assert.equal(h.fake.results.size, 0);
+    assert.equal(h.state.readCurrent(), null);
+    assert.ok(h.logs().some(({ event, level }) => event === "lease_lost" && level === "warn"));
+    assert.deepEqual(h.logs().find(({ event }) => event === "card_moved").details, { outcome: "lease_lost" });
 });
 
 test("lease grace expires even if a heartbeat request never settles", async (t) => {

@@ -178,13 +178,16 @@ function finish(run, outcome) {
 async function runCard(run, job, settings, holdStatus) {
     const { ctx, fields } = run;
     const stopBeating = heartbeatMonitor(run, settings);
+    let body;
     try {
         if (holdStatus) run.observe(holdStatus);
         else ctx.log.info("claim", fields);
-        await reportResult(run, job, settings.shutdown);
+        body = await prepareResult(run, job);
     } finally {
+        // The result POST checks the lease epoch and may release the lease before its acknowledgment arrives.
         stopBeating();
     }
+    await reportResult(run, body, settings.shutdown);
 }
 
 async function prepareResult(run, job) {
@@ -199,9 +202,8 @@ async function prepareResult(run, job) {
     return { ...result, job: ctx.job, idempotency_key: key };
 }
 
-async function reportResult(run, job, shutdown) {
+async function reportResult(run, body, shutdown) {
     const { ctx, current } = run;
-    const body = await prepareResult(run, job);
     if (ctx.leaseSignal.aborted) return finish(run, "lease_lost");
     if (shutdown.aborted) return;
     // Keep the exact result across a lost response or a crash during the POST.
@@ -210,7 +212,7 @@ async function reportResult(run, job, shutdown) {
     try {
         await ctx.board.result(ctx.card, ctx.leaseEpoch, body);
     } catch (error) {
-        if (!(error instanceof LeaseLostError) && !ctx.leaseSignal.aborted) throw error;
+        if (!(error instanceof LeaseLostError)) throw error;
         run.loseLease();
         return finish(run, "lease_lost");
     }

@@ -12,7 +12,7 @@ export const RUN_EVENTS = Object.freeze([
 
 const LEVELS = new Set(["info", "warn", "error"]);
 const CARD_EVENTS = new Set([
-    "claim", "step_failed", "hold_requested", "paused", "resumed", "lease_lost", "card_moved", "limit_hit", "tirion_run",
+    "claim", "step_failed", "hold_requested", "resumed", "limit_hit", "tirion_run",
 ]);
 const SENSITIVE_KEY = /headers?|authorization|cookie|token|secret|password|api[_-]?key|lease[_-]?epoch/iu;
 const TOKEN_FIELDS = ["in", "out", "cached", "reasoning"];

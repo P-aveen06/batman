@@ -1,16 +1,41 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/build.js";
 import { fakeToken, git, markTestsFail, setupJobs } from "./fixtures/jobs-support.js";
 
 const branch = "agent/task-42";
+const installCmd = "node fixture.cjs install && mkdir -p node_modules && touch node_modules/.installed";
+const lock = '{"lockfileVersion":3}\n';
+const environment = "## Environment\nDependencies are already installed (node_modules is present). Do not run npm install, npm ci, or any other network command; run the tests with the existing scripts.";
+
+async function setupInstalledBuild(t, command = installCmd) {
+    const h = await setupJobs(t, { HARNESS_APP_INSTALL_CMD: command });
+    const seed = join(h.dir, "seed");
+    writeFileSync(join(seed, ".gitignore"), "node_modules/\n");
+    writeFileSync(join(seed, "package-lock.json"), lock);
+    git(seed, "add", ".gitignore", "package-lock.json");
+    git(seed, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "Add fixture lockfile");
+    git(seed, "push", h.remote, "main");
+    const { bin } = h.config.tirion;
+    const fixture = readFileSync(bin, "utf8").replace('brief=${brief%.}\n',
+        'brief=${brief%.}\n[ -f node_modules/.installed ]\nprintf \'%s\' "$brief" > "$result.brief"\n');
+    writeFileSync(bin, fixture);
+    return h;
+}
+
+function tirionBrief(h, step) {
+    return readFileSync(join(h.workspace, ".nightshift", `build-1-${step}.json.brief`), "utf8");
+}
 
 function buildCommits(h) {
     return git(h.workspace, "log", "origin/main..HEAD", "--format=%s").split("\n");
 }
 
 test("build prepares, plans, runs Tirion and checks, then posts redacted Builder remarks", async (t) => {
-    const h = await setupJobs(t);
+    const h = await setupInstalledBuild(t);
     const realBuilder = h.agents.runBuilder;
     h.agents.runBuilder = (input) => {
         assert.equal(input.plan.summary, "Add feature");
@@ -37,7 +62,40 @@ test("build prepares, plans, runs Tirion and checks, then posts redacted Builder
     assert.equal(entries.find(({ event }) => event === "tool_call").details.pattern, "[redacted]");
     assert.deepEqual(entries.filter(({ event }) => event === "limit_hit").map(({ level, details }) => [level, details.limit]), [["warn", "tool_calls"]]);
     assert.equal(entries.filter(({ event }) => event === "tirion_run").length, 1);
+    assert.equal(tirionBrief(h, STEPS[2]), `${h.get("build", "plan").brief}\n\n${environment}`);
     assert.ok(!JSON.stringify(await h.state.journalFor(42).list()).includes(fakeToken));
+});
+
+test("prepare installs once per lockfile in the same workspace", async (t) => {
+    const h = await setupInstalledBuild(t, `${installCmd} && printf 'install\\n' >> .nightshift/install-count`);
+    h.agents.runPlanner = async () => ({ plan: { needsHuman: { value: true, reason: "Stop before workspace checks" } } });
+    const stampFile = join(h.workspace, ".nightshift", "install.sha");
+    const countFile = join(h.workspace, ".nightshift", "install-count");
+    const modifiedLock = '{"lockfileVersion":3,"packages":{}}\n';
+
+    for (const [attempt, contents, installs] of [[1, lock, 1], [2, lock, 1], [3, modifiedLock, 2]]) {
+        h.card.attempt = attempt;
+        if (attempt === 3) writeFileSync(join(h.workspace, "package-lock.json"), contents);
+        await h.dispatch("build");
+        assert.equal(h.results.at(-1).remarks, "Stop before workspace checks");
+        assert.equal(readFileSync(countFile, "utf8"), "install\n".repeat(installs));
+        assert.equal(readFileSync(stampFile, "utf8").trim(), createHash("sha256").update(contents).digest("hex"));
+    }
+    assert.equal(h.entries().filter(({ event, step }) => event === "step_succeeded" && step === STEPS[0]).length, 3);
+});
+
+test("install failure fails prepare and keeps command output out of the run log", async (t) => {
+    const h = await setupInstalledBuild(t, "echo install-stdout; echo install-stderr >&2; exit 7");
+    await h.dispatch("build");
+    const message = "Dependency install failed; see .nightshift/install.log";
+    assert.deepEqual([h.results[0].outcome, h.results[0].remarks], ["failed", message]);
+    const entries = h.entries();
+    const failure = entries.find(({ event }) => event === "step_failed");
+    assert.deepEqual([failure.step, failure.details.error], [STEPS[0], message]);
+    assert.deepEqual(entries.filter(({ event }) => event === "step_started").map(({ step }) => step), [STEPS[0]]);
+    assert.doesNotMatch(JSON.stringify(entries), /install-std(?:out|err)/u);
+    assert.equal(readFileSync(join(h.workspace, ".nightshift", "install.log"), "utf8"), "install-stdout\ninstall-stderr\n");
+    assert.equal(existsSync(join(h.workspace, ".nightshift", "install.sha")), false);
 });
 
 test("Planner needs-human and hard errors resolve as failed without launching Tirion", async (t) => {
@@ -56,7 +114,7 @@ test("Planner needs-human and hard errors resolve as failed without launching Ti
 });
 
 test("failed checks get one fix pass with their evidence and a second check", async (t) => {
-    const h = await setupJobs(t);
+    const h = await setupInstalledBuild(t);
     const planner = h.agents.runPlanner;
     h.agents.runPlanner = (input) => {
         markTestsFail(h);
@@ -72,7 +130,9 @@ test("failed checks get one fix pass with their evidence and a second check", as
     assert.equal(h.results[0].outcome, "done");
     assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 2);
     const records = await h.state.journalFor(42).list({ status: "succeeded" });
-    assert.match(records.find(({ stepId }) => stepId.includes(STEPS[3])).result.failures, /Fixture tests failed/u);
+    const { failures } = records.find(({ stepId }) => stepId.includes(STEPS[3])).result;
+    assert.match(failures, /Fixture tests failed/u);
+    assert.equal(tirionBrief(h, STEPS[4]), `${h.get("build", "plan").brief}\n\n## Failures to fix\n\n${failures}\n\n${environment}`);
     assert.equal(records.find(({ stepId }) => stepId.includes(STEPS[4])).result.pass, true);
 });
 

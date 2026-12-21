@@ -49,6 +49,23 @@ test("writes one durable JSON line per event, redacts details, and warns without
     assert.deepEqual(entries[3].details, { reason: "mirror_failed" });
 });
 
+test("keeps card moves, pauses, and lease loss in the local run log without mirroring them", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "nightshift-log-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, "run-log.jsonl");
+    const mirrored = [];
+    const log = createRunLog({ file, mirror: (entry) => mirrored.push(entry) });
+    log.info("paused", { card: 42 });
+    log.info("card_moved", { card: 42, details: { outcome: "paused" } });
+    log.warn("lease_lost", { card: 42 });
+    await flush();
+    assert.deepEqual(mirrored, []);
+    const entries = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(entries.map(({ event, level }) => [event, level]), [
+        ["paused", "info"], ["card_moved", "info"], ["lease_lost", "warn"],
+    ]);
+});
+
 test("resolves checkout SHA and safely falls back outside a repository", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-sha-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));

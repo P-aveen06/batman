@@ -16,7 +16,14 @@ const SECRET_KEYS = ["SONAR_TOKEN", "OPENCODE_API_KEY", "GITHUB_TOKEN", "GH_TOKE
 const REAL_GIT = process.env.PATH.split(delimiter).map((dir) => resolve(dir, "git")).find((file) => existsSync(file));
 
 function git(cwd, ...args) {
-    return execFileSync(REAL_GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const env = args[0] === "commit" ? {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@localhost",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@localhost",
+    } : process.env;
+    return execFileSync(REAL_GIT, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 function fixture(t) {
@@ -41,8 +48,6 @@ function fixture(t) {
     const workspace = join(root, "workspace");
     git(root, "init", "--bare", "--initial-branch=main", remote);
     git(root, "init", "--initial-branch=main", seed);
-    git(seed, "config", "user.name", "Fixture");
-    git(seed, "config", "user.email", "fixture@localhost");
     writeFileSync(join(seed, "README.md"), "original\n");
     writeFileSync(join(seed, "old.txt"), "delete me\n");
     git(seed, "add", "-A");
@@ -109,7 +114,7 @@ test("commits all worktree changes except internal data and finds only exact, ne
         ["M\tREADME.md", "A\tnew.txt", "D\told.txt"]);
     const two = await writeStep(workspace, "01-fix", "second");
     const alternate = await writeStep(workspace, "01-fix-extra");
-    git(workspace, "commit", "--author=Fixture <fixture@localhost>", "--no-gpg-sign", "--allow-empty", "-m", "A body with a false match",
+    git(workspace, "commit", "--no-gpg-sign", "--allow-empty", "-m", "A body with a false match",
         "-m", "Nightshift-Step: 01-fix\nNot a trailer block.", "-m", "nightshift-step: 01-fix");
     const bodyOnly = await headSha(workspace);
     assert.equal(await findTrailerCommit({ workspace, startCommit, stepId: "01-fix" }), two);
