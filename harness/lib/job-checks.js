@@ -6,7 +6,7 @@ import { appEnv } from "./config.js";
 import { runCheckSuite } from "./checks/index.js";
 import { isFailedCheck } from "./check-status.js";
 import { truncateBytes } from "./sanitize.js";
-import { assertWritableForInstall } from "./workspace-permissions.js";
+import { installDependencies } from "./install-dependencies.js";
 
 const WORKER = fileURLToPath(import.meta.url);
 const MAX_OUTPUT = 1024 * 1024;
@@ -29,7 +29,7 @@ async function runCommand(command, cwd) {
 
 async function runInWorker({ appConfig, checks, testCmd }) {
     const { repoDir, installCmd } = appConfig;
-    const install = await runCommand(installCmd, repoDir);
+    const install = await installDependencies(repoDir, installCmd, runCommand);
     const test = install.pass ? await runCommand(testCmd, repoDir) : { pass: false, output: "Tests not run: install failed" };
     const suite = install.pass && checks.length
         ? await runCheckSuite(checks, { ...appConfig, installCmd: undefined }) : { results: [] };
@@ -88,7 +88,6 @@ export async function runWorkspaceChecks(run, config, name, checks) {
     for (const cmd of [app.installCmd, app.testCmd, app.buildCmd, app.startCmd]) {
         if (run.secrets.some((secret) => secret && cmd?.includes(secret))) throw new Error("Check command contains a credential");
     }
-    if (app.installCmd) await assertWritableForInstall(run.workspace);
     const { value, error } = run.clean(await checkInChild(input, appEnv(dataDir)));
     if (error !== undefined) throw new Error(error);
     const dir = join(dataDir, "state", "check-logs", `card-${run.card}`, run.threadId);

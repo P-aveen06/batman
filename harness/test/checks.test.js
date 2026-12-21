@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -218,6 +218,26 @@ test("builds once per revision, starts with fresh state for each check, and stop
     await assert.rejects(prepareApp(failedBuild), /failed \(9\)/u);
     const failedChecks = await runChecks(checks, failedBuild);
     assert.ok(failedChecks.every(({ passed, steps, error }) => !passed && steps.length === 0 && error.includes("failed (9)")));
+});
+
+test("app preparation reuses installs across revisions and reinstalls when dependencies are stale", async (t) => {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-deps-"));
+    t.after(() => rm(repoDir, { recursive: true, force: true }));
+    const lock = join(repoDir, "package-lock.json");
+    const config = { repoDir, revision: "one", installCmd: "mkdir -p node_modules && printf i >> build.log", buildCmd: "printf b >> build.log" };
+    await writeFile(lock, '{"lockfileVersion":3}\n');
+    await prepareApp(config);
+    const next = { ...config, revision: "two" };
+    await prepareApp(next);
+    assert.equal(await readFile(join(repoDir, "build.log"), "utf8"), "ibb");
+
+    await writeFile(lock, '{"lockfileVersion":3,"packages":{}}\n');
+    await prepareApp(next);
+    assert.equal(await readFile(join(repoDir, "build.log"), "utf8"), "ibbib");
+
+    await rm(join(repoDir, "node_modules"), { recursive: true });
+    await prepareApp(next);
+    assert.equal(await readFile(join(repoDir, "build.log"), "utf8"), "ibbibib");
 });
 
 test("HTTP self-check explains fresh state for missing data but not an ordinary status mismatch", async () => {

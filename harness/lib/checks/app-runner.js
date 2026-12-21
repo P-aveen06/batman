@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
-import { assertWritableForInstall } from "../workspace-permissions.js";
+import { hasStaleDependencyInstall, installDependencies } from "../install-dependencies.js";
 
 const READY_MS = 20_000;
 const STOP_MS = 2_000;
@@ -81,10 +81,17 @@ export async function prepareApp({ repoDir = process.cwd(), revision, installCmd
     const cwd = await realpath(repoDir);
     const head = revision ?? await git("git", ["rev-parse", "HEAD"], { cwd }).then(({ stdout }) => stdout.trim(), () => null);
     const key = JSON.stringify([cwd, head, installCmd, buildCmd]);
+    const previous = builds.get(key);
+    if (previous && installCmd) {
+        await previous;
+        if (await hasStaleDependencyInstall(cwd) && builds.get(key) === previous) builds.delete(key);
+    }
     if (!builds.has(key)) {
         builds.set(key, (async () => {
-            if (installCmd) await assertWritableForInstall(cwd);
-            await runCommand(installCmd, cwd);
+            await installDependencies(cwd, installCmd, async (command, workspace) => {
+                await runCommand(command, workspace);
+                return { pass: true };
+            });
             await runCommand(buildCmd, cwd);
         })().catch((error) => {
             builds.delete(key);

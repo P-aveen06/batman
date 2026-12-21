@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/build.js";
 import { LeaseLostError } from "../lib/board-client.js";
-import { fakeToken, git, markTestsFail, setupJobs, until } from "./fixtures/jobs-support.js";
+import { attachApis, fakeToken, git, markTestsFail, setupJobs, until } from "./fixtures/jobs-support.js";
 
 const branch = "agent/task-42";
 const installCmd = "node fixture.cjs install && mkdir -p node_modules && touch node_modules/.installed";
@@ -93,6 +93,52 @@ test("prepare installs once per lockfile in the same workspace", async (t) => {
     assert.equal(h.entries().filter(({ event, step }) => event === "step_succeeded" && step === STEPS[0]).length, 3);
 });
 
+test("build and validation reuse dependencies after Tirion creates private Vitest files", async (t) => {
+    const h = await setupInstalledBuild(t, `printf 'install\\n' >> .nightshift/install-count; [ ! -d node_modules/.vitest ] && ${installCmd}`);
+    await attachApis(t, h);
+    const { bin } = h.config.tirion;
+    const fixture = readFileSync(bin, "utf8").replace('[ -f node_modules/.installed ]\n',
+        `$&mkdir -m 700 node_modules/.vitest\n(umask 077; printf '%s\\n' fixture > node_modules/.vitest/.vitest-secret-token)\n`);
+    writeFileSync(bin, fixture);
+    const vitest = join(h.workspace, "node_modules", ".vitest");
+    const count = join(h.workspace, ".nightshift", "install-count");
+
+    await h.dispatch("build");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 1);
+    assert.equal(statSync(vitest).mode & 0o777, 0o700);
+    assert.equal(statSync(join(vitest, ".vitest-secret-token")).mode & 0o777, 0o600);
+    const records = await h.state.journalFor(42).list({ status: "succeeded" });
+    assert.deepEqual(records.find(({ stepId }) => stepId.includes(STEPS[3])).result, { pass: true, failures: "" });
+    assert.equal(readFileSync(count, "utf8"), "install\n");
+
+    // The test runs as one user. Removing owner write access makes the preflight
+    // reject this directory just as it would when Tirion is a separate user.
+    chmodSync(vitest, 0o500);
+    try {
+        await h.dispatch("validation");
+        assert.equal(h.results.at(-1).outcome, "done");
+        assert.equal(h.get("validation", "checks").testsPass, true);
+        assert.ok(h.get("validation", "checks").checks[0].passed);
+        assert.equal(readFileSync(count, "utf8"), "install\n");
+    } finally {
+        chmodSync(vitest, 0o700);
+    }
+
+    // With a changed lockfile and no permissions blocker, the check must reinstall.
+    rmSync(vitest, { recursive: true });
+    const modifiedLock = '{"lockfileVersion":3,"packages":{}}\n';
+    writeFileSync(join(h.workspace, "package-lock.json"), modifiedLock);
+    const manifest = h.state.readManifest(42, "validation-1");
+    h.state.writeManifest(42, "validation-1", { ...manifest, jobVersion: 0 });
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.equal(h.get("validation", "checks").testsPass, true);
+    assert.equal(readFileSync(count, "utf8"), "install\ninstall\n");
+    assert.equal(readFileSync(join(h.workspace, ".nightshift", "install.sha"), "utf8").trim(),
+        createHash("sha256").update("app-env-v1\0").update(modifiedLock).digest("hex"));
+});
+
 test("target app commands use the shared npm cache and strip production flags and secrets", async (t) => {
     const h = await setupInstalledBuild(t, `env >> .nightshift/install-env && ${installCmd}`);
     const inherited = { NODE_ENV: "production", npm_config_omit: "dev", NPM_CONFIG_PRODUCTION: "true", MY_TEST_SECRET: "app-env-test-secret",
@@ -113,16 +159,16 @@ test("target app commands use the shared npm cache and strip production flags an
     };
     const planner = h.agents.runPlanner;
     h.agents.runPlanner = (input) => {
-        // Prepare must have run the install before the check worker can append its own snapshot.
+        // Prepare must install before planning, not leave it to the check worker.
         assert.match(readFileSync(join(h.workspace, ".nightshift/install-env"), "utf8"), /^PATH=/mu);
         return planner(input);
     };
     await h.dispatch("build");
     const dir = join(h.workspace, ".nightshift");
     assert.equal(h.results[0].outcome, "done");
+    assert.equal(readFileSync(join(dir, "install-env"), "utf8").match(/^PATH=/gmu).length, 1);
     const legacyHash = createHash("sha256").update(lock).digest("hex");
     writeFileSync(join(dir, "install.sha"), `${legacyHash}\n`);
-    writeFileSync(join(dir, "install-env"), "");
     h.card.attempt++;
     await h.dispatch("build");
     assert.equal(h.results[1].outcome, "done");
