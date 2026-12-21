@@ -1,0 +1,87 @@
+import { execFile } from "node:child_process";
+import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { promisify } from "node:util";
+import { environmentSecrets, safeText } from "./config.js";
+
+export const RUN_EVENTS = Object.freeze([
+    "harness_start", "recovery", "claim", "step_started", "step_succeeded", "step_failed", "step_replayed",
+    "hold_requested", "paused", "resumed", "lease_lost", "card_moved", "limit_hit", "model_call", "tool_call",
+    "tirion_run", "idle", "shutdown",
+]);
+
+const LEVELS = new Set(["info", "warn", "error"]);
+const CARD_EVENTS = new Set([
+    "claim", "step_failed", "hold_requested", "paused", "resumed", "lease_lost", "card_moved", "limit_hit", "tirion_run",
+]);
+const SENSITIVE_KEY = /headers?|authorization|cookie|token|secret|password|api[_-]?key|lease[_-]?epoch/iu;
+const TOKEN_FIELDS = ["in", "out", "cached", "reasoning"];
+const exec = promisify(execFile);
+
+function safeDetails(value, secrets) {
+    if (typeof value === "string") return safeText(value, secrets);
+    if (Array.isArray(value)) return value.map((item) => safeDetails(item, secrets));
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !SENSITIVE_KEY.test(key))
+        .map(([key, item]) => [safeText(key, secrets), safeDetails(item, secrets)]));
+}
+
+function toLine(entry, sha, pid, secrets) {
+    const { level = "info", event, card, job, attempt, step, duration_ms, tokens, model, details } = entry;
+    if (!RUN_EVENTS.includes(event)) throw new Error("Unknown run event");
+    if (!LEVELS.has(level)) throw new Error("Unknown run log level");
+    const counts = tokens && Object.fromEntries(TOKEN_FIELDS.filter((key) => Number.isFinite(tokens[key]))
+        .map((key) => [key, tokens[key]]));
+    const fields = {
+        ts: new Date().toISOString(), level, event, card, job, attempt, step, duration_ms, tokens: counts, model, sha, pid,
+        details: safeDetails(details, secrets),
+    };
+    return JSON.stringify(fields, (key, value) => {
+        if (["ts", "level", "event"].includes(key) || typeof value !== "string") return value;
+        return safeText(value, secrets);
+    });
+}
+
+export function createRunLog({ file, sha, pid = process.pid, mirror, secrets = [] }) {
+    const redactions = [...secrets, ...environmentSecrets()];
+
+    function append(entry) {
+        const line = toLine(entry, sha, pid, redactions);
+        mkdirSync(dirname(file), { recursive: true });
+        const fd = openSync(file, "a", 0o600);
+        try {
+            writeFileSync(fd, `${line}\n`);
+            fsyncSync(fd);
+        } finally {
+            closeSync(fd);
+        }
+        return line;
+    }
+
+    function write(entry) {
+        const line = append(entry);
+        if (!mirror || !CARD_EVENTS.has(entry.event)) return;
+        const saved = JSON.parse(line);
+        void Promise.resolve().then(() => mirror(saved)).catch(() => {
+            const { event, card, job, attempt, step } = saved;
+            append({ level: "warn", event, card, job, attempt, step, details: { reason: "mirror_failed" } });
+        }).catch(() => { /* Even a local write failure must not escape from the detached mirror. */ });
+    }
+
+    return {
+        sha,
+        write,
+        info: (event, fields) => write({ ...fields, event, level: "info" }),
+        warn: (event, fields) => write({ ...fields, event, level: "warn" }),
+        error: (event, fields) => write({ ...fields, event, level: "error" }),
+    };
+}
+
+export async function harnessSha(repoDir) {
+    try {
+        const { stdout } = await exec("git", ["rev-parse", "HEAD"], { cwd: repoDir });
+        return stdout.trim() || "unknown";
+    } catch {
+        return "unknown";
+    }
+}

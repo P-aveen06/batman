@@ -1,0 +1,387 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadJobs } from "./jobs/index.js";
+import { createBoardClient, idempotencyKey, LeaseLostError } from "./lib/board-client.js";
+import { environmentSecrets, readHarnessConfig, safeError, safeText } from "./lib/config.js";
+import { runContext, withRunContext } from "./lib/run-context.js";
+import { createRunLog, harnessSha } from "./lib/run-log.js";
+import { createState, stepsFingerprint } from "./lib/state.js";
+
+const missingJob = {
+    VERSION: "unregistered", STEPS: [],
+    create() { throw new Error("No job registered for this claim"); },
+};
+
+function snapshot(task, lease, clock) {
+    return {
+        card: task.id, job: lease.job, attempt: task.attempt, threadId: `${lease.job}-${task.attempt}`,
+        leaseEpoch: lease.epoch_id, holder: lease.holder, pid: process.pid, startedAt: new Date(clock.now()).toISOString(),
+        task, lease, registering: true,
+    };
+}
+
+function newRun({ current, board, state, log, shutdown, secrets }) {
+    const { card, job, attempt, threadId, leaseEpoch } = current;
+    const hold = new AbortController();
+    const lease = new AbortController();
+    const fields = { card, job, attempt };
+    return {
+        ctx: {
+            ...fields, threadId, leaseEpoch, leaseSignal: lease.signal, holdSignal: hold.signal,
+            log, board, state, secrets: [...secrets, leaseEpoch], task: current.task, stepAttempts: new Map(),
+        },
+        current, fields, signal: AbortSignal.any([hold.signal, lease.signal, shutdown]),
+        observe({ hold_requested }) {
+            if (!hold_requested || hold.signal.aborted) return;
+            log.info("hold_requested", fields);
+            hold.abort("hold");
+        },
+        loseLease() {
+            if (lease.signal.aborted) return;
+            log.warn("lease_lost", fields);
+            lease.abort("lease_lost");
+        },
+    };
+}
+
+function heartbeatMonitor(run, { intervals, timers, clock }) {
+    const { ctx } = run;
+    let closed = false;
+    let busy = false;
+    let lastGood = clock.now();
+    let grace;
+
+    function armGrace(ms) {
+        timers.clearTimeout(grace);
+        grace = timers.setTimeout(() => {
+            const remaining = intervals.leaseGraceMs - (clock.now() - lastGood);
+            if (remaining > 0) armGrace(remaining);
+            else run.loseLease();
+        }, ms);
+    }
+
+    async function beat() {
+        if (busy || closed || ctx.leaseSignal.aborted) return;
+        busy = true;
+        try {
+            const status = await ctx.board.heartbeat(ctx.card, ctx.leaseEpoch);
+            if (closed || ctx.leaseSignal.aborted) return;
+            lastGood = clock.now();
+            armGrace(intervals.leaseGraceMs);
+            run.observe(status);
+        } catch (error) {
+            if (!closed && error instanceof LeaseLostError) run.loseLease();
+        } finally {
+            busy = false;
+        }
+    }
+
+    armGrace(intervals.leaseGraceMs);
+    const timer = timers.setInterval(() => void beat(), intervals.heartbeatMs);
+    return () => {
+        closed = true;
+        timers.clearInterval(timer);
+        timers.clearTimeout(grace);
+    };
+}
+
+function restartSlots(state, card, base) {
+    let latest = base;
+    for (let index = 1; ; index++) {
+        const next = `${base}.r${index}`;
+        if (!state.readManifest(card, next)) return { latest, next };
+        latest = next;
+    }
+}
+
+async function workspaceCommit(workspace) {
+    if (!existsSync(join(workspace, ".git"))) return null;
+    const sha = await harnessSha(workspace);
+    return sha === "unknown" ? null : sha;
+}
+
+async function prepareThread(run, job) {
+    const { current, ctx, fields } = run;
+    const { state, card, log, workspace } = ctx;
+    const steps = stepsFingerprint(job.STEPS);
+    const base = `${ctx.job}-${ctx.attempt}`;
+    const { latest, next } = restartSlots(state, card, base);
+    const thread = current.registering ? latest : current.threadId;
+    const prior = state.readManifest(card, thread);
+    const restart = prior && (prior.jobVersion !== job.VERSION || prior.stepsFingerprint !== steps);
+    if (restart) {
+        await job.onRestart?.({ manifest: prior, workspace });
+        log.info("recovery", { ...fields, details: { reason: "version_mismatch", threadId: next } });
+    }
+    const startCommit = prior?.startCommit ?? current.startCommit ?? await workspaceCommit(workspace);
+    const increment = Number(current.registering || !prior);
+    const invocations = restart ? 1 : current.invocation ?? ((prior?.invocations ?? 0) + increment);
+    const gitSha = (restart ? log.sha : prior?.gitSha ?? log.sha) ?? "unknown";
+    const manifest = { jobVersion: job.VERSION, stepsFingerprint: steps, startCommit, gitSha, invocations };
+    ctx.threadId = restart ? next : thread;
+    Object.assign(current, { threadId: ctx.threadId, startCommit, invocation: invocations });
+    const fresh = current.registering;
+    delete current.registering;
+    state.writeCurrent(current);
+    state.writeManifest(card, ctx.threadId, manifest);
+    if (fresh && prior && !restart) log.info("resumed", fields);
+    return manifest;
+}
+
+function logReplays(run, records) {
+    const { ctx, fields } = run;
+    for (const record of records) {
+        if (record.stepKind !== "activity") continue;
+        // Omega 1.4.2 stores [name, callIndex] as JSON, with slash-separated keys for nested steps.
+        const parts = [...record.stepId.matchAll(/\["(?:[^"\\]|\\.)*",\d+\]/gu)];
+        if (!parts.length) continue;
+        const [step] = JSON.parse(parts.at(-1)[0]);
+        ctx.stepAttempts.set(step, (ctx.stepAttempts.get(step) ?? 0) + 1);
+        if (record.status === "succeeded") ctx.log.info("step_replayed", { ...fields, step });
+    }
+}
+
+async function invokeJob(run, job) {
+    const { ctx, current, signal } = run;
+    signal.throwIfAborted();
+    const journal = ctx.state.journalFor(ctx.card);
+    const workflow = job.create({ journal });
+    const records = await journal.list({ taskId: ctx.job, epochId: ctx.threadId });
+    logReplays(run, records);
+    const task = current.task ?? { id: ctx.card, attempt: ctx.attempt };
+    const lease = current.lease ?? { task_id: ctx.card, job: ctx.job, epoch_id: ctx.leaseEpoch, holder: current.holder };
+    const result = await workflow.invoke({ card: task, lease, threadId: ctx.threadId }, { threadId: ctx.threadId, signal });
+    if (!["done", "red", "failed"].includes(result?.outcome)) throw new Error("Invalid job outcome");
+    const { outcome, remarks, branch, pr_url, pr_number } = result;
+    const clean = (text) => typeof text === "string" ? safeText(text, ctx.secrets) : undefined;
+    return { outcome, remarks: clean(remarks), branch: clean(branch), pr_url: clean(pr_url), pr_number };
+}
+
+async function jobResult(run, job) {
+    try {
+        return await invokeJob(run, job);
+    } catch (error) {
+        if (error instanceof LeaseLostError) run.loseLease();
+        if (run.signal.reason === "hold") return { outcome: "paused" };
+        return { outcome: "failed", remarks: safeError(error, run.ctx.secrets) };
+    }
+}
+
+function finish(run, outcome) {
+    const { ctx, fields } = run;
+    ctx.state.clearCurrent();
+    if (outcome === "paused") ctx.log.info("paused", fields);
+    ctx.log.info("card_moved", { ...fields, details: { outcome } });
+}
+
+async function runCard(run, job, settings, holdStatus) {
+    const { ctx, fields } = run;
+    const stopBeating = heartbeatMonitor(run, settings);
+    try {
+        if (holdStatus) run.observe(holdStatus);
+        else ctx.log.info("claim", fields);
+        await reportResult(run, job, settings.shutdown);
+    } finally {
+        stopBeating();
+    }
+}
+
+async function prepareResult(run, job) {
+    const { ctx, current } = run;
+    if (current.pendingResult) return current.pendingResult;
+    ctx.workspace = ctx.state.workspaceFor(ctx.card);
+    await prepareThread(run, job);
+    const result = await jobResult(run, job);
+    const key = idempotencyKey({
+        card: ctx.card, threadId: ctx.threadId, step: `result-${current.invocation}`, kind: result.outcome,
+    });
+    return { ...result, job: ctx.job, idempotency_key: key };
+}
+
+async function reportResult(run, job, shutdown) {
+    const { ctx, current } = run;
+    const body = await prepareResult(run, job);
+    if (ctx.leaseSignal.aborted) return finish(run, "lease_lost");
+    if (shutdown.aborted) return;
+    // Keep the exact result across a lost response or a crash during the POST.
+    current.pendingResult = body;
+    ctx.state.writeCurrent(current);
+    try {
+        await ctx.board.result(ctx.card, ctx.leaseEpoch, body);
+    } catch (error) {
+        if (!(error instanceof LeaseLostError) && !ctx.leaseSignal.aborted) throw error;
+        run.loseLease();
+        return finish(run, "lease_lost");
+    }
+    finish(run, body.outcome);
+}
+
+function waitForClaim(ms, timers, signal) {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+        const done = () => {
+            timers.clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+        };
+        const timer = timers.setTimeout(done, ms);
+        signal.addEventListener("abort", done, { once: true });
+    });
+}
+
+export function createDispatcher({ config, board, jobs, state, log, clock = Date, timers = globalThis }) {
+    const { holder, intervals } = config;
+    const shutdownController = new AbortController();
+    const shutdown = shutdownController.signal;
+    const secrets = [config.token, ...environmentSecrets()];
+    const settings = { clock, timers, intervals, shutdown };
+    let idleSince;
+    let active;
+    let lifetime;
+    let stopReason;
+
+    async function adopt(run) {
+        const { fields, ctx } = run;
+        let beat;
+        try {
+            beat = await board.heartbeat(ctx.card, ctx.leaseEpoch);
+        } catch (error) {
+            if (!(error instanceof LeaseLostError)) throw error;
+            run.loseLease();
+            finish(run, "lease_lost");
+            return false;
+        }
+        if (shutdown.aborted) return true;
+        log.info("recovery", { ...fields, details: { threadId: ctx.threadId } });
+        run.current.pid = process.pid;
+        state.writeCurrent(run.current);
+        await runCard(run, jobs[ctx.job] ?? missingJob, settings, beat);
+        return true;
+    }
+
+    function trackIdle() {
+        const now = clock.now();
+        idleSince ??= now;
+        if (now - idleSince < intervals.idleLogMs) return;
+        log.info("idle");
+        idleSince = now;
+    }
+
+    async function cycle() {
+        if (shutdown.aborted) return;
+        const open = state.readCurrent();
+        const wrap = (current) => newRun({ current, board, state, log, shutdown, secrets });
+        if (open) {
+            idleSince = undefined;
+            const run = wrap(open);
+            if (await withRunContext(run.ctx, () => adopt(run))) return;
+        }
+        if (shutdown.aborted) return;
+        const claimed = await board.claim(holder);
+        if (!claimed) return trackIdle();
+        idleSince = undefined;
+        const current = snapshot(claimed.task, claimed.lease, clock);
+        state.writeCurrent(current);
+        if (shutdown.aborted) return;
+        const run = wrap(current);
+        await withRunContext(run.ctx, () => runCard(run, jobs[current.job] ?? missingJob, settings));
+    }
+
+    function runOnce() {
+        active ??= cycle().finally(() => { active = undefined; });
+        return active;
+    }
+
+    async function loop() {
+        state.acquireLock();
+        try {
+            log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
+            while (!shutdown.aborted) {
+                try {
+                    await runOnce();
+                } catch (error) {
+                    log.warn("recovery", { details: { reason: "cycle_failed", error: safeError(error, secrets) } });
+                }
+                await waitForClaim(intervals.claimMs, timers, shutdown);
+            }
+        } finally {
+            try {
+                log.info("shutdown", { details: { reason: stopReason ?? "shutdown" } });
+            } finally {
+                state.releaseLock();
+            }
+        }
+    }
+
+    return {
+        start() { lifetime ??= loop(); return lifetime; },
+        runOnce,
+        stop(reason = "shutdown") {
+            if (!shutdown.aborted) {
+                stopReason = reason;
+                shutdownController.abort("shutdown");
+            }
+            return lifetime ?? active ?? Promise.resolve();
+        },
+    };
+}
+
+export function createMirror() {
+    return (entry) => {
+        let ctx;
+        try {
+            ctx = runContext();
+        } catch {
+            // The run log can also be written outside an active run.
+            return;
+        }
+        const { card, threadId, leaseEpoch, board } = ctx;
+        const { event, details } = entry;
+        const step = entry.step ?? "-";
+        const counts = ctx.mirrorCounts ??= new Map();
+        const key = `${threadId}:${step}:${event}`;
+        const count = (counts.get(key) ?? 0) + 1;
+        counts.set(key, count);
+        return board.event(card, leaseEpoch, {
+            kind: event, summary: entry.step ? `${event}: ${entry.step}` : event,
+            idempotency_key: idempotencyKey({ card, threadId, step, kind: `${event}:${count}` }),
+            actor: "harness", details,
+        });
+    };
+}
+
+async function main() {
+    const config = readHarnessConfig();
+    const jobs = await loadJobs(process.env.NIGHTSHIFT_JOBS_MODULE);
+    const sha = await harnessSha(fileURLToPath(new URL(".", import.meta.url)));
+    const state = createState(config.dataDir);
+    const log = createRunLog({
+        file: join(config.dataDir, "state", "run-log.jsonl"), sha, secrets: [config.token], mirror: createMirror(),
+    });
+    const board = createBoardClient({ ...config, retryDelaysMs: config.intervals.retryDelaysMs, log });
+    const dispatcher = createDispatcher({ config, board, jobs, state, log });
+    let stopping = false;
+    const onSignal = () => {
+        stopping = true;
+        void dispatcher.stop("shutdown").catch(() => { /* main awaits the same lifetime. */ });
+    };
+    process.on("SIGTERM", onSignal);
+    process.on("SIGINT", onSignal);
+    try {
+        await dispatcher.start();
+    } finally {
+        process.off("SIGTERM", onSignal);
+        process.off("SIGINT", onSignal);
+    }
+    if (stopping) process.exit(0);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    try {
+        await main();
+    } catch (error) {
+        console.error(safeError(error, environmentSecrets()));
+        process.exitCode = 1;
+    }
+}
