@@ -61,13 +61,21 @@ afterEach(() => {
 
 it("shows ordered queues, card badges, a safe PR link and the daily run budget", async () => {
     render(<App />);
-    expect(await screen.findByText("3 of 10 runs used today")).toBeVisible();
-    expect(screen.getAllByRole("heading", { level: 2 }).slice(1).map((heading) => heading.firstChild.textContent.trim()))
+    expect(await screen.findByRole("status", { name: "3 of 10 runs used today" })).toHaveTextContent("3 / 10");
+    expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.children[1].textContent.trim()))
         .toEqual(["To Do", "Build", "Code Validation", "In PR", "On Hold"]);
+    expect(queue("build").getByText("Tirion CLI")).toBeVisible();
+    expect(queue("build").getByText("Omega Agents")).toBeVisible();
+    expect(queue("validation").getByText("SonarQube")).toBeVisible();
+    expect(queue("validation").getByText("Omega Agents")).toBeVisible();
+    expect(queue("todo").queryByText("Omega Agents")).not.toBeInTheDocument();
     const cards = queue("todo").getAllByRole("article");
     expect(cards.map((card) => within(card).getByRole("button").textContent)).toEqual([task.title, second.title]);
     const first = within(cards[0]);
-    for (const badge of ["Needs you", "Attempt 2 of 3", "Gate failed", "Autopilot"]) expect(first.getByText(badge)).toBeVisible();
+    expect(first.getByText("Needs you")).toBeVisible();
+    expect(first.getByLabelText("Attempt 2 of 3")).toHaveTextContent("2/3");
+    expect(first.getByText("Gate failed")).toBeVisible();
+    expect(first.getByLabelText("Autopilot")).toBeVisible();
     const link = first.getByRole("link", { name: /PR for Build a board/ });
     expect(link).toHaveAttribute("href", task.pr_url);
     expect(link).toHaveAttribute("target", "_blank");
@@ -81,12 +89,13 @@ it("renders a warning badge for a stalled running card", async () => {
     expect(screen.getByText("Running")).toBeVisible();
 });
 
-it("creates a card and clears the new-card form only after it is saved", async () => {
+it("creates a card from the New card modal and closes it after saving", async () => {
     const title = "Review release";
     respond("POST", "/api/tasks", { ...task, id: "created", title, position: 3 }, 201);
     const user = userEvent.setup();
     render(<App />);
-    const form = within(screen.getByRole("region", { name: "New card" }));
+    await user.click(await screen.findByRole("button", { name: "New card" }));
+    const form = within(screen.getByRole("dialog", { name: "New card" }));
     expect(form.getByRole("switch", { name: "Autopilot" })).not.toBeChecked();
     await user.type(form.getByLabelText("Title"), title);
     await user.type(form.getByLabelText("Description"), "See the checklist");
@@ -94,8 +103,7 @@ it("creates a card and clears the new-card form only after it is saved", async (
     await user.click(form.getByRole("button", { name: "Create card" }));
     expectWrite("POST", "/api/tasks", { title, description: "See the checklist", autopilot: true });
     expect(await queue("todo").findByText(title)).toBeVisible();
-    expect(form.getByLabelText("Title")).toHaveValue("");
-    expect(form.getByRole("switch")).not.toBeChecked();
+    expect(screen.queryByRole("dialog", { name: "New card" })).not.toBeInTheDocument();
 });
 
 async function openDetails(user) {
@@ -125,7 +133,7 @@ it("shows the failure reason on the card and in details only while it needs you"
     respond("GET", "/api/tasks", { todo: [{ ...task, needs_you_reason: reason }, { ...second, run_status: "queued", needs_you_reason: reason }] });
     const user = userEvent.setup();
     render(<App />);
-    const line = await screen.findByText(`Needs you: ${reason}`);
+    const line = await screen.findByText(reason);
     expect(line).toHaveClass("card-reason");
     expect(line).toHaveAttribute("title", reason);
     const dialog = await openDetails(user);
@@ -208,20 +216,15 @@ it("refreshes cards and usage every five seconds without replacing the user's dr
     await advance(0);
     fireEvent.click(queue("todo").getByText(task.title));
     const dialog = within(screen.getByRole("dialog", { name: "Card details" }));
-    const newCard = within(screen.getByRole("region", { name: "New card" }));
     fireEvent.change(dialog.getByLabelText("Title"), { target: { value: "Local draft" } });
-    fireEvent.change(newCard.getByLabelText("Title"), {
-        target: { value: "New-card draft" },
-    });
     respond("GET", "/api/tasks", { todo: [{ ...task, title: "Remote change" }] });
     respond("GET", "/api/usage", { used: 4, limit: 10 });
     await advance(4999);
     expect(requests("GET", "/api/tasks")).toHaveLength(1);
     await advance(1);
-    expect(screen.getByText("4 of 10 runs used today")).toBeVisible();
+    expect(screen.getByRole("status", { name: "4 of 10 runs used today" })).toHaveTextContent("4 / 10");
     expect(queue("todo").getByText("Remote change")).toBeVisible();
     expect(dialog.getByLabelText("Title")).toHaveValue("Local draft");
-    expect(newCard.getByLabelText("Title")).toHaveValue("New-card draft");
 });
 
 it("does not apply a poll that started before a card save", async () => {
@@ -234,7 +237,8 @@ it("does not apply a poll that started before a card save", async () => {
 
     const saved = { ...second, id: "saved", position: 3, title: "New local card" };
     respond("POST", "/api/tasks", saved, 201);
-    const form = within(screen.getByRole("region", { name: "New card" }));
+    fireEvent.click(screen.getByRole("button", { name: "New card" }));
+    const form = within(screen.getByRole("dialog", { name: "New card" }));
     fireEvent.change(form.getByLabelText("Title"), { target: { value: saved.title } });
     fireEvent.click(form.getByRole("button", { name: "Create card" }));
     await advance(0);
@@ -242,6 +246,24 @@ it("does not apply a poll that started before a card save", async () => {
 
     await act(async () => { refreshed.resolve(Response.json({ todo: [task, second] })); });
     expect(queue("todo").getByText(saved.title)).toBeVisible();
+});
+
+it("filters cards by quick filter pills and search text", async () => {
+    const doneCard = { ...task, id: "done-card", title: "Shipped feature", run_status: "done", autopilot: false, column: "in_pr", position: 1 };
+    const idleCard = { ...task, id: "idle-card", title: "Backlog idea", run_status: "idle", autopilot: false, column: "todo", position: 1, needs_you_reason: null };
+    respond("GET", "/api/tasks", { todo: [idleCard], build: [{ ...task, column: "build", needs_you_reason: "Check format failed" }], in_pr: [doneCard] });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Backlog idea")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Needs you (1)" }));
+    expect(queue("build").getByText(task.title)).toBeVisible();
+    expect(queue("todo").queryByText("Backlog idea")).not.toBeInTheDocument();
+    expect(queue("in_pr").queryByText("Shipped feature")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.type(screen.getByRole("searchbox", { name: "Search cards" }), "shipped");
+    expect(queue("in_pr").getByText("Shipped feature")).toBeVisible();
+    expect(queue("build").queryByText(task.title)).not.toBeInTheDocument();
 });
 
 function boardGeometry() {
@@ -284,6 +306,9 @@ it.each([[409, "Move not allowed"], [429, "10 of 10 runs used today"]])(
 
         await act(async () => { resolve(Response.json({ error: message }, { status })); });
         expect(screen.getByRole("alert")).toHaveTextContent(message);
+        if (status === 429) {
+            expect(screen.getByRole("alert")).toHaveTextContent("Your daily run limit resets at midnight IST.");
+        }
         expect(queue("todo").getByText(task.title)).toBeVisible();
         expect(queue("build").queryByText(task.title)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));

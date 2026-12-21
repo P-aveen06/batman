@@ -1,14 +1,30 @@
 import { COLUMN_TITLES } from "../columns.js";
 
 const columnColors = {
-    todo: "#e8eef7",
-    build: "#e3edf9",
-    validation: "#e1f0ed",
-    in_pr: "#ede8f7",
-    on_hold: "#f3ecdf",
+    todo: "#64748b",
+    build: "#2563eb",
+    validation: "#16a34a",
+    in_pr: "#7c3aed",
+    on_hold: "#d97706",
 };
 
-export const columns = Object.entries(COLUMN_TITLES).map(([key, title]) => ({ key, title, color: columnColors[key] }));
+const columnTags = {
+    build: [
+        { id: "tirion", label: "Tirion CLI", description: "Implements the plan and writes code changes" },
+        { id: "omega", label: "Omega Agents", description: "Orchestrated by Omega durable agents" },
+    ],
+    validation: [
+        { id: "sonar", label: "SonarQube", description: "Checks quality gate, issues, and security hotspots" },
+        { id: "omega", label: "Omega Agents", description: "Orchestrated by Omega durable agents" },
+    ],
+};
+
+export const columns = Object.entries(COLUMN_TITLES).map(([key, title]) => ({
+    key,
+    title,
+    color: columnColors[key],
+    tags: columnTags[key] ?? [],
+}));
 
 export function toBoardCards(taskColumns) {
     return columns.flatMap(({ key }) => (taskColumns[key] ?? [])
@@ -47,4 +63,14 @@ export function badgeText(card) {
         gate: gateLabels[card.last_gate] ?? null,
         stalled: card.stalled ? "Stalled" : null,
     };
+}
+
+export function matchesFilter(card, filter, query) {
+    if (filter === "needs_you" && card.run_status !== "needs_you") return false;
+    if (filter === "autopilot" && !card.autopilot) return false;
+    if (filter === "done" && card.run_status !== "done") return false;
+    const term = query.trim().toLowerCase();
+    if (!term) return true;
+    const text = `${card.title ?? ""} ${card.description ?? ""} ${card.needs_you_reason ?? ""}`.toLowerCase();
+    return text.includes(term);
 }
