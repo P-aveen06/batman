@@ -5,6 +5,8 @@ import { setTimeout } from "node:timers/promises";
 const RETRY_DELAYS = [5_000, 20_000, 60_000];
 const ISSUE_PAGE_SIZE = 100;
 const MAX_ISSUE_PAGES = 5;
+// Per-PR file endpoints can return 404 for a few seconds right after a PR analysis while Sonar indexes the PR's files.
+const PR_FILE_ENDPOINTS = new Set(["api/sources/lines", "api/duplications/show", "api/measures/component_tree"]);
 
 function projectStatus(data) {
     const { status, conditions } = data?.projectStatus ?? data ?? {};
@@ -15,7 +17,7 @@ function errorFor(endpoint, reason) {
     return new Error(`Sonar ${endpoint}: ${reason}`);
 }
 
-async function requestAttempt(fetch, url, headers) {
+async function requestAttempt(fetch, url, headers, retryNotFound) {
     const signal = AbortSignal.timeout(30_000);
     let response;
     try {
@@ -25,7 +27,7 @@ async function requestAttempt(fetch, url, headers) {
     }
     const status = Number.isInteger(response.status) ? response.status : 0;
     if (!response.ok) {
-        return { reason: `HTTP ${status}`, retry: status === 429 || (status >= 500 && status < 600) };
+        return { reason: `HTTP ${status}`, retry: status === 429 || (status >= 500 && status < 600) || (retryNotFound && status === 404) };
     }
     try {
         return { data: await response.json() };
@@ -99,8 +101,9 @@ export function createSonarClient({
 
     async function get(endpoint, params) {
         const url = requestUrl(baseUrl, endpoint, params);
+        const retryNotFound = PR_FILE_ENDPOINTS.has(endpoint);
         for (let retry = 0; ; retry++) {
-            const { data, reason, retry: retryable } = await requestAttempt(fetch, url, headers);
+            const { data, reason, retry: retryable } = await requestAttempt(fetch, url, headers, retryNotFound);
             if (!reason) {
                 return data;
             }

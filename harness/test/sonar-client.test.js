@@ -123,6 +123,31 @@ test("retries timeouts while fetching or reading a Sonar response with a fresh s
     assert.equal(new Set(signals).size, 3);
 });
 
+test("a 404 on a per-PR file endpoint is retried until Sonar has indexed the PR", async () => {
+    const delays = [];
+    const replies = [response(404), json({ sources: [{ line: 1, lineHits: 0, isNew: true }] })];
+    const client = createSonarClient({
+        projectKey,
+        fetch: async () => replies.shift(),
+        sleep: async (ms) => { delays.push(ms); },
+    });
+    assert.deepEqual(await client.sourceLines(fileKey, pr), { sources: [{ line: 1, lineHits: 0, isNew: true }] });
+    assert.deepEqual(delays, [5_000]);
+});
+
+test("a 404 on project_status is not retried", async () => {
+    let requests = 0;
+    const delays = [];
+    const client = createSonarClient({
+        projectKey,
+        fetch: async () => { requests++; return response(404); },
+        sleep: async (ms) => { delays.push(ms); },
+    });
+    await assert.rejects(client.gate(pr), { message: "Sonar api/qualitygates/project_status: HTTP 404" });
+    assert.equal(requests, 1);
+    assert.deepEqual(delays, []);
+});
+
 test("errors report only a fixed endpoint and safe reason", async () => {
     for (const [status, attempts] of [[403, 1], [429, 4], [503, 4]]) {
         let requests = 0;

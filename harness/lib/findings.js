@@ -175,6 +175,23 @@ function uncoveredRanges(data) {
     return ranges;
 }
 
+// A per-file lookup that still fails after Sonar's retries must not fail the whole validation step.
+async function sourceLinesOrEmpty(sonar, key, pr) {
+    try {
+        return await sonar.sourceLines?.(key, pr);
+    } catch {
+        return null;
+    }
+}
+
+async function duplicationsOrNull(sonar, key, pr) {
+    try {
+        return await sonar.duplications?.(key, pr);
+    } catch {
+        return null;
+    }
+}
+
 async function coverageFindings(sonar, pr, measures, paths) {
     const findings = [];
     const seen = new Set();
@@ -185,7 +202,7 @@ async function coverageFindings(sonar, pr, measures, paths) {
             continue;
         }
         seen.add(key);
-        const uncovered = uncoveredRanges(await sonar.sourceLines?.(key, pr));
+        const uncovered = uncoveredRanges(await sourceLinesOrEmpty(sonar, key, pr));
         findings.push({
             source: "coverage", ruleKey: "new_coverage", ruleName: "Coverage on new code", severity: "MAJOR",
             file: componentPath(component, paths), lines: uncovered[0] ?? null, newCoverage, uncovered, metric: "new_coverage",
@@ -235,7 +252,7 @@ async function duplicationFindings(sonar, pr, measures, paths) {
             continue;
         }
         files.add(key);
-        const data = await sonar.duplications?.(key, pr);
+        const data = await duplicationsOrNull(sonar, key, pr);
         for (const duplication of list(data?.duplications)) {
             const locations = duplicateLocations(duplication, data.files, paths);
             const group = JSON.stringify([...locations.keys()].sort((a, b) => a.localeCompare(b)));

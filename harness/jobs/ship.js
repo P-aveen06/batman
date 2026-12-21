@@ -56,27 +56,53 @@ async function mergeCard(run, github, config, card, { number }) {
 
 const cell = (text) => String(text ?? "").replace(/[|\r\n]+/gu, " ").trim();
 
-async function cardRows(github, pulls) {
+// Board tasks, or null when the board cannot be reached. Board data is supplementary to the PR facts.
+async function boardTasks(config) {
+    try {
+        const response = await fetch(`${config.boardUrl}/api/tasks`, { redirect: "error" });
+        if (!response.ok) return null;
+        const columns = await response.json();
+        return Object.values(columns ?? {}).flat().filter((task) => task && typeof task === "object");
+    } catch {
+        return null;
+    }
+}
+
+// PR number -> board task, for tasks whose pr_url points at this repo.
+function tasksByPr(tasks, repo) {
+    const byNumber = new Map();
+    for (const task of tasks) {
+        const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/u.exec(prPath(task.pr_url));
+        if (match && match[1].toLowerCase() === repo.toLowerCase() && !byNumber.has(Number(match[2]))) {
+            byNumber.set(Number(match[2]), task);
+        }
+    }
+    return byNumber;
+}
+
+function prPath(prUrl) {
+    try {
+        return new URL(prUrl).pathname;
+    } catch {
+        return "";
+    }
+}
+
+async function cardRows(github, pulls, tasks) {
     const rows = [];
     for (const pull of pulls) {
         const detail = await github.getPull({ number: pull.number });
-        const attempts = pull.body?.match(/Attempts(?: used)?:\s*(\d+)/iu)?.[1] ?? "-";
-        rows.push(`| ${cell(pull.title)} | [#${pull.number}](${pull.html_url}) | ${detail.changed_files ?? 0} | ${attempts} | passed |`);
+        const task = tasks.get(pull.number);
+        const title = task?.title || pull.title;
+        const attempts = task?.attempt ?? pull.body?.match(/Attempts(?: used)?:\s*(\d+)/iu)?.[1] ?? "-";
+        rows.push(`| ${cell(title)} | [#${pull.number}](${pull.html_url}) | ${detail.changed_files ?? 0} | ${cell(attempts)} | passed |`);
     }
     return rows;
 }
 
-async function needsYou(config) {
-    try {
-        const response = await fetch(`${config.boardUrl}/api/tasks`, { redirect: "error" });
-        if (!response.ok) return [];
-        const columns = await response.json();
-        return Object.values(columns ?? {}).flat()
-            .filter((task) => task?.run_status === "needs_you").slice(0, 20)
-            .map((task) => `- ${cell(task.title)}: ${cell(task.needs_you_reason || "Needs attention")}`);
-    } catch {
-        return []; // Board status is supplementary to the PR facts.
-    }
+function needsYou(tasks) {
+    return tasks.filter((task) => task.run_status === "needs_you").slice(0, 20)
+        .map((task) => `- ${cell(task.title)}: ${cell(task.needs_you_reason || "Needs attention")}`);
 }
 
 async function morning(run, github, config) {
@@ -86,8 +112,9 @@ async function morning(run, github, config) {
     const mergeBase = (await gitIn(workspace, ["merge-base", base, integration])).trim();
     const since = (await gitIn(workspace, ["show", "-s", "--format=%cI", mergeBase])).trim();
     const pulls = await github.listMergedInto({ base: config.integrationBranch, since });
-    const rows = await cardRows(github, pulls);
-    const needs = await needsYou(config);
+    const tasks = await boardTasks(config);
+    const rows = await cardRows(github, pulls, tasksByPr(tasks ?? [], config.repo));
+    const needs = needsYou(tasks ?? []);
     const body = escapeMentions(run.clean(["## Cards merged", "| Card | PR | Files changed | Attempts | Gate |", "| --- | --- | ---: | ---: | --- |", ...rows,
         "", "## Needs you", ...(needs.length ? needs : ["- None"])].join("\n")));
     const title = "Nightshift: integration -> main";

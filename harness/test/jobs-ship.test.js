@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import test from "node:test";
 import { STEPS } from "../jobs/ship.js";
 import { attachApis, setupJobs } from "./fixtures/jobs-support.js";
@@ -90,4 +92,42 @@ test("ship fails with a needs-you remark when GitHub refuses the merge", async (
     await h.dispatch("ship");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks],
         ["failed", "Could not merge into the integration branch; needs you"]);
+});
+
+async function boardServer(t, handle) {
+    const server = createServer(handle);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    return `http://127.0.0.1:${server.address().port}`;
+}
+
+test("the morning table shows the board card title and attempt rather than the rewritten PR title", async (t) => {
+    const { h, api } = await shipReady(t);
+    const tasks = {
+        Done: [
+            { title: "T2: Show the todo count", attempt: 3, run_status: "done", pr_url: "https://github.com/fixture/example/pull/7" },
+            { title: "Other repo card", attempt: 1, run_status: "done", pr_url: "https://github.com/other/repo/pull/7" },
+        ],
+        Blocked: [{ title: "T3: Needs review", attempt: 1, run_status: "needs_you", needs_you_reason: "Gate failed", pr_url: null }],
+    };
+    h.config.boardUrl = await boardServer(t, (req, res) => {
+        assert.equal(req.url, "/api/tasks");
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(tasks));
+    });
+    await h.dispatch("ship");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.equal(api.pull.title, "[Nightshift] Fixture fallback");
+    assert.match(api.morning.body, /\| T2: Show the todo count \| \[#7\]\(.*\/pull\/7\) \| 2 \| 3 \| passed \|/u);
+    assert.doesNotMatch(api.morning.body, /Other repo card/u);
+    assert.match(api.morning.body, /## Needs you\n- T3: Needs review: Gate failed/u);
+});
+
+test("the morning table falls back to the PR title and attempts when the board fetch fails", async (t) => {
+    const { h, api } = await shipReady(t);
+    h.config.boardUrl = await boardServer(t, (_req, res) => { res.writeHead(500).end(); });
+    await h.dispatch("ship");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.match(api.morning.body, /\| \[Nightshift\] Fixture fallback \| \[#7\]\(.*\/pull\/7\) \| 2 \| - \| passed \|/u);
+    assert.match(api.morning.body, /## Needs you\n- None/u);
 });

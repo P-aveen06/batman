@@ -209,3 +209,29 @@ test("maps duplication references to file spans and counts each multi-file group
     assert.deepEqual(duplicate.lines, [1, 6]);
     assert.deepEqual(duplicate.blocks, [{ file: "src/other.js", lines: [20, 25] }, { file: "src/app.js", lines: [1, 6] }]);
 });
+
+test("a sources or duplications lookup that still fails after retries keeps the coverage finding with empty uncovered", async () => {
+    const lookups = [];
+    const sonar = stub({
+        measures: async () => ({ components: [
+            { key: component, path: "src/app.js", measures: [metric("new_coverage", "42"), metric("new_duplicated_lines", "4")] },
+        ] }),
+        sourceLines: async (key, pullRequest) => {
+            lookups.push(["sourceLines", key, pullRequest]);
+            throw new Error("Sonar api/sources/lines: HTTP 404");
+        },
+        duplications: async (key, pullRequest) => {
+            lookups.push(["duplications", key, pullRequest]);
+            throw new Error("Sonar api/duplications/show: HTTP 404");
+        },
+    });
+    const result = await collectFindings({ sonar, pr });
+    assert.deepEqual(lookups, [["sourceLines", component, pr], ["duplications", component, pr]]);
+    assert.equal(result.total, 1);
+    const [coverage] = result.findings;
+    assert.equal(coverage.source, "coverage");
+    assert.equal(coverage.file, "src/app.js");
+    assert.equal(coverage.newCoverage, 42);
+    assert.deepEqual(coverage.uncovered, []);
+    assert.equal(coverage.lines, null);
+});
