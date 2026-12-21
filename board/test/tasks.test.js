@@ -1,5 +1,6 @@
+import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
-import { call, create, expectJson, move, setTime, useBoard } from "./support.js";
+import { call, claim, create, expectJson, move, setTime, useBoard } from "./support.js";
 
 useBoard();
 
@@ -14,7 +15,7 @@ test("creates, patches, and lists cards with dense positions in both reorder dir
     expect(first).toMatchObject({ column: "todo", position: 1, autopilot: true, run_status: "idle", attempt: 0, retry_limit: 3 });
     expect(second).toMatchObject({ position: 2, description: "", autopilot: false, acceptance_checks: [] });
     expect(await findTasks()).toEqual({
-        todo: [first, second, third].map((task) => ({ ...task, last_gate: null })),
+        todo: [first, second, third].map((task) => ({ ...task, last_gate: null, stalled: false, stalled_since: null })),
         build: [], validation: [], in_pr: [], on_hold: [],
     });
 
@@ -32,6 +33,31 @@ test("creates, patches, and lists cards with dense positions in both reorder dir
     const columns = await findTasks();
     expect(listIds(columns.todo)).toEqual([[first.id, 1]]);
     expect(listIds(columns.build)).toEqual([[third.id, 1], [second.id, 2]]);
+});
+
+test("marks only running cards with expired leases as stalled and clears after reclaim", async () => {
+    setTime("2026-12-19T12:00:00.000Z");
+    const active = await create("Active");
+    const idle = await create("Idle without a lease");
+    await expectJson(move(active.id, "build"), 200);
+    const { lease } = await expectJson(claim(), 200);
+    const healthy = { stalled: false, stalled_since: null };
+    expect((await findTasks()).build[0]).toMatchObject(healthy);
+
+    setTime(new Date(Date.parse(lease.expires_at) + 1).toISOString());
+    const expired = await findTasks();
+    expect(expired.build[0]).toMatchObject({ id: active.id, stalled: true, stalled_since: lease.expires_at });
+    expect(expired.todo[0]).toMatchObject({ id: idle.id, ...healthy });
+    await expectJson(claim(), 200);
+    expect((await findTasks()).build[0]).toMatchObject(healthy);
+});
+
+test("uses the last card update as stalled_since for a running card without a lease row", async () => {
+    const card = await create("Missing lease row");
+    await expectJson(move(card.id, "build"), 200);
+    const { task } = await expectJson(claim(), 200);
+    await env.DB.prepare("DELETE FROM leases WHERE task_id = ?").bind(card.id).run();
+    expect((await findTasks()).build[0]).toMatchObject({ id: task.id, stalled: true, stalled_since: task.updated_at });
 });
 
 test("starts the first Build at attempt one and records a move with column titles", async () => {

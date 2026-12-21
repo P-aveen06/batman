@@ -8,6 +8,12 @@ import {
 const leaseConflict = () => conflict("No matching live lease for this task");
 const leaseEpoch = (request) => request.headers.get("X-Lease-Epoch");
 
+function requireEpoch(request) {
+    const epoch = leaseEpoch(request);
+    if (!epoch) throw leaseConflict();
+    return epoch;
+}
+
 export function authorize(request, token) {
     if (!token || request.headers.get("Authorization") !== `Bearer ${token}`) {
         throw new HttpError(401, "Unauthorized");
@@ -27,7 +33,7 @@ async function claim(context) {
 
 async function heartbeat(context, id) {
     const { request, database, now } = context;
-    const updated = await db.heartbeat(database, id, now, leaseExpiry(context), leaseEpoch(request));
+    const updated = await db.heartbeat(database, id, now, leaseExpiry(context), requireEpoch(request));
     if (!updated) throw leaseConflict();
     return json(updated);
 }
@@ -37,9 +43,32 @@ async function appendEvent({ request, database, now }, id) {
         kind: nonBlank, summary: nonBlank, idempotency_key: nonBlank, actor: nonBlank,
         details: () => true,
     });
-    const saved = await db.appendEvent(database, id, now, { ...entry, summary: oneLine(entry.summary) });
-    if (!saved) throw notFound();
-    return json(saved);
+    const existing = await db.getEventByKey(database, entry.idempotency_key);
+    if (existing) return json(existing);
+    const epoch = requireEpoch(request);
+    const lease = await db.activeLease(database, id, now, epoch);
+    const saved = lease
+        ? await db.appendEvent(database, id, now, { ...entry, summary: oneLine(entry.summary) }, epoch)
+        : await db.getEventByKey(database, entry.idempotency_key);
+    if (saved) return json(saved);
+    if (!lease && !await db.getTask(database, id)) throw notFound();
+    throw leaseConflict();
+}
+
+async function acceptanceChecks({ request, database, now }, id) {
+    const input = await readInput(request, { acceptance_checks: Array.isArray, idempotency_key: nonBlank });
+    const epoch = requireEpoch(request);
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+        const lease = await db.activeLease(database, id, now, epoch);
+        if (lease?.job !== "build") throw leaseConflict();
+        const task = await db.getTask(database, id);
+        if (!task) throw leaseConflict();
+        if (task.attempt !== 1) throw conflict("Acceptance checks are frozen after attempt 1");
+        const saved = await db.saveAcceptanceChecks(database, task, input, now, epoch);
+        if (saved?.task) return json(saved.task);
+        if (saved) throw conflict("Idempotency key already used");
+    }
+    throw writeConflict();
 }
 
 const resultFields = {
@@ -95,5 +124,6 @@ export const harnessRoutes = [
     ["POST", /^\/api\/harness\/claim$/, claim],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/heartbeat$/, heartbeat],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/events$/, appendEvent],
+    ["POST", /^\/api\/harness\/tasks\/([^/]+)\/acceptance-checks$/, acceptanceChecks],
     ["POST", /^\/api\/harness\/tasks\/([^/]+)\/result$/, result],
 ];

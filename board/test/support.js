@@ -56,6 +56,16 @@ export function claim(holder = "runner") {
     return harness("/claim", { body: { holder } });
 }
 
+// Seed a lease without pickup/move events for tests that isolate journal behavior.
+export async function seedBuildLease(taskId) {
+    const epoch = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + Number(bindings.LEASE_MINUTES) * 60_000).toISOString();
+    await bindings.DB.prepare(`
+        INSERT INTO leases (task_id, holder, job, epoch_id, expires_at) VALUES (?, 'runner', 'build', ?, ?)
+    `).bind(taskId, epoch, expiresAt).run();
+    return epoch;
+}
+
 export function result(claimed, outcome, fields) {
     const { job, epoch_id } = claimed.lease;
     return harness(`/tasks/${claimed.task.id}/result`, {

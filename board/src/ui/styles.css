@@ -119,7 +119,7 @@ button, input, textarea { font: inherit; }
 .task-title:hover { text-decoration: underline; }
 .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.5rem; }
 .badge { padding: 0.16rem 0.45rem; font-size: 0.75rem; }
-.run-needs_you { color: #693b09; background: #fff1ca; }
+.run-needs_you, .badge.stalled { color: #693b09; background: #fff1ca; }
 .gate-ok { color: #20583b; background: #e3f4e9; }
 .gate-failed { color: #812337; background: #fcebef; }
 .badge.autopilot { color: #4e3b79; background: #eee7fa; }

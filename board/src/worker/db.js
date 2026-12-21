@@ -2,6 +2,10 @@ import { CLAIM_ORDER, queuePosition } from "./rules.js";
 
 const newId = () => crypto.randomUUID();
 const jsonText = (value) => value == null ? null : JSON.stringify(value);
+const acceptanceChecksKind = "acceptance_checks";
+const liveLease = (task, now, epoch) => `
+    SELECT 1 FROM leases WHERE task_id = ${task} AND expires_at > ${now} AND epoch_id = ${epoch}
+`;
 
 export function card(row) {
     if (!row) return null;
@@ -15,20 +19,30 @@ export function card(row) {
 }
 
 function event(row) {
-    return row ? { ...row, details: JSON.parse(row.details) } : null;
+    if (!row) return null;
+    const details = JSON.parse(row.details);
+    // The receipt is stored with the event, but is not part of the public timeline.
+    if (row.kind === acceptanceChecksKind && details?.saved_card) {
+        return { ...row, details: { count: details.count } };
+    }
+    return { ...row, details };
 }
 
-export async function listTasks(db) {
+export async function listTasks(db, now) {
     const { results } = await db.prepare(`
         SELECT tasks.*, (
             SELECT CASE WHEN json_extract(details, '$.status') = 'OK' THEN 'ok' ELSE 'failed' END
             FROM task_events
             WHERE task_id = tasks.id AND kind = 'quality_gate'
             ORDER BY at DESC, rowid DESC LIMIT 1
-        ) AS last_gate
-        FROM tasks ORDER BY "column", position, id
-    `).all();
-    return results.map(card);
+        ) AS last_gate,
+        CASE WHEN tasks.run_status = 'running' AND (leases.expires_at IS NULL OR leases.expires_at <= ?)
+            THEN COALESCE(leases.expires_at, tasks.updated_at)
+        END AS stalled_since
+        FROM tasks LEFT JOIN leases ON leases.task_id = tasks.id
+        ORDER BY tasks."column", tasks.position, tasks.id
+    `).bind(now).all();
+    return results.map((row) => ({ ...card(row), stalled: row.stalled_since !== null }));
 }
 
 export function getTask(db, id) {
@@ -82,15 +96,16 @@ export async function getEventByKey(db, key) {
     return event(await eventByKey(db, key).first());
 }
 
-export async function appendEvent(db, taskId, now, entry) {
+export async function appendEvent(db, taskId, now, entry, epoch = null) {
     const id = newId();
     const key = entry.idempotency_key ?? null;
     const [, read] = await db.batch([
         db.prepare(`
             INSERT INTO task_events (id, task_id, at, actor, kind, summary, details, idempotency_key)
-            SELECT ?, id, ?, ?, ?, ?, ?, ? FROM tasks WHERE id = ?
+            SELECT ?1, id, ?2, ?3, ?4, ?5, ?6, ?7 FROM tasks WHERE id = ?8
+                AND (?9 IS NULL OR EXISTS (${liveLease("?8", "?2", "?9")}))
             ON CONFLICT (idempotency_key) DO NOTHING
-        `).bind(id, now, entry.actor, entry.kind, entry.summary, jsonText(entry.details), key, taskId),
+        `).bind(id, now, entry.actor, entry.kind, entry.summary, jsonText(entry.details), key, taskId, epoch),
         db.prepare("SELECT * FROM task_events WHERE id = ? OR idempotency_key = ?").bind(id, key),
     ]);
     return event(read.results[0]);
@@ -147,6 +162,30 @@ function transitionEvent(db, task, revision, now, entry) {
         SELECT ?3, changed.id, ?4, ?5, ?6, ?7, ?8, ?9 FROM (${changedTask}) AS changed
     `).bind(task.id, revision, newId(), now, entry.actor, entry.kind, entry.summary,
         jsonText(entry.details), entry.idempotency_key ?? null);
+}
+
+export async function saveAcceptanceChecks(db, task, { acceptance_checks, idempotency_key }, now, epoch) {
+    const revision = newId();
+    const savedCard = { ...card(task), acceptance_checks, updated_at: now };
+    const count = acceptance_checks.length;
+    const entry = {
+        actor: "harness", kind: acceptanceChecksKind, summary: `Saved ${count} acceptance checks`,
+        details: { count, saved_card: savedCard }, idempotency_key,
+    };
+    const [, , read] = await db.batch([
+        db.prepare(`
+            UPDATE tasks SET acceptance_checks = ?1, updated_at = ?2, revision = ?3
+            WHERE id = ?4 AND revision = ?5 AND position = ?6 AND attempt = 1
+                AND EXISTS (${liveLease("?4", "?2", "?7")} AND job = 'build')
+                AND NOT EXISTS (SELECT 1 FROM task_events WHERE idempotency_key = ?8)
+        `).bind(jsonText(acceptance_checks), now, revision, task.id, task.revision, task.position, epoch, idempotency_key),
+        transitionEvent(db, task, revision, now, entry),
+        eventByKey(db, idempotency_key),
+    ]);
+    const receipt = read.results[0];
+    if (!receipt) return null;
+    const saved = JSON.parse(receipt.details)?.saved_card;
+    return { task: receipt.kind === acceptanceChecksKind && receipt.task_id === task.id ? saved : null };
 }
 
 export async function commitTransition(db, task, change, entry, options) {

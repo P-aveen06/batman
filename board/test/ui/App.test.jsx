@@ -73,6 +73,13 @@ it("shows ordered queues, card badges, a safe PR link and the daily run budget",
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
 });
 
+it("renders a warning badge for a stalled running card", async () => {
+    respond("GET", "/api/tasks", { build: [{ ...task, column: "build", run_status: "running", stalled: true }] });
+    render(<App />);
+    expect(await screen.findByText("Stalled")).toHaveClass("badge", "stalled");
+    expect(screen.getByText("Running")).toBeVisible();
+});
+
 it("creates a card and clears the new-card form only after it is saved", async () => {
     const title = "Review release";
     respond("POST", "/api/tasks", { ...task, id: "created", title, position: 3 }, 201);

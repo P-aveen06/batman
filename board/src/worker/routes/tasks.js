@@ -12,9 +12,9 @@ const taskFields = {
     autopilot: optional((value) => typeof value === "boolean"),
 };
 
-async function list({ database }) {
+async function list({ database, now }) {
     const columns = Object.fromEntries(COLUMNS.map((column) => [column, []]));
-    for (const task of await db.listTasks(database)) columns[task.column].push(task);
+    for (const task of await db.listTasks(database, now)) columns[task.column].push(task);
     return json(columns);
 }
 

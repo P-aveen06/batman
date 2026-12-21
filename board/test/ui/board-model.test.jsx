@@ -21,11 +21,17 @@ describe("board model", () => {
         ["idle", "Idle"], ["queued", "Queued"], ["running", "Running"],
         ["paused", "Paused"], ["needs_you", "Needs you"], ["done", "Done"],
     ])("labels %s as %s", (run_status, label) => {
-        expect(badgeText({ run_status, attempt: 0, last_gate: null })).toEqual({ run: label, attempt: null, gate: null });
+        expect(badgeText({ run_status, attempt: 0, last_gate: null }))
+            .toEqual({ run: label, attempt: null, gate: null, stalled: null });
     });
 
     it.each([["ok", "Gate OK"], ["failed", "Gate failed"]])("labels a gate of %s", (last_gate, gate) => {
         expect(badgeText({ run_status: "done", attempt: 2, retry_limit: 3, last_gate }))
-            .toEqual({ run: "Done", attempt: "Attempt 2 of 3", gate });
+            .toEqual({ run: "Done", attempt: "Attempt 2 of 3", gate, stalled: null });
+    });
+
+    it("labels a stalled card without replacing its running badge", () => {
+        expect(badgeText({ run_status: "running", stalled: true })).toMatchObject({ run: "Running", stalled: "Stalled" });
+        expect(badgeText({ run_status: "running", stalled: false }).stalled).toBeNull();
     });
 });

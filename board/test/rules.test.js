@@ -89,6 +89,24 @@ test("validation increments the attempt up to the retry limit, then parks the ta
     expect(jobResult(task("build"), "build", "red")).toMatchObject({ status: 409 });
 });
 
+test.each([1, 2])("parks at the retry limit of %i without incrementing the final attempt", (retry_limit) => {
+    const validating = task("validation", { attempt: 1, retry_limit });
+    const red = (current) => jobResult(current, "validation", "red");
+    if (retry_limit === 2) {
+        expect(red(validating)).toMatchObject({ column: "build", attempt: 2, run_status: "queued" });
+    }
+    const final = { ...validating, attempt: retry_limit };
+    expect({ ...final, ...red(final) }).toMatchObject({ column: "on_hold", run_status: "needs_you", attempt: retry_limit });
+});
+
+test("parks a resumed validation that reds again at the retry limit", () => {
+    const held = task("on_hold", { held_from: "validation", run_status: "needs_you", attempt: 2, retry_limit: 2 });
+    const resumed = { ...held, ...manualMove(held, "validation"), run_status: "running" };
+    expect({ ...resumed, ...jobResult(resumed, "validation", "red") }).toMatchObject({
+        column: "on_hold", run_status: "needs_you", attempt: held.retry_limit,
+    });
+});
+
 test("outcomes other than done or validation red stop in place unless a hold was requested", () => {
     const running = task("build", { run_status: "running" });
     expect(jobResult(running, "build", "paused")).toMatchObject({ column: "build", run_status: "paused" });

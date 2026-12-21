@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { call, claim, create, expectJson, harness, move, result, setTime, useBoard } from "./support.js";
+import { call, claim, create, expectJson, harness, move, result, seedBuildLease, setTime, useBoard } from "./support.js";
 
 useBoard();
 
@@ -11,13 +11,14 @@ async function queue(title, autopilot = true) {
 const picked = () => expectJson(claim(), 200);
 const done = (claimed, fields) => expectJson(result(claimed, "done", fields), 200);
 const board = () => expectJson(call("/tasks"), 200);
+const noLease = { error: "No matching live lease for this task" };
 
 function heartbeat(claimed) {
     return harness(`/tasks/${claimed.task.id}/heartbeat`, { epoch: claimed.lease.epoch_id });
 }
 
 test("requires the harness token on every harness route, even when no secret is configured", async () => {
-    for (const path of ["/claim", "/tasks/id/heartbeat", "/tasks/id/events", "/tasks/id/result"]) {
+    for (const path of ["/claim", "/tasks/id/heartbeat", "/tasks/id/events", "/tasks/id/result", "/tasks/id/acceptance-checks"]) {
         expect(await expectJson(harness(path, { auth: false }), 401)).toEqual({ error: "Unauthorized" });
     }
     await expectJson(harness("/claim", { auth: "wrong" }), 401);
@@ -65,21 +66,116 @@ test("extends leases and reclaims at expiry with a new epoch", async () => {
     await done(reclaimed);
 });
 
+test("requires a lease epoch to heartbeat even when the lease is live", async () => {
+    const task = await queue("Missing heartbeat epoch");
+    await picked();
+    expect(await expectJson(harness(`/tasks/${task.id}/heartbeat`), 409)).toEqual(noLease);
+});
+
 test("returns stored harness events for repeated keys without inserting duplicates", async () => {
     const task = await create("Journal");
+    const epoch = await seedBuildLease(task.id);
     const path = `/tasks/${task.id}/events`;
     const body = { kind: "plan", summary: "Wrote a plan", actor: "planner", details: { steps: 2 }, idempotency_key: "planner:1" };
     const [first, second] = await Promise.all([
-        expectJson(harness(path, { body }), 200),
-        expectJson(harness(path, { body }), 200),
+        expectJson(harness(path, { body, epoch }), 200),
+        expectJson(harness(path, { body, epoch }), 200),
     ]);
     expect(first).toMatchObject(body);
     expect(second).toEqual(first);
-    expect(await expectJson(harness(path, { body: { ...body, summary: "Not an update" } }), 200)).toEqual(first);
+    expect(await expectJson(harness(path, { epoch, body: { ...body, summary: "Not an update" } }), 200)).toEqual(first);
     const timeline = await expectJson(call(path), 200);
     expect(timeline).toEqual([first, expect.objectContaining({ kind: "created" })]);
-    await expectJson(harness(path, { body: { ...body, idempotency_key: "" } }), 400);
-    await expectJson(harness("/tasks/missing/events", { body: { ...body, idempotency_key: "unused" } }), 404);
+    await expectJson(harness(path, { epoch, body: { ...body, idempotency_key: "" } }), 400);
+    await expectJson(harness("/tasks/missing/events", { epoch, body: { ...body, idempotency_key: "unused" } }), 404);
+});
+
+const journalEntry = { kind: "plan", summary: "Wrote a plan", actor: "planner", idempotency_key: "leased-plan" };
+
+function postJournal(id, epoch) {
+    return harness(`/tasks/${id}/events`, { body: journalEntry, epoch });
+}
+
+test.each([["missing", undefined], ["wrong", "different-epoch"]])("rejects a new harness event with a %s epoch", async (_, epoch) => {
+    const task = await queue("Fenced journal");
+    await picked();
+    expect(await expectJson(postJournal(task.id, epoch), 409)).toEqual(noLease);
+});
+
+test("rejects a new harness event when its lease expires", async () => {
+    const task = await queue("Expired journal lease");
+    const { lease } = await picked();
+    setTime(lease.expires_at);
+    expect(await expectJson(postJournal(task.id, lease.epoch_id), 409)).toEqual(noLease);
+});
+
+test("replays a saved harness event without an epoch after lease release", async () => {
+    const task = await queue("Journal replay");
+    const build = await picked();
+    const saved = await expectJson(postJournal(task.id, build.lease.epoch_id), 200);
+    await done(build);
+    expect(await expectJson(postJournal(task.id), 200)).toEqual(saved);
+});
+
+const checksKey = "initial-checks";
+
+function saveChecks({ task, lease }, body, options = {}) {
+    return harness(`/tasks/${task.id}/acceptance-checks`, { body, epoch: lease.epoch_id, ...options });
+}
+
+test("saves first-attempt acceptance checks with an idempotent timeline event and card response", async () => {
+    const task = await queue("Acceptance checks");
+    const build = await picked();
+    const body = { acceptance_checks: ["Tests pass", { label: "Check focus" }], idempotency_key: checksKey };
+    const [saved, concurrent] = await Promise.all([
+        expectJson(saveChecks(build, body), 200),
+        expectJson(saveChecks(build, body), 200),
+    ]);
+    expect(saved).toEqual({ ...build.task, acceptance_checks: body.acceptance_checks });
+    expect(concurrent).toEqual(saved);
+    const next = { acceptance_checks: [], idempotency_key: "cleared-checks" };
+    await expectJson(saveChecks(build, next), 200);
+    expect(await expectJson(saveChecks(build, { ...next, idempotency_key: checksKey }), 200)).toEqual(saved);
+    expect((await board()).build[0].acceptance_checks).toEqual([]);
+    const timeline = await expectJson(call(`/tasks/${task.id}/events`), 200);
+    const initial = timeline.filter(({ idempotency_key }) => idempotency_key === checksKey);
+    expect(initial).toMatchObject([{
+        actor: "harness", kind: "acceptance_checks", summary: "Saved 2 acceptance checks",
+    }]);
+    expect(initial[0].details).toEqual({ count: 2 });
+});
+
+test("requires a live Build lease to save acceptance checks", async () => {
+    await queue("Fenced acceptance checks");
+    const build = await picked();
+    const body = { acceptance_checks: [], idempotency_key: checksKey };
+    await expectJson(saveChecks(build, body, { epoch: undefined }), 409);
+    await expectJson(saveChecks(build, body, { epoch: "wrong" }), 409);
+    setTime(build.lease.expires_at);
+    await expectJson(saveChecks(build, body), 409);
+    await done(await picked());
+    expect(await expectJson(saveChecks(await picked(), body), 409)).toEqual(noLease);
+});
+
+test("freezes acceptance checks on later Build attempts", async () => {
+    await queue("Frozen acceptance checks");
+    await done(await picked());
+    await expectJson(result(await picked(), "red"), 200);
+    const retry = await picked();
+    expect(retry.task.attempt).toBe(2);
+    const body = { acceptance_checks: [], idempotency_key: checksKey };
+    expect(await expectJson(saveChecks(retry, body), 409)).toEqual({ error: "Acceptance checks are frozen after attempt 1" });
+});
+
+test("validates the acceptance-checks array and idempotency key without validating array entries", async () => {
+    await queue("Invalid acceptance checks");
+    const build = await picked();
+    for (const acceptance_checks of [undefined, null, {}, "Check", 1]) {
+        expect(await expectJson(saveChecks(build, { acceptance_checks, idempotency_key: checksKey }), 400))
+            .toEqual({ error: "Invalid acceptance_checks" });
+    }
+    await expectJson(saveChecks(build, { acceptance_checks: [], idempotency_key: " " }), 400);
+    await expectJson(saveChecks(build, { acceptance_checks: [null, 1], idempotency_key: checksKey }), 200);
 });
 
 test("advances autopilot through Build, Validation, and Ship without charging extra runs", async () => {

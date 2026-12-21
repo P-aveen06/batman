@@ -22,6 +22,7 @@ export function CardFace({ card, actions, beginDrag }) {
             <div className="badges">
                 <span className={`badge run-${card.run_status}`}>{badges.run}</span>
                 {badges.attempt && <span className="badge">{badges.attempt}</span>}
+                {badges.stalled && <span className="badge stalled">{badges.stalled}</span>}
                 {badges.gate && <span className={`badge gate-${card.last_gate}`}>{badges.gate}</span>}
                 {card.autopilot && <span className="badge autopilot">Autopilot</span>}
                 {pr && <a href={pr} target="_blank" rel="noopener noreferrer" tabIndex={isDragging ? -1 : 0}>

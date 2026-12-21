@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { call, create, expectJson, harness, setTime, useBoard } from "./support.js";
+import { call, create, expectJson, harness, seedBuildLease, setTime, useBoard } from "./support.js";
 
 useBoard();
 
@@ -7,13 +7,14 @@ test("lists the newest quality gate per task, breaking timestamp ties by inserti
     const ok = await create("Green");
     const failed = await create("Red");
     const none = await create("Unchecked");
+    setTime("2026-12-19T12:00:00.000Z");
+    const epochs = new Map([[ok.id, await seedBuildLease(ok.id)], [failed.id, await seedBuildLease(failed.id)]]);
     const record = (task, idempotency_key, details, kind = "quality_gate") => expectJson(
         harness(`/tasks/${task.id}/events`, {
+            epoch: epochs.get(task.id),
             body: { kind, summary: "Checked", actor: "validator", idempotency_key, details },
         }), 200,
     );
-
-    setTime("2026-12-19T12:00:00.000Z");
     await record(ok, "old-failure", { status: "ERROR" });
     await record(failed, "old-success", { status: "OK" });
     await record(failed, "missing-status", {});

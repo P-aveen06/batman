@@ -24,7 +24,7 @@ export function placeCard(cards, card, index) {
 }
 
 export function applySavedCard(cards, task) {
-    // Only the list endpoint returns last_gate; keep that field on mutation responses.
+    // Keep list-only fields on mutation responses.
     const previous = cards.find(({ id }) => id === task.id);
     return placeCard(cards, { ...previous, ...task, status: task.column }, task.position - 1);
 }
@@ -45,5 +45,6 @@ export function badgeText(card) {
         run: runLabels[card.run_status],
         attempt: card.attempt > 0 ? `Attempt ${card.attempt} of ${card.retry_limit}` : null,
         gate: gateLabels[card.last_gate] ?? null,
+        stalled: card.stalled ? "Stalled" : null,
     };
 }
