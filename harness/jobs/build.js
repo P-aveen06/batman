@@ -9,7 +9,7 @@ import { runPlanner } from "../agents/planner.js";
 import { addTokens } from "../lib/agent-events.js";
 import { idempotencyKey } from "../lib/board-client.js";
 import { appEnv, readHarnessConfig } from "../lib/config.js";
-import { commitStep, createAskpass, ensureClone, findTrailerCommit, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
+import { commitStep, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
 import { installDependencies } from "../lib/install-dependencies.js";
 import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
@@ -47,7 +47,8 @@ async function prepare(run, config, card) {
     const { workspace, state, threadId } = run;
     const askpass = config.githubToken ? await createAskpass({ dataDir: config.dataDir, token: config.githubToken }) : undefined;
     await ensureClone({ repoUrl: config.repoUrl, workspace, askpass });
-    const prepared = await prepareBranch({ workspace, cardId: card.id, attempt: card.attempt });
+    await ensureIntegrationBranch({ workspace, integrationBranch: config.integrationBranch, baseBranch: config.baseBranch, askpass, allowedRepo: config.repoUrl });
+    const prepared = await prepareBranch({ workspace, cardId: card.id, attempt: card.attempt, integrationBranch: config.integrationBranch });
     await installForBuild(run, config);
     const expectedRemoteSha = await trackedRemoteSha(workspace, prepared.branch);
     state.writeManifest(card.id, threadId, { ...state.readManifest(card.id, threadId), startCommit: prepared.startCommit });

@@ -22,11 +22,11 @@ test("ships the validated draft using agent facts and fallback copy, then posts 
     };
     await h.dispatch("ship");
     assert.equal(api.pull.draft, false);
-    assert.deepEqual(api.updates, [{ title: "[Nightshift] Fixture fallback", body: "## What changed\n\nNew feature" }]);
+    assert.deepEqual(api.updates, [{ number: 7, title: "[Nightshift] Fixture fallback", body: "## What changed\n\nNew feature" }]);
     assert.equal(api.marks, 1);
-    assert.deepEqual(h.events.get("card-42:ship-1:03-post-link:pr_ready"), {
+    assert.deepEqual(h.events.get("card-42:ship-1:05-post-link:pr_ready"), {
         kind: "pr_ready", summary: `PR ready: ${api.pull.html_url}`,
-        details: { pr_url: api.pull.html_url, pr_number: 7 }, actor: "harness", idempotency_key: "card-42:ship-1:03-post-link:pr_ready",
+        details: { pr_url: api.pull.html_url, pr_number: 7 }, actor: "harness", idempotency_key: "card-42:ship-1:05-post-link:pr_ready",
     });
     const result = h.results.at(-1);
     assert.deepEqual([result.outcome, result.pr_number, result.branch], ["done", 7, "agent/task-42"]);
@@ -44,4 +44,50 @@ test("ship refuses a missing GitHub credential without contacting the API", asyn
     h.config.githubToken = undefined;
     await h.dispatch("ship");
     assert.deepEqual([h.results[0].outcome, h.results[0].remarks, api.requests.length], ["failed", "GITHUB_TOKEN is required for shipping", 0]);
+});
+
+async function shipReady(t, options = {}) {
+    const h = await setupJobs(t);
+    const api = await attachApis(t, h, options);
+    await h.dispatch("build");
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "done");
+    return { h, api };
+}
+
+test("ship merges the card squash into the integration branch and opens the morning PR", async (t) => {
+    const { h, api } = await shipReady(t);
+    await h.dispatch("ship");
+    const result = h.results.at(-1);
+    assert.deepEqual([result.outcome, result.pr_number], ["done", 7]);
+    const head = h.get("validation", "checks").head;
+    assert.deepEqual(api.merges, [{ merge_method: "squash", sha: head, commit_title: "Fixture (#7)" }]);
+    assert.equal(api.pull.merged, true);
+    assert.equal(api.morning.base.ref, "main");
+    assert.equal(api.morning.head.ref, "agent/integration");
+    assert.equal(api.morning.title, "Nightshift: integration -> main");
+    assert.equal(api.morning.draft, false);
+    assert.match(api.morning.body, /\| \[Nightshift\] Fixture fallback \| \[#7\]\(.*\/pull\/7\) \| 2 \| - \| passed \|/u);
+    assert.match(api.morning.body, /## Needs you\n- None/u);
+    assert.equal(h.state.readManifest(42, "ship-1").jobVersion, 2);
+    await h.dispatch("ship");
+    assert.equal(api.merges.length, 1);
+    assert.equal(api.opens, 2);
+});
+
+test("ship updates an existing morning PR instead of opening another", async (t) => {
+    const morning = { number: 8, html_url: "https://example.test/pull/8", title: "old", body: "old", draft: false,
+        head: { ref: "agent/integration" }, base: { ref: "main" }, state: "open", merged: false, node_id: "node-8" };
+    const { h, api } = await shipReady(t, { morning });
+    await h.dispatch("ship");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.deepEqual(api.updates.filter(({ number }) => number === 8).map(({ title }) => title), ["Nightshift: integration -> main"]);
+    assert.equal(api.opens, 1);
+});
+
+test("ship fails with a needs-you remark when GitHub refuses the merge", async (t) => {
+    const { h } = await shipReady(t, { mergeStatus: 409 });
+    await h.dispatch("ship");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks],
+        ["failed", "Could not merge into the integration branch; needs you"]);
 });

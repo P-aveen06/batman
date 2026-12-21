@@ -10,7 +10,8 @@
     "vars": {
         "RUN_LIMIT_PER_DAY": "120",
         "RUN_DAY_TZ": "Asia/Kolkata",
-        "LEASE_MINUTES": "5"
+        "LEASE_MINUTES": "5",
+        "SERIAL_PIPELINE": "true"
     },
     "d1_databases": [
         {

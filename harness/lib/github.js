@@ -6,6 +6,14 @@ const MARK_READY = `mutation MarkPullReady($id: ID!) {
     }
 }`;
 
+export class MergeRejectedError extends Error {
+    constructor(status) {
+        super(status ? `GitHub merge rejected (${status})` : "GitHub merge rejected");
+        this.name = "MergeRejectedError";
+        this.status = status;
+    }
+}
+
 export class GitHubError extends Error {
     constructor(status, message) {
         super(status === undefined ? `GitHub: ${message}` : `GitHub HTTP ${status}: ${message}`);
@@ -33,7 +41,7 @@ function apiMessage(data, secrets, fallback) {
     return messages.length ? messages.map((message) => safeError(message, secrets)).join("; ") : fallback;
 }
 
-export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "https://api.github.com" }) {
+export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "https://api.github.com", baseBranch = "main", integrationBranch = "agent/integration" }) {
     const [, owner, name] = /^([\w-]+)\/([\w.-]+)$/u.exec(repo) ?? [];
     if (!name || name === "." || name === "..") throw new GitHubError(undefined, "Expected an owner/name repository");
     const root = apiRoot(apiUrl);
@@ -79,15 +87,46 @@ export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "
     }
 
     return {
-        async findPull({ branch }) {
+        async findPull({ branch, base }) {
             const { data, status } = await request(pulls, { query: { state: "open", head: `${owner}:${branch}` } });
             if (!Array.isArray(data)) throw new GitHubError(status, "Invalid pull list response");
-            return data[0] ?? null;
+            return data.find((pull) => !base || pull.base?.ref === base) ?? null;
         },
-        async openDraftPull({ branch, base, title, body }) {
-            const result = await request(pulls, { method: "POST", body: { head: branch, base, title, body, draft: true } });
+        async openPull({ head, base, title, body, draft = false }) {
+            const result = await request(pulls, { method: "POST", body: { head, base, title, body, draft } });
             return result.data;
         },
+        async openDraftPull({ branch, base, title, body }) {
+            return this.openPull({ head: branch, base, title, body, draft: true });
+        },
+        async mergePull({ number, sha, title }) {
+            const pull = await request(pullPath(number));
+            if (pull.data?.merged) return { merge_commit_sha: pull.data.merge_commit_sha };
+            // Agents never merge into the base branch: only card PRs whose base is the integration branch.
+            if (pull.data?.base?.ref === baseBranch || pull.data?.base?.ref !== integrationBranch) {
+                throw new GitHubError(undefined, "Refusing to merge pull request outside the integration branch");
+            }
+            try {
+                const result = await request(`${pullPath(number)}/merge`, { method: "PUT", body: { merge_method: "squash", sha, commit_title: title } });
+                return result.data;
+            } catch (error) {
+                if (error instanceof GitHubError && [405, 409].includes(error.status)) throw new MergeRejectedError(error.status);
+                throw error;
+            }
+        },
+        async listMergedInto({ base, since }) {
+            const merged = [];
+            for (let page = 1; page <= 10; page++) {
+                const { data, status } = await request(pulls, { query: { state: "closed", base, sort: "updated", direction: "desc", per_page: "100", page: String(page) } });
+                if (!Array.isArray(data)) throw new GitHubError(status, "Invalid pull list response");
+                const cutoff = since ? Date.parse(since) : -Infinity;
+                const rows = data.filter((pull) => pull.base?.ref === base && pull.merged_at && Date.parse(pull.merged_at) >= cutoff);
+                merged.push(...rows);
+                if (data.length < 100) break;
+            }
+            return merged.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, 100);
+        },
+        async getPull({ number }) { return (await request(pullPath(number))).data; },
         async updatePull({ number, title, body }) {
             const result = await request(pullPath(number), { method: "PATCH", body: { title, body } });
             return result.data;

@@ -46,7 +46,7 @@ async function health({ request, database, now }) {
 async function claim(context) {
     const { request, database, now } = context;
     const { holder } = await readInput(request, { holder: nonBlank });
-    const claimed = await db.claimTask(database, holder, now, leaseExpiry(context));
+    const claimed = await db.claimTask(database, holder, now, leaseExpiry(context), context.config.serialPipeline);
     return claimed ? json(claimed) : new Response(null, { status: 204 });
 }
 

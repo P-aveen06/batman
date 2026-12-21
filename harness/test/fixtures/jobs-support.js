@@ -166,21 +166,56 @@ export function markTestsFail(h, permanent = false) {
 
 const pulls = "/repos/fixture/example/pulls";
 
-function githubReply(api, path, method, body) {
-    if (path === pulls) {
-        if (method === "GET") return api.pull ? [api.pull] : [];
+// Card PRs are number 7; the morning integration -> main PR is number 8.
+function storedPulls(api) {
+    return [api.pull, api.morning].filter(Boolean);
+}
+
+function pullList(api, query) {
+    const state = query.get("state") ?? "open";
+    const head = query.get("head")?.split(":")[1];
+    const base = query.get("base");
+    return storedPulls(api).filter((pull) => (state === "closed") === Boolean(pull.merged) &&
+        (!head || pull.head.ref === head) && (!base || pull.base.ref === base));
+}
+
+function findPull(api, number) {
+    const pull = storedPulls(api).find((candidate) => candidate.number === Number(number));
+    if (!pull) throw Object.assign(new Error("Not Found"), { status: 404 });
+    return pull;
+}
+
+function mergePull(api, pull, body) {
+    if (api.mergeStatus) throw Object.assign(new Error("Pull Request is not mergeable"), { status: api.mergeStatus });
+    if (pull.merged) throw Object.assign(new Error("Pull Request is already merged"), { status: 405 });
+    api.merges.push(body);
+    Object.assign(pull, { merged: true, state: "closed", merged_at: new Date().toISOString(), merge_commit_sha: api.mergeSha ?? "a".repeat(40) });
+    return { sha: pull.merge_commit_sha, merged: true };
+}
+
+function githubReply(api, url, method, body) {
+    const { pathname, searchParams } = url;
+    if (pathname === pulls) {
+        if (method === "GET") return pullList(api, searchParams);
         api.opens++;
-        api.pull = { ...body, number: 7, html_url: `${api.url}/fixture/example/pull/7`, node_id: "node-id" };
-        return api.pull;
+        const number = body.base === "main" ? 8 : 7;
+        const pull = { ...body, number, html_url: `${api.url}/fixture/example/pull/${number}`, node_id: `node-${number}`,
+            head: { ref: body.head }, base: { ref: body.base }, state: "open", changed_files: 2, merged: false };
+        if (number === 8) api.morning = pull;
+        else api.pull = pull;
+        return pull;
     }
-    if (path === `${pulls}/7`) {
+    const match = /^\/repos\/fixture\/example\/pulls\/(\d+)(\/merge)?$/u.exec(pathname);
+    if (match) {
+        const pull = findPull(api, match[1]);
+        if (match[2] && method === "PUT") return mergePull(api, pull, body);
         if (method === "PATCH") {
-            api.updates.push(body);
-            Object.assign(api.pull, body);
+            api.updates.push({ number: pull.number, ...body });
+            Object.assign(pull, body);
         }
-        return api.pull;
+        return pull;
     }
-    if (path === "/graphql") {
+    if (pathname === "/graphql") {
         api.marks++;
         api.pull.draft = false;
         return { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } };
@@ -216,13 +251,15 @@ async function apiRequest(h, api, req, res) {
     for await (const chunk of req) text += chunk;
     const body = text ? JSON.parse(text) : undefined;
     api.requests.push({ method: req.method, path: url.pathname, search: url.search, body });
-    const value = sonar ? sonarReply(h, api, url.pathname) : githubReply(api, url.pathname, req.method, body);
+    const value = sonar ? sonarReply(h, api, url.pathname) : githubReply(api, url, req.method, body);
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
 }
 
 export async function attachApis(t, h, options = {}) {
-    const api = { missing: false, gate: "OK", issues: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], ...options };
-    const server = createServer((req, res) => void apiRequest(h, api, req, res).catch(() => res.writeHead(400).end()));
+    const api = { missing: false, gate: "OK", issues: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], merges: [], ...options };
+    const server = createServer((req, res) => void apiRequest(h, api, req, res).catch((error) => {
+        res.writeHead(error.status ?? 400, { "Content-Type": "application/json" }).end(JSON.stringify({ message: error.message }));
+    }));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     t.after(() => { server.closeAllConnections(); server.close(); });

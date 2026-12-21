@@ -2,12 +2,13 @@ import { entrypoint } from "@future-agi/omega-core";
 import { runShipper } from "../agents/shipper.js";
 import { idempotencyKey } from "../lib/board-client.js";
 import { readHarnessConfig } from "../lib/config.js";
-import { commitsSince } from "../lib/git.js";
-import { createGitHub } from "../lib/github.js";
+import { commitsSince, gitIn } from "../lib/git.js";
+import { createGitHub, MergeRejectedError } from "../lib/github.js";
 import { jobStep, requireArtifact, tokenCount } from "../lib/job-step.js";
+import { escapeMentions } from "../lib/sanitize.js";
 
-export const VERSION = 1;
-export const STEPS = ["01-write-pr", "02-ready-pr", "03-post-link"];
+export const VERSION = 2;
+export const STEPS = ["01-write-pr", "02-ready-pr", "03-merge-card", "04-update-morning-pr", "05-post-link"];
 
 function shipArtifacts(run, attempt) {
     const required = (job, name) => requireArtifact(run.read(job, attempt, name), name);
@@ -32,9 +33,72 @@ async function write(run, config, github, card, shipper, options) {
     return { ...pr, branch };
 }
 
+function remember(run, artifact) {
+    run.save("merge", artifact);
+    return artifact;
+}
+
+async function mergeCard(run, github, config, card, { number }) {
+    const saved = run.readOwn("merge");
+    if (saved?.mergeSha) return saved;
+    const checks = requireArtifact(run.read("validation", card.attempt, "checks"), "Validation checks");
+    try {
+        // mergePull returns the existing merge when GitHub already merged this PR (idempotent re-run).
+        const result = await github.mergePull({ number, sha: checks.head, title: `${card.title} (#${number})` });
+        const mergeSha = result.sha ?? result.merge_commit_sha;
+        if (!/^[0-9a-f]{40}$/u.test(mergeSha ?? "")) throw new Error("GitHub merge response has no commit SHA");
+        return remember(run, { mergeSha });
+    } catch (error) {
+        if (error instanceof MergeRejectedError) return { outcome: "failed", remarks: "Could not merge into the integration branch; needs you" };
+        throw error;
+    }
+}
+
+const cell = (text) => String(text ?? "").replace(/[|\r\n]+/gu, " ").trim();
+
+async function cardRows(github, pulls) {
+    const rows = [];
+    for (const pull of pulls) {
+        const detail = await github.getPull({ number: pull.number });
+        const attempts = pull.body?.match(/Attempts(?: used)?:\s*(\d+)/iu)?.[1] ?? "-";
+        rows.push(`| ${cell(pull.title)} | [#${pull.number}](${pull.html_url}) | ${detail.changed_files ?? 0} | ${attempts} | passed |`);
+    }
+    return rows;
+}
+
+async function needsYou(config) {
+    try {
+        const response = await fetch(`${config.boardUrl}/api/tasks`, { redirect: "error" });
+        if (!response.ok) return [];
+        const columns = await response.json();
+        return Object.values(columns ?? {}).flat()
+            .filter((task) => task?.run_status === "needs_you").slice(0, 20)
+            .map((task) => `- ${cell(task.title)}: ${cell(task.needs_you_reason || "Needs attention")}`);
+    } catch {
+        return []; // Board status is supplementary to the PR facts.
+    }
+}
+
+async function morning(run, github, config) {
+    const { workspace } = run;
+    const base = `refs/remotes/origin/${config.baseBranch}`;
+    const integration = `refs/remotes/origin/${config.integrationBranch}`;
+    const mergeBase = (await gitIn(workspace, ["merge-base", base, integration])).trim();
+    const since = (await gitIn(workspace, ["show", "-s", "--format=%cI", mergeBase])).trim();
+    const pulls = await github.listMergedInto({ base: config.integrationBranch, since });
+    const rows = await cardRows(github, pulls);
+    const needs = await needsYou(config);
+    const body = escapeMentions(run.clean(["## Cards merged", "| Card | PR | Files changed | Attempts | Gate |", "| --- | --- | ---: | ---: | --- |", ...rows,
+        "", "## Needs you", ...(needs.length ? needs : ["- None"])].join("\n")));
+    const title = "Nightshift: integration -> main";
+    const existing = await github.findPull({ branch: config.integrationBranch, base: config.baseBranch });
+    if (existing) return github.updatePull({ number: existing.number, title, body });
+    return github.openPull({ head: config.integrationBranch, base: config.baseBranch, title, body, draft: false });
+}
+
 async function postLink(run, { number, url, branch }) {
     const kind = "pr_ready";
-    const key = idempotencyKey({ card: run.card, threadId: run.threadId, step: STEPS[2], kind });
+    const key = idempotencyKey({ card: run.card, threadId: run.threadId, step: STEPS[4], kind });
     const details = { pr_url: url, pr_number: number };
     await run.board.event(run.card, run.leaseEpoch, {
         kind, summary: `PR ready: ${url}`, details, actor: "harness", idempotency_key: key,
@@ -44,18 +108,21 @@ async function postLink(run, { number, url, branch }) {
 
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, githubApiUrl } = {}) {
     if (!config.githubToken) throw new Error("GITHUB_TOKEN is required for shipping");
-    const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl });
+    const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl,
+        baseBranch: config.baseBranch, integrationBranch: config.integrationBranch });
     const { runShipper: shipper = runShipper } = agents;
     const options = { provider, limits: config.limits };
     const writeStep = jobStep(STEPS[0], config, (run, card) => write(run, config, github, card, shipper, options));
-    const readyStep = jobStep(STEPS[1], config, async (_run, number) => {
-        await github.markReady({ number });
-        return "ready";
-    });
-    const linkStep = jobStep(STEPS[2], config, postLink);
+    const readyStep = jobStep(STEPS[1], config, async (_run, number) => { await github.markReady({ number }); return "ready"; });
+    const mergeStep = jobStep(STEPS[2], config, (run, card, pr) => mergeCard(run, github, config, card, pr));
+    const morningStep = jobStep(STEPS[3], config, (run) => morning(run, github, config));
+    const linkStep = jobStep(STEPS[4], config, postLink);
     return entrypoint({ name: "ship", journal }, async ({ card }) => {
         const pr = await writeStep(card);
         await readyStep(pr.number);
+        const merged = await mergeStep(card, pr);
+        if (merged.outcome === "failed") return merged;
+        await morningStep();
         return linkStep(pr);
     });
 }

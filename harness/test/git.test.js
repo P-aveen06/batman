@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
 import {
-    commitStep, commitsSince, createAskpass, ensureClone, findTrailerCommit, gitIn, headSha, prepareBranch, pushBranch, resetTo, trackedRemoteSha,
+    commitStep, commitsSince, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, gitIn, headSha, prepareBranch, pushBranch, resetTo, trackedRemoteSha,
 } from "../lib/git.js";
 import { createRunLog } from "../lib/run-log.js";
 
@@ -53,6 +53,8 @@ function fixture(t) {
     git(seed, "add", "-A");
     git(seed, "commit", "--no-gpg-sign", "-m", "seed");
     git(seed, "push", remote, "main");
+    git(seed, "switch", "-c", "agent/integration");
+    git(seed, "push", remote, "agent/integration");
     const startCommit = git(seed, "rev-parse", "HEAD");
     const clone = (askpass) => ensureClone({ repoUrl: remote, workspace, askpass });
     return { root, remote, seed, workspace, startCommit, clone, log };
@@ -70,7 +72,7 @@ async function writeStep(workspace, stepId, text = stepId) {
     return commitStep({ workspace, stepId, message: `Step ${stepId}` });
 }
 
-test("clones once, starts at origin/main, and prefers a local then tracked branch on retry", async (t) => {
+test("clones once, starts at origin/integration, and prefers a local then tracked branch on retry", async (t) => {
     const { workspace, remote, seed, startCommit, clone } = fixture(t);
     git(seed, "commit", "--allow-empty", "--no-gpg-sign", "-m", "prior remote attempt");
     const prior = git(seed, "rev-parse", "HEAD");
@@ -81,11 +83,11 @@ test("clones once, starts at origin/main, and prefers a local then tracked branc
     assert.deepEqual(await prepareBranch({ workspace, cardId: 42, attempt: 1 }), { branch: BRANCH, startCommit });
     assert.equal(await headSha(workspace), startCommit);
     const local = await writeStep(workspace, "retry-local");
-    git(seed, "push", remote, "main");
+    git(seed, "push", remote, "agent/integration");
     git(workspace, "config", "--local", "--unset", "core.sharedRepository");
     assert.equal(await clone(), workspace);
     assert.equal(git(workspace, "config", "--local", "--get", "core.sharedRepository"), "group");
-    assert.equal(git(workspace, "rev-parse", "origin/main"), prior);
+    assert.equal(git(workspace, "rev-parse", "origin/agent/integration"), prior);
     assert.equal(await headSha(workspace), local);
     git(workspace, "switch", "main");
     assert.deepEqual(await prepareBranch({ workspace, cardId: 42, attempt: 2 }), { branch: BRANCH, startCommit: local });
@@ -265,4 +267,56 @@ test("askpass is private, never puts its token in argv or errors, and runs only 
     const push = authenticated.find(({ argv }) => argv.includes("push"));
     assert.ok(push.argv.includes(`--force-with-lease=${REF}:`));
     assert.ok(push.argv.includes(`HEAD:${REF}`));
+});
+
+test("ensureIntegrationBranch creates a missing integration branch from main and pushes it", async (t) => {
+    const { workspace, remote, seed, clone } = fixture(t);
+    git(seed, "push", remote, ":refs/heads/agent/integration");
+    await clone();
+    await ensureIntegrationBranch({ workspace, integrationBranch: "agent/integration", baseBranch: "main", allowedRepo: remote });
+    assert.equal(git(remote, "rev-parse", "refs/heads/agent/integration"), git(remote, "rev-parse", "refs/heads/main"));
+    await ensureIntegrationBranch({ workspace, integrationBranch: "agent/integration", baseBranch: "main", allowedRepo: remote });
+    assert.equal(git(remote, "rev-parse", "refs/heads/agent/integration"), git(remote, "rev-parse", "refs/heads/main"));
+});
+
+test("ensureIntegrationBranch merges an advanced main into the integration branch with a merge commit", async (t) => {
+    const { workspace, remote, seed, clone } = fixture(t);
+    const before = git(remote, "rev-parse", "refs/heads/agent/integration");
+    git(seed, "switch", "main");
+    writeFileSync(join(seed, "main-only.txt"), "landed on main\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "--no-gpg-sign", "-m", "Main moves on");
+    git(seed, "push", remote, "main");
+    await clone();
+    await ensureIntegrationBranch({ workspace, integrationBranch: "agent/integration", baseBranch: "main", allowedRepo: remote });
+    const after = git(remote, "rev-parse", "refs/heads/agent/integration");
+    assert.notEqual(after, before);
+    assert.equal(git(remote, "rev-list", "--parents", "-n", "1", after).split(" ").length, 3);
+    assert.equal(git(remote, "rev-parse", "refs/heads/main"), git(remote, "rev-parse", `${after}^2`));
+    assert.equal(await headSha(workspace), after);
+});
+
+test("ensureIntegrationBranch aborts a conflicting merge with IntegrationConflictError and leaves the remote alone", async (t) => {
+    const { workspace, remote, seed, clone } = fixture(t);
+    writeFileSync(join(seed, "README.md"), "integration side\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "--no-gpg-sign", "-m", "Integration edits README");
+    git(seed, "push", remote, "agent/integration");
+    const before = git(remote, "rev-parse", "refs/heads/agent/integration");
+    git(seed, "switch", "main");
+    writeFileSync(join(seed, "README.md"), "main side\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "--no-gpg-sign", "-m", "Main edits README");
+    git(seed, "push", remote, "main");
+    await clone();
+    await assert.rejects(ensureIntegrationBranch({ workspace, integrationBranch: "agent/integration", baseBranch: "main", allowedRepo: remote }),
+        { name: "IntegrationConflictError", message: "Integration branch conflicts with main; needs you" });
+    assert.equal(git(remote, "rev-parse", "refs/heads/agent/integration"), before);
+    assert.equal(git(workspace, "status", "--porcelain"), "");
+});
+
+test("ensureIntegrationBranch refuses an integration branch outside the agent namespace", async (t) => {
+    const { workspace, remote, clone } = fixture(t);
+    await clone();
+    await assert.rejects(ensureIntegrationBranch({ workspace, integrationBranch: "main", baseBranch: "main", allowedRepo: remote }), /agent\//u);
 });

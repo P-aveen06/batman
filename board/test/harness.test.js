@@ -48,18 +48,21 @@ test("publishes only the latest global health report, without a lease or credent
     expect(await expectJson(call("/health"), 200)).toEqual(saved);
 });
 
+// With the serial pipeline off, claims use the plain stage priority order (the pre-SERIAL_PIPELINE behaviour).
+const claimWithoutSerial = () => expectJson(harness("/claim", { body: { holder: "runner" }, overrides: { SERIAL_PIPELINE: "false" } }), 200);
+
 test("claims in stage priority and position order, skipping cards with live leases", async () => {
     const ship = await queue("Ship first in history");
-    await done(await picked());
-    await done(await picked());
+    await done(await claimWithoutSerial());
+    await done(await claimWithoutSerial());
     const validation = await queue("Validation next in history");
-    await done(await picked());
+    await done(await claimWithoutSerial());
     const build = await queue("Build last in history");
     const buildTop = await queue("At top");
     await expectJson(move(buildTop.id, "build", 1), 200);
 
     const claims = [];
-    for (let i = 0; i < 4; i++) claims.push(await picked());
+    for (let i = 0; i < 4; i++) claims.push(await claimWithoutSerial());
     expect(claims.map(({ lease }) => [lease.task_id, lease.job])).toEqual([
         [buildTop.id, "build"], [build.id, "build"], [validation.id, "validation"], [ship.id, "ship"],
     ]);
@@ -67,6 +70,39 @@ test("claims in stage priority and position order, skipping cards with live leas
     const events = await expectJson(call(`/tasks/${buildTop.id}/events`), 200);
     expect(events[0]).toMatchObject({ kind: "picked_up", actor: "harness", details: { holder: "runner", job: "build" } });
     expect((await claim()).status).toBe(204);
+});
+
+test("serial pipeline: a build card waits while another card is validating or in PR", async () => {
+    const first = await queue("First card");
+    const build = await picked();
+    expect(build.lease.task_id).toBe(first.id);
+    await done(build);
+    const validating = await picked();
+    expect([validating.lease.task_id, validating.lease.job]).toEqual([first.id, "validation"]);
+    const second = await queue("Second card");
+    expect((await claim()).status).toBe(204);
+    expect((await claimWithoutSerial()).lease).toMatchObject({ task_id: second.id, job: "build" });
+});
+
+test("serial pipeline: a build card is allowed once the other card needs you", async () => {
+    const first = await queue("Failing card");
+    await done(await picked());
+    const validating = await picked();
+    expect(validating.lease.task_id).toBe(first.id);
+    const second = await queue("Waiting card");
+    expect((await claim()).status).toBe(204);
+    await expectJson(result(validating, "failed", { remarks: "Needs a person" }), 200);
+    const claimed = await picked();
+    expect(claimed.lease).toMatchObject({ task_id: second.id, job: "build" });
+});
+
+test("serial pipeline: a card's own red retry is not blocked by itself", async () => {
+    const task = await queue("Retry card");
+    await done(await picked());
+    await expectJson(result(await picked(), "red"), 200);
+    const retry = await picked();
+    expect(retry.lease).toMatchObject({ task_id: task.id, job: "build" });
+    expect(retry.task.attempt).toBe(2);
 });
 
 test("extends leases and reclaims at expiry with a new epoch", async () => {

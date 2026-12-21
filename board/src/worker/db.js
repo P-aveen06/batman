@@ -232,7 +232,7 @@ export async function commitTransition(db, task, change, entry, options) {
     return { task: card(results.pop().results[0]), event: savedEvent };
 }
 
-export async function claimTask(db, holder, now, expiresAt) {
+export async function claimTask(db, holder, now, expiresAt, serialPipeline = true) {
     const epoch = newId();
     const [, , , taskRead, leaseRead] = await db.batch([
         db.prepare(`
@@ -242,12 +242,16 @@ export async function claimTask(db, holder, now, expiresAt) {
             WHERE task."column" IN (?5, ?6, ?7)
                 AND (task.run_status = 'queued' OR (task.run_status = 'running' AND lease.expires_at <= ?4))
                 AND (lease.task_id IS NULL OR lease.expires_at <= ?4)
+                AND (?8 = 0 OR task."column" <> 'build' OR NOT EXISTS (
+                    SELECT 1 FROM tasks AS active WHERE active.id <> task.id
+                        AND active."column" IN ('validation', 'in_pr') AND active.run_status IN ('queued', 'running')
+                ))
             ORDER BY CASE task."column" WHEN ?5 THEN 1 WHEN ?6 THEN 2 ELSE 3 END,
                 task.position, task.id
             LIMIT 1
             ON CONFLICT (task_id) DO UPDATE SET holder = excluded.holder, job = excluded.job,
                 epoch_id = excluded.epoch_id, expires_at = excluded.expires_at
-        `).bind(holder, epoch, expiresAt, now, ...CLAIM_ORDER),
+        `).bind(holder, epoch, expiresAt, now, ...CLAIM_ORDER, Number(serialPipeline)),
         db.prepare(`
             UPDATE tasks SET run_status = 'running', updated_at = ?, revision = ?
             WHERE id = (SELECT task_id FROM leases WHERE epoch_id = ?)

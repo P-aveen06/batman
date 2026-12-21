@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/validation.js";
-import { attachApis, fakeToken, git, review, setupJobs, until } from "./fixtures/jobs-support.js";
+import { attachApis, fakeToken, git, review, setupJobs, until, usage } from "./fixtures/jobs-support.js";
 
 const branch = "agent/task-42";
 const waitStep = STEPS[3];
@@ -29,7 +29,7 @@ test("validation judges review checks, publishes the exact head, and reuses an e
     const result = h.results.at(-1);
     assert.deepEqual([result.outcome, result.branch, result.pr_number, result.pr_url], ["done", branch, 7, api.pull.html_url]);
     assert.equal(git(h.remote, "rev-parse", `refs/heads/${branch}`), git(h.workspace, "rev-parse", "HEAD"));
-    assert.deepEqual([api.opens, api.pull.draft, api.pull.base], [1, true, "main"]);
+    assert.deepEqual([api.opens, api.pull.draft, api.pull.base.ref], [1, true, "agent/integration"]);
     assert.ok(api.requests.some(({ search }) => new URLSearchParams(search).get("head") === `fixture:${branch}`));
     assert.equal(h.get("validation", "checks").checks[1].result, "pass");
     assert.equal(h.get("validation", "checks").gate.status, "OK");
@@ -168,4 +168,19 @@ test("shutdown interrupts analysis without posting a failed Board result", { tim
     assert.deepEqual(h.results.map(({ job }) => job), ["build"]);
     assert.equal(h.state.readCurrent().threadId, "validation-1");
     assert.ok(h.entries().some(({ step, event }) => step === waitStep && event === "step_failed"));
+});
+
+test("validation stops before pushing or opening a PR when the card adds no commits", async (t) => {
+    const h = await setupJobs(t);
+    const api = await attachApis(t, h);
+    h.agents.runBuilder = async () => ({ remarks: "Nothing needed", diffFacts: { diffStat: [] }, usage });
+    await h.dispatch("build");
+    assert.equal(h.results.at(-1).outcome, "done");
+    // The fixture Tirion always commits, so rewind the card branch to the integration tip it started from.
+    git(h.workspace, "reset", "--hard", h.state.readManifest(42, "build-1").startCommit);
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks],
+        ["failed", "Nothing to change: the work is already on the integration branch"]);
+    assert.equal(api.opens, 0);
+    assert.ok(!api.requests.some(({ method }) => method === "POST"));
 });

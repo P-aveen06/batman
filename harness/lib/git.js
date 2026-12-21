@@ -18,6 +18,7 @@ case "$1" in
 esac
 `;
 const GIT_OPTIONS = ["-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "http.followRedirects=false"];
+const HARNESS_IDENTITY = ["author", "committer"].flatMap((role) => ["-c", `${role}.name=nightshift-harness`, "-c", `${role}.email=harness@localhost`]);
 
 export async function createAskpass({ dataDir, token }) {
     if (typeof token !== "string" || !token || /[\r\n\0]/u.test(token)) throw new Error("Invalid Git credential");
@@ -139,7 +140,7 @@ async function branchRef(workspace, branch) {
     return ref;
 }
 
-export async function prepareBranch({ workspace, cardId, attempt }) {
+export async function prepareBranch({ workspace, cardId, attempt, integrationBranch = "agent/integration" }) {
     if (!["string", "number"].includes(typeof cardId) || !CARD_ID.test(cardId) || !Number.isSafeInteger(attempt) || attempt < 1) {
         throw new Error("Invalid Git branch attempt");
     }
@@ -147,7 +148,7 @@ export async function prepareBranch({ workspace, cardId, attempt }) {
     const local = await branchRef(workspace, branch);
     const remote = `refs/remotes/origin/${branch}`;
     if (attempt === 1) {
-        await run(workspace, ["switch", "--no-track", "-C", branch, "refs/remotes/origin/main"]);
+        await run(workspace, ["switch", "--no-track", "-C", branch, `refs/remotes/origin/${integrationBranch}`]);
     } else if (await refSha(workspace, local, { allowMissing: true })) {
         await run(workspace, ["switch", "--no-guess", branch]);
     } else {
@@ -170,8 +171,7 @@ export async function commitStep({ workspace, stepId, message }) {
     await run(workspace, ["reset", "--quiet", "HEAD", "--", ":(top).nightshift"]);
     const clean = await run(workspace, ["diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv"], { allowMissing: true });
     if (clean !== null) return null;
-    const identity = ["author", "committer"].flatMap((role) => ["-c", `${role}.name=nightshift-harness`, "-c", `${role}.email=harness@localhost`]);
-    await run(workspace, [...identity, "commit", "--no-gpg-sign", "--cleanup=verbatim", "-m", message, "-m", trailer], { operation: "commit" });
+    await run(workspace, [...HARNESS_IDENTITY, "commit", "--no-gpg-sign", "--cleanup=verbatim", "-m", message, "-m", trailer], { operation: "commit" });
     return headSha(workspace);
 }
 
@@ -214,6 +214,37 @@ export async function pushBranch({ workspace, branch, expectedRemoteSha, askpass
     await run(workspace, ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no", "--receive-pack=git-receive-pack",
         `--force-with-lease=${ref}:${expected}`, "--", "origin", `HEAD:${ref}`], { askpass });
     return head;
+}
+
+export class IntegrationConflictError extends Error {
+    constructor() { super("Integration branch conflicts with main; needs you"); this.name = "IntegrationConflictError"; }
+}
+
+export async function ensureIntegrationBranch({ workspace, integrationBranch, baseBranch, askpass, allowedRepo }) {
+    const baseRef = `refs/remotes/origin/${baseBranch}`;
+    const integrationRef = await branchRef(workspace, integrationBranch);
+    const remoteRef = `refs/remotes/origin/${integrationBranch}`;
+    const old = await refSha(workspace, remoteRef, { allowMissing: true });
+    if (!old) {
+        await run(workspace, ["switch", "--no-track", "-C", integrationBranch, baseRef]);
+        const created = await pushBranch({ workspace, branch: integrationBranch, expectedRemoteSha: null, askpass, allowedRepo });
+        await run(workspace, ["update-ref", integrationRef, created]);
+        await run(workspace, ["update-ref", remoteRef, created]);
+        return;
+    }
+    try {
+        await run(workspace, ["merge-base", "--is-ancestor", baseRef, remoteRef]);
+        return;
+    } catch { /* main has advanced beyond the integration branch */ }
+    await run(workspace, ["switch", "--no-track", "-C", integrationBranch, remoteRef]);
+    try { await run(workspace, [...HARNESS_IDENTITY, "merge", "--no-ff", "--no-edit", baseRef]); }
+    catch {
+        await run(workspace, ["merge", "--abort"]).catch(() => {});
+        throw new IntegrationConflictError();
+    }
+    const merged = await pushBranch({ workspace, branch: integrationBranch, expectedRemoteSha: old, askpass, allowedRepo });
+    await run(workspace, ["update-ref", integrationRef, merged]);
+    await run(workspace, ["update-ref", remoteRef, merged]);
 }
 
 function readRemoteSha(output, ref) {

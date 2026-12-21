@@ -158,3 +158,74 @@ test("REST, GraphQL and malformed-response errors keep the status but not creden
     await assert.rejects(run(() => github.markReady({ number })), expected(200, /Invalid mark-ready response/u));
     await assert.rejects(run(() => github.findPull({ branch: "test" })), expected(undefined, /Request failed/u));
 });
+
+function stubFetch(routes) {
+    const calls = [];
+    const fetch = async (href, init = {}) => {
+        const url = new URL(href);
+        const body = init.body ? JSON.parse(init.body) : null;
+        calls.push({ method: init.method, url, body });
+        const reply = routes({ method: init.method, url, body });
+        const status = reply.status ?? 200;
+        return { ok: status < 400, status, json: async () => reply.json ?? {} };
+    };
+    return { fetch, calls };
+}
+
+const cardPull = (base, extra = {}) => ({ number, html_url, base: { ref: base }, head: { ref: "agent/task-42" }, merged: false, ...extra });
+
+test("mergePull squashes only card PRs whose base is the integration branch and pins the head SHA", async () => {
+    const sha = "a".repeat(40);
+    const { fetch, calls } = stubFetch(({ method, url }) => {
+        if (method === "GET") return { json: cardPull("agent/integration") };
+        return { json: { sha: "b".repeat(40), merged: true } };
+    });
+    const github = createGitHub({ token, repo: "acme/demo", fetch, baseBranch: "main", integrationBranch: "agent/integration" });
+    const result = await github.mergePull({ number, sha, title: "Card (#17)" });
+    assert.equal(result.sha, "b".repeat(40));
+    const merge = calls.at(-1);
+    assert.equal(merge.method, "PUT");
+    assert.equal(merge.url.pathname, `${pulls}/${number}/merge`);
+    assert.deepEqual(merge.body, { merge_method: "squash", sha, commit_title: "Card (#17)" });
+});
+
+test("mergePull refuses any PR whose base is main, and never calls the merge endpoint", async () => {
+    for (const base of ["main", "release"]) {
+        const { fetch, calls } = stubFetch(() => ({ json: cardPull(base) }));
+        const github = createGitHub({ token, repo: "acme/demo", fetch, baseBranch: "main", integrationBranch: "agent/integration" });
+        await assert.rejects(github.mergePull({ number, sha: "c".repeat(40), title: "x" }), (error) => error instanceof GitHubError);
+        assert.ok(calls.every(({ method }) => method === "GET"));
+    }
+});
+
+test("mergePull maps 405 and 409 to MergeRejectedError and returns the merged SHA on a re-run", async () => {
+    for (const status of [405, 409]) {
+        const { fetch } = stubFetch(({ method }) => method === "GET" ? { json: cardPull("agent/integration") } : { status, json: { message: "nope" } });
+        const github = createGitHub({ token, repo: "acme/demo", fetch, baseBranch: "main", integrationBranch: "agent/integration" });
+        await assert.rejects(github.mergePull({ number, sha: "d".repeat(40), title: "x" }), { name: "MergeRejectedError", status });
+    }
+    const { fetch, calls } = stubFetch(() => ({ json: cardPull("agent/integration", { merged: true, merge_commit_sha: "e".repeat(40) }) }));
+    const github = createGitHub({ token, repo: "acme/demo", fetch, baseBranch: "main", integrationBranch: "agent/integration" });
+    assert.deepEqual(await github.mergePull({ number, sha: "d".repeat(40), title: "x" }), { merge_commit_sha: "e".repeat(40) });
+    assert.ok(calls.every(({ method }) => method === "GET"));
+});
+
+test("findPull filters by base and listMergedInto returns merged PRs into the base newest first", async () => {
+    const merged = (n, at) => ({ number: n, base: { ref: "agent/integration" }, merged_at: at, html_url, title: `PR ${n}` });
+    const { fetch } = stubFetch(({ url }) => {
+        if (url.pathname === pulls && url.searchParams.get("state") === "open") {
+            return { json: [cardPull("main"), cardPull("agent/integration")] };
+        }
+        if (url.pathname === pulls && url.searchParams.get("state") === "closed") {
+            return { json: [merged(1, "2026-12-20T01:00:00Z"), { ...merged(2, "2026-12-21T01:00:00Z"), base: { ref: "main" } }, merged(3, "2026-12-21T02:00:00Z"), { ...merged(4, null) }] };
+        }
+        return { json: {} };
+    });
+    const github = createGitHub({ token, repo: "acme/demo", fetch, baseBranch: "main", integrationBranch: "agent/integration" });
+    assert.equal((await github.findPull({ branch: "agent/task-42", base: "agent/integration" })).base.ref, "agent/integration");
+    assert.equal(await github.findPull({ branch: "agent/task-42", base: "release" }), null);
+    const rows = await github.listMergedInto({ base: "agent/integration", since: "2026-12-20T12:00:00+00:00" });
+    assert.deepEqual(rows.map(({ number: n }) => n), [3]);
+    const all = await github.listMergedInto({ base: "agent/integration" });
+    assert.deepEqual(all.map(({ number: n }) => n), [3, 1]);
+});

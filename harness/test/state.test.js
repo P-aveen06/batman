@@ -74,6 +74,10 @@ test("config has frozen defaults and strictly parses overrides without echoing i
     const env = { BOARD_URL: "http://127.0.0.1:1///", HARNESS_TOKEN: "fixture-secret" };
     const defaults = readHarnessConfig(env);
     assert.equal(defaults.boardUrl, "http://127.0.0.1:1");
+    assert.equal(defaults.integrationBranch, "agent/integration");
+    assert.equal(defaults.baseBranch, "main");
+    assert.throws(() => readHarnessConfig({ ...env, INTEGRATION_BRANCH: "main" }), /must start with agent\//u);
+    assert.throws(() => readHarnessConfig({ ...env, INTEGRATION_BRANCH: "agent/bad name" }), /valid Git branch/u);
     assert.equal(defaults.dataDir, "/var/lib/nightshift");
     assert.ok(Object.isFrozen(defaults) && Object.isFrozen(defaults.intervals.retryDelaysMs));
     assert.deepEqual(defaults.intervals, {

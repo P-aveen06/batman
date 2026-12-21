@@ -47,16 +47,20 @@ function checkResultNotRun({ id, title, type }) {
 }
 
 async function push(run, config, card, { branch, head }) {
+    const { startCommit } = requireArtifact(run.manifestFor("build", card.attempt), "Build manifest");
+    if (Number((await gitIn(run.workspace, ["rev-list", "--count", `${startCommit}..HEAD`])).trim()) === 0) {
+        return { outcome: "failed", remarks: "Nothing to change: the work is already on the integration branch" };
+    }
     const { expectedRemoteSha } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");
     const askpass = await createAskpass({ dataDir: config.dataDir, token: config.githubToken });
     return pushBranch({ workspace: run.workspace, branch, expectedRemoteSha, askpass, allowedRepo: config.repoUrl, expectedHead: head });
 }
 
-async function draft(run, github, card, branch) {
-    let pull = await github.findPull({ branch });
+async function draft(run, config, github, card, branch) {
+    let pull = await github.findPull({ branch, base: config.integrationBranch });
     if (!pull) {
         const { remarks: body } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");
-        pull = await github.openDraftPull({ branch, base: "main", title: run.clean(`[Nightshift] ${card.title}`), body });
+        pull = await github.openDraftPull({ branch, base: config.integrationBranch, title: run.clean(`[Nightshift] ${card.title}`), body });
     }
     const pr = { number: pull.number, url: pull.html_url };
     run.save("pr", pr);
@@ -124,14 +128,15 @@ async function decide(run, input, pr, remarks) {
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, githubApiUrl } = {}) {
     if (!config.githubToken) throw new Error("GITHUB_TOKEN is required for validation");
     if (!config.sonar.projectKey) throw new Error("SONAR_PROJECT_KEY is required for validation");
-    const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl });
+    const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl,
+        baseBranch: config.baseBranch, integrationBranch: config.integrationBranch });
     const sonar = createSonarClient(config.sonar);
     const { judgeReviewCheck: judge = judgeReviewCheck, runFixBrief: getBrief = runFixBrief } = agents;
     const options = { provider, limits: config.limits };
     const step = (index, fn) => jobStep(STEPS[index], config, fn);
     const e2eStep = step(0, (run, card) => e2e(run, config, card, judge, options));
     const pushStep = step(1, (run, card, checks) => push(run, config, card, checks));
-    const draftStep = step(2, (run, card, branch) => draft(run, github, card, branch));
+    const draftStep = step(2, (run, card, branch) => draft(run, config, github, card, branch));
     const waitStep = step(3, (run, pr, sha) => wait(run, config, pr, sha));
     const gateStep = step(4, async (run, pr, checks) => {
         const gate = await sonar.gate(pr);
@@ -144,7 +149,9 @@ export function create({ journal, agents = {}, config = readHarnessConfig(), pro
 
     return entrypoint({ name: "validation", journal }, async ({ card }) => {
         const checks = await e2eStep(card);
-        const sha = await pushStep(card, checks);
+        const pushed = await pushStep(card, checks);
+        if (pushed?.outcome === "failed") return pushed;
+        const sha = pushed;
         const pr = await draftStep(card, checks.branch);
         const status = await waitStep(pr.number, sha);
         if (status === "timeout") return { outcome: "failed", remarks: "Sonar did not report an analysis within 30 minutes" };

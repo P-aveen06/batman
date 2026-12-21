@@ -77,11 +77,28 @@ function readApp(env) {
     });
 }
 
+// The same rules as `git check-ref-format refs/heads/<name>`; Git re-checks every branch name it is given at run time.
+const INVALID_REF_CHARS = /[\u0000-\u0020\u007f~^:?*\[\\]/u;
+
+function validBranchName(value) {
+    return value.length > 0 && !INVALID_REF_CHARS.test(value) && !value.includes("..") && !value.includes("@{") &&
+        value !== "@" && !value.includes("//") && !value.endsWith("/") && !value.endsWith(".") &&
+        value.split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+function branchName(value, name) {
+    if (!value.startsWith("agent/")) throw new Error(`${name} must start with agent/`);
+    if (!validBranchName(value)) throw new Error(`${name} must be a valid Git branch`);
+    return value;
+}
+
 export function readHarnessConfig(env = process.env) {
     const repoUrl = env.HARNESS_REPO_URL || DEFAULT_REPO_URL;
     return Object.freeze({
         repoUrl,
         repo: repoName(repoUrl),
+        integrationBranch: branchName(env.INTEGRATION_BRANCH || "agent/integration", "INTEGRATION_BRANCH"),
+        baseBranch: env.BASE_BRANCH || "main",
         githubToken: env.GITHUB_TOKEN?.trim(),
         sonar: Object.freeze({
             token: env.SONAR_TOKEN?.trim(), organization: env.SONAR_ORGANIZATION,
