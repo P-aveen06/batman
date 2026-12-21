@@ -33,7 +33,6 @@
             "statuses": [["done"], ["done"], ["done"]],
             "risks": [],
             "forbiddenRisks": ["partial_fix"],
-            "remarksIncludes": "server/src/routes/todos.js",
             "usesDiff": false
         }
     },

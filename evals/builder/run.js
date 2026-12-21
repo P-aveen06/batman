@@ -35,8 +35,22 @@ export async function prepareBuilderCase(sampleDir, cache, patch, { id, card, pl
     }
 }
 
+export function runBuilderEval({ onEvent, ...input }) {
+    const repairReasons = [];
+    return runBuilder({ ...input, onEvent(event, evidence) {
+        if (event.type === "builder_repair") {
+            repairReasons.push(...event.issues);
+        }
+        onEvent(event, evidence && { ...evidence, repairReasons });
+    } });
+}
+
+export function scoreBuilderEval(result, expected, evidence) {
+    return { ...scoreBuilder(result, expected, evidence), repairReasons: evidence?.repairReasons ?? [] };
+}
+
 await reportCli({
-    url: import.meta.url, version: BUILDER_VERSION, run: runBuilder, score: scoreBuilder,
+    url: import.meta.url, version: BUILDER_VERSION, run: runBuilderEval, score: scoreBuilderEval,
     async prepare(dir) {
         const cache = join(dir, ".cache");
         const sample = await prepareSampleCheckout(join(dir, "../planner/.cache"));
