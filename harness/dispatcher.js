@@ -9,6 +9,8 @@ import { runContext, withRunContext } from "./lib/run-context.js";
 import { createRunLog, harnessSha } from "./lib/run-log.js";
 import { createState, stepsFingerprint } from "./lib/state.js";
 
+const finalOutcomes = ["done", "red", "failed"];
+
 const missingJob = {
     VERSION: "unregistered", STEPS: [],
     create() { throw new Error("No job registered for this claim"); },
@@ -102,6 +104,14 @@ async function workspaceCommit(workspace) {
     return sha === "unknown" ? null : sha;
 }
 
+async function hasCompletedSteps({ state, card, job }, threadId, steps) {
+    if (steps.length === 0) return false;
+    const records = await state.journalFor(card).list({ taskId: job, epochId: threadId, stepKind: "activity" });
+    const completed = new Set(records.filter(({ status }) => status === "succeeded").map(({ stepId }) => stepId));
+    // Each job step is called once at the top level, so nested activities cannot count as completed steps.
+    return steps.every((step) => completed.has(JSON.stringify([step, 0])));
+}
+
 async function prepareThread(run, job) {
     const { current, ctx, fields } = run;
     const { state, card, log, workspace } = ctx;
@@ -110,14 +120,14 @@ async function prepareThread(run, job) {
     const { latest, next } = restartSlots(state, card, base);
     let thread = current.registering ? latest : current.threadId;
     let prior = state.readManifest(card, thread);
-    if (current.registering && prior?.resultPosted) {
-        thread = next;
-        prior = null;
-    }
-    const restart = prior && (prior.jobVersion !== job.VERSION || prior.stepsFingerprint !== steps);
+    const posted = current.registering && prior?.resultPosted;
+    const restart = prior && !posted && (prior.jobVersion !== job.VERSION || prior.stepsFingerprint !== steps);
     if (restart) {
         await job.onRestart?.({ manifest: prior, workspace });
         log.info("recovery", { ...fields, details: { reason: "version_mismatch", threadId: next } });
+    } else if (current.registering && prior && (posted || await hasCompletedSteps(ctx, thread, job.STEPS))) {
+        thread = next;
+        prior = null;
     }
     const startCommit = prior?.startCommit ?? current.startCommit ?? await workspaceCommit(workspace);
     const increment = Number(current.registering || !prior);
@@ -157,7 +167,7 @@ async function invokeJob(run, job) {
     const task = current.task ?? { id: ctx.card, attempt: ctx.attempt };
     const lease = current.lease ?? { task_id: ctx.card, job: ctx.job, epoch_id: ctx.leaseEpoch, holder: current.holder };
     const result = await workflow.invoke({ card: task, lease, threadId: ctx.threadId }, { threadId: ctx.threadId, signal });
-    if (!["done", "red", "failed"].includes(result?.outcome)) throw new Error("Invalid job outcome");
+    if (!finalOutcomes.includes(result?.outcome)) throw new Error("Invalid job outcome");
     const { outcome, remarks, branch, pr_url, pr_number } = result;
     const clean = (text) => typeof text === "string" ? safeText(text, ctx.secrets) : undefined;
     const message = outcome === "failed" ? safeError(remarks || "Job failed without a reason", ctx.secrets) : clean(remarks);
@@ -222,7 +232,7 @@ async function reportResult(run, body, shutdown) {
         run.loseLease();
         return finish(run, "lease_lost");
     }
-    if (ctx.job === "build" && ["done", "failed"].includes(body.outcome)) {
+    if (finalOutcomes.includes(body.outcome)) {
         const manifest = ctx.state.readManifest(ctx.card, ctx.threadId);
         ctx.state.writeManifest(ctx.card, ctx.threadId, { ...manifest, resultPosted: true });
     }

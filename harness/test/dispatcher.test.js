@@ -8,11 +8,14 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { entrypoint } from "@future-agi/omega-core";
 import { createDispatcher, createMirror } from "../dispatcher.js";
+import { STEPS as shipSteps } from "../jobs/ship.js";
+import { STEPS as validationSteps } from "../jobs/validation.js";
 import { createBoardClient, LeaseLostError } from "../lib/board-client.js";
 import { readHarnessConfig } from "../lib/config.js";
 import { createHealthCheck } from "../lib/health.js";
-import { withRunContext } from "../lib/run-context.js";
+import { loggedStep, withRunContext } from "../lib/run-context.js";
 import { createRunLog } from "../lib/run-log.js";
 import { createState, stepsFingerprint } from "../lib/state.js";
 import { JOBS } from "./fixtures/fake-jobs.js";
@@ -41,7 +44,7 @@ function routeBoard(fake, req, res, body) {
         if (!fake.queued) return reply(res, 204);
         fake.queued = false;
         fake.lease = {
-            task_id: task.id, job: "build", holder: body.holder, epoch_id: `epoch-${++fake.epochs}`,
+            task_id: task.id, job: fake.job, holder: body.holder, epoch_id: `epoch-${++fake.epochs}`,
             expires_at: new Date(Date.now() + 60_000).toISOString(),
         };
         return reply(res, 200, { task, lease: fake.lease });
@@ -74,7 +77,7 @@ function routeBoard(fake, req, res, body) {
 
 async function setup(t, overrides = {}, mirror) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-dispatcher-"));
-    const fake = { queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [],
+    const fake = { job: "build", queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [],
         faults: new Map(), claims: 0, healthReports: [] };
     const server = createServer(async (req, res) => {
         let text = "";
@@ -107,6 +110,27 @@ async function setup(t, overrides = {}, mirror) {
         trace: () => lines(join(workspace, "trace")),
         dispatcher: createDispatcher({ config, board, jobs: JOBS, state, log, checkHealth: async () => [] }),
     };
+}
+
+async function setupJob(t, name, steps) {
+    const h = await setup(t);
+    h.fake.job = name;
+    const activities = steps.slice(0, -1).map((step) => loggedStep(step, async () => {
+        await h.fake.beforeStep?.(step);
+        return step;
+    }));
+    const decide = loggedStep(steps.at(-1), () => ({ outcome: h.fake.outcome ?? "done" }));
+    const job = {
+        VERSION: "fake-v1", STEPS: steps,
+        create({ journal }) {
+            return entrypoint({ name, journal }, async () => {
+                for (const step of activities) await step();
+                return decide();
+            });
+        },
+    };
+    h.dispatcher = createDispatcher({ ...h, jobs: { [name]: job } });
+    return h;
 }
 
 async function setupWithMirror(t) {
@@ -254,6 +278,69 @@ for (const outcome of ["done", "failed"]) {
     });
 }
 
+for (const legacy of [false, true]) {
+    test(`re-claiming failed validation runs all steps fresh (${legacy ? "legacy journal" : "posted result"})`, async (t) => {
+        const h = await setupJob(t, "validation", validationSteps);
+        h.fake.outcome = "failed";
+        await h.dispatcher.runOnce();
+        assert.deepEqual(results(h), [["failed", "card-42:validation-1:result-1:failed"]]);
+        const manifest = h.state.readManifest(task.id, "validation-1");
+        assert.equal(manifest.resultPosted, true);
+        if (legacy) {
+            delete manifest.resultPosted;
+            h.state.writeManifest(task.id, "validation-1", manifest);
+        }
+
+        // The board makes no claim available while held, then queues the same attempt on resume.
+        await h.dispatcher.runOnce();
+        assert.equal(h.fake.epochs, 1);
+        h.fake.outcome = "done";
+        h.fake.queued = true;
+        await h.dispatcher.runOnce();
+        const entries = h.logs();
+        assert.deepEqual(results(h).at(-1), ["done", "card-42:validation-1.r1:result-1:done"]);
+        assert.deepEqual(entries.filter(({ event }) => event === "step_started").map(({ step }) => step),
+            [...validationSteps, ...validationSteps]);
+        assert.ok(!entries.some(({ event }) => ["resumed", "step_replayed"].includes(event)));
+    });
+}
+
+test("a hold mid-validation replays finished steps in the same thread", async (t) => {
+    const h = await setupJob(t, "validation", validationSteps);
+    const { promise: gate, resolve: release } = Promise.withResolvers();
+    t.after(release);
+    const heldStep = validationSteps[1];
+    h.fake.beforeStep = (step) => step === heldStep ? gate : undefined;
+    const running = h.dispatcher.runOnce();
+    await until(() => h.logs().some(({ event, step }) => event === "step_started" && step === heldStep));
+    h.fake.hold = true;
+    await until(() => h.logs().some(({ event }) => event === "hold_requested"));
+    release();
+    await running;
+    assert.deepEqual(results(h), [["paused", "card-42:validation-1:result-1:paused"]]);
+    assert.equal(h.state.readManifest(task.id, "validation-1").resultPosted, undefined);
+
+    h.fake.hold = false;
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    const entries = h.logs();
+    assert.deepEqual(results(h).at(-1), ["done", "card-42:validation-1:result-2:done"]);
+    assert.equal(h.state.readManifest(task.id, "validation-1.r1"), null);
+    assert.deepEqual(entries.filter(({ event }) => event === "step_replayed").map(({ step }) => step), validationSteps.slice(0, 2));
+    assert.deepEqual(entries.filter(({ event }) => event === "step_started").map(({ step }) => step), validationSteps);
+    assert.equal(entries.filter(({ event }) => event === "resumed").length, 1);
+});
+
+for (const [job, steps, outcome] of [["ship", shipSteps, "done"], ["validation", validationSteps, "red"]]) {
+    test(`${job} ${outcome} acknowledgment marks the thread finished`, async (t) => {
+        const h = await setupJob(t, job, steps);
+        h.fake.outcome = outcome;
+        await h.dispatcher.runOnce();
+        assert.deepEqual(results(h), [[outcome, `card-42:${job}-1:result-1:${outcome}`]]);
+        assert.equal(h.state.readManifest(task.id, `${job}-1`).resultPosted, true);
+    });
+}
+
 test("recovers a committed build result even if its lease was released before acknowledgment", async (t) => {
     const h = await setup(t);
     h.fake.faults.set("result", ["commit-503"]);
@@ -342,7 +429,7 @@ test("heartbeat 409 discards the lease without reporting a result", async (t) =>
     assert.equal(h.state.readCurrent(), null);
 });
 
-test("result 409 still records lease loss and clears the run", async (t) => {
+test("result 409 leaves no posted marker, but a new claim reruns a completed journal", async (t) => {
     const h = await setup(t);
     h.fake.faults.set("result", [409]);
     await h.dispatcher.runOnce();
@@ -356,9 +443,9 @@ test("result 409 still records lease loss and clears the run", async (t) => {
 
     h.fake.queued = true;
     await h.dispatcher.runOnce();
-    assert.deepEqual(h.trace(), allSteps);
-    assert.deepEqual(results(h), [["done", "card-42:build-1:result-2:done"]]);
-    assert.deepEqual(h.logs().filter(({ event }) => event === "step_replayed").map(({ step }) => step), JOBS.build.STEPS);
+    assert.deepEqual(h.trace(), [...allSteps, ...allSteps]);
+    assert.deepEqual(results(h), [["done", "card-42:build-1.r1:result-1:done"]]);
+    assert.ok(!h.logs().some(({ event }) => ["resumed", "step_replayed"].includes(event)));
 });
 
 test("lease grace expires even if a heartbeat request never settles", async (t) => {
