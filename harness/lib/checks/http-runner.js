@@ -133,20 +133,23 @@ async function runStep(step, baseUrl, captures, requestTimeoutMs) {
             options.headers = { "content-type": "application/json" };
             options.body = JSON.stringify(request.body);
         }
-        const received = await fetch(url, options);
-        const parsed = parseResponse(await responseText(received));
-        response = { status: received.status, ...parsed };
-        const detail = verify(step.expect, response.status, parsed.json);
+        try {
+            const received = await fetch(url, options);
+            response = { status: received.status, ...parseResponse(await responseText(received)) };
+        } catch (error) {
+            const detail = signal.aborted ? `Request timed out after ${requestTimeoutMs} ms.` : error.message;
+            return { request, response: null, passed: false, detail, runnerError: true };
+        }
+        const detail = verify(step.expect, response.status, response.json);
         if (detail !== null) {
             return { request, response, passed: false, assertionFailed: true, detail };
         }
         for (const [name, path] of Object.entries(step.capture ?? {})) {
-            captures.set(name, pickCapture(parsed.json, path));
+            captures.set(name, pickCapture(response.json, path));
         }
         return { request, response, passed: true, detail: "Matched expectations." };
     } catch (error) {
-        const detail = signal.aborted ? `Request timed out after ${requestTimeoutMs} ms.` : error.message;
-        return { request, response: response ?? null, passed: false, detail };
+        return { request, response: response ?? null, passed: false, detail: error.message };
     }
 }
 
@@ -161,5 +164,6 @@ export async function runHttpCheck(check, baseUrl, { requestTimeoutMs = REQUEST_
             break;
         }
     }
-    return { id: check.id, type: check.type, passed: steps.every(({ passed }) => passed), steps };
+    const last = steps.at(-1);
+    return { id: check.id, type: check.type, passed: last?.passed ?? true, steps, ...(last?.runnerError && { error: last.detail }) };
 }

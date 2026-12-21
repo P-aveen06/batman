@@ -11,6 +11,8 @@ const HOST = "127.0.0.1";
 const builds = new Map();
 const git = promisify(execFile);
 
+class EarlyAppExit extends Error {}
+
 function splitStartCommand(command) {
     if (typeof command !== "string") {
         throw new TypeError("startCmd must be a string.");
@@ -45,6 +47,7 @@ function splitStartCommand(command) {
 function launch(command, args, options) {
     const env = { ...process.env, ...options.env };
     delete env.OPENCODE_API_KEY;
+    const spawnedAt = performance.now();
     const child = spawn(command, args, { ...options, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
@@ -55,7 +58,10 @@ function launch(command, args, options) {
         child.once("close", (code, signal) => resolve({ code, signal }));
     });
     // Register before readiness polling, since the app can exit at any time.
-    const exited = new Promise((resolve) => child.once("exit", resolve));
+    const exited = new Promise((resolve) => {
+        child.once("error", (error) => resolve({ error }));
+        child.once("exit", (code, signal) => resolve({ code, signal, elapsedMs: performance.now() - spawnedAt }));
+    });
     return { child, done, exited, output: () => output.trim() };
 }
 
@@ -86,13 +92,30 @@ export async function prepareApp({ repoDir = process.cwd(), revision, installCmd
     await builds.get(key);
 }
 
-async function freePort() {
+async function probePort(port, host) {
     const server = createServer();
-    server.listen(0, HOST);
+    server.listen(port, host);
     await once(server, "listening");
-    const { port } = server.address();
+    const address = server.address();
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    return port;
+    return address.port;
+}
+
+async function freePort(previousPort) {
+    while (true) {
+        const port = await probePort(0, HOST);
+        if (port === previousPort) {
+            continue;
+        }
+        try {
+            // With no host, Node tries the IPv6 wildcard and falls back to IPv4 if unavailable.
+            return await probePort(port);
+        } catch (error) {
+            if (error.code !== "EADDRINUSE") {
+                throw error;
+            }
+        }
+    }
 }
 
 function signalGroup(pid, signal) {
@@ -128,9 +151,6 @@ async function stopApp({ child, exited }) {
 async function ready(url, app, readyTimeoutMs) {
     const deadline = performance.now() + readyTimeoutMs;
     const controller = new AbortController();
-    const stopped = app.done.then(({ error, code, signal }) => {
-        throw new Error(`App exited before it was ready (${error?.message ?? signal ?? code}): ${app.output()}`);
-    });
     const poll = async () => {
         while (!controller.signal.aborted && performance.now() < deadline) {
             const signal = AbortSignal.any([
@@ -146,27 +166,50 @@ async function ready(url, app, readyTimeoutMs) {
         const reason = `App did not become ready at ${url.pathname} within ${readyTimeoutMs} ms.`;
         throw new Error(`${reason} ${app.output()}`.trimEnd());
     };
+    let exit;
     try {
-        await Promise.race([stopped, poll()]);
+        exit = await Promise.race([app.exited, poll()]);
     } finally {
         controller.abort();
     }
+    if (exit === undefined) {
+        return;
+    }
+    if (exit.error) {
+        throw exit.error;
+    }
+    // Drain the tail without waiting indefinitely for descendants that inherit the pipes.
+    await Promise.race([app.done, pause(50, undefined, { ref: false })]);
+    const { code, signal, elapsedMs } = exit;
+    throw new EarlyAppExit(`App exited before it was ready (code=${code}, signal=${signal}, pid=${app.child.pid}, port=${url.port}, ${Math.round(elapsedMs)} ms since spawn): ${app.output()}`.trimEnd());
 }
 
 export async function withApp({ repoDir = process.cwd(), startCmd, readyPath, readyTimeoutMs = READY_MS }, run, onStart = () => {}) {
-    const started = performance.now();
-    const port = await freePort();
-    const baseUrl = `http://${HOST}:${port}`;
-    const readyUrl = new URL(readyPath, baseUrl);
-    if (readyUrl.origin !== baseUrl) {
-        throw new Error("readyPath must be on the local app.");
-    }
     const [command, ...args] = splitStartCommand(startCmd);
-    const app = launch(command, args, { cwd: repoDir, detached: true, env: { PORT: String(port) } });
-    try {
-        await ready(readyUrl, app, Math.min(readyTimeoutMs, READY_MS)).finally(() => onStart(performance.now() - started));
-        return await run(baseUrl);
-    } finally {
-        await stopApp(app);
+    let port;
+    for (let startRetries = 0; ; startRetries++) {
+        const started = performance.now();
+        port = await freePort(port);
+        const baseUrl = `http://${HOST}:${port}`;
+        const readyUrl = new URL(readyPath, baseUrl);
+        if (readyUrl.origin !== baseUrl) {
+            throw new Error("readyPath must be on the local app.");
+        }
+        const app = launch(command, args, { cwd: repoDir, detached: true, env: { PORT: String(port) } });
+        try {
+            try {
+                await ready(readyUrl, app, Math.min(readyTimeoutMs, READY_MS));
+            } catch (error) {
+                if (!(error instanceof EarlyAppExit) || startRetries === 1) {
+                    throw error;
+                }
+                continue;
+            } finally {
+                onStart(performance.now() - started, startRetries);
+            }
+            return await run(baseUrl);
+        } finally {
+            await stopApp(app);
+        }
     }
 }

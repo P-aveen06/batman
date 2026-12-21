@@ -3,6 +3,8 @@ import { chromium, errors } from "playwright";
 const NAVIGATION = { timeout: 20_000 };
 const ACTION = { timeout: 5_000 };
 
+class CheckActionError extends Error {}
+
 export async function openUiBrowser(launchBrowser = (options) => chromium.launch(options)) {
     try {
         return await launchBrowser({ headless: true, ...NAVIGATION });
@@ -43,7 +45,7 @@ async function expectText(page, step) {
 
 function checkNavigation(response) {
     if (response && !response.ok()) {
-        throw new Error(`Navigation returned HTTP ${response.status()}.`);
+        throw new CheckActionError(`Navigation returned HTTP ${response.status()}.`);
     }
 }
 
@@ -52,7 +54,7 @@ async function performStep(page, step, baseUrl) {
         case "goto": {
             const url = new URL(step.path, baseUrl);
             if (!step.path.startsWith("/") || url.origin !== new URL(baseUrl).origin) {
-                throw new Error("Acceptance checks may only navigate to the local app.");
+                throw new CheckActionError("Acceptance checks may only navigate to the local app.");
             }
             checkNavigation(await page.goto(url.href, NAVIGATION));
             break;
@@ -70,7 +72,7 @@ async function performStep(page, step, baseUrl) {
             checkNavigation(await page.reload(NAVIGATION));
             break;
         default:
-            throw new Error(`Unsupported UI action: ${step.action}.`);
+            throw new CheckActionError(`Unsupported UI action: ${step.action}.`);
     }
     return null;
 }
@@ -82,7 +84,9 @@ async function runStep(page, step, baseUrl) {
             ? { action: step, passed: true, detail: "Completed." }
             : { action: step, passed: false, assertionFailed: true, detail: failure };
     } catch (error) {
-        return { action: step, passed: false, detail: error.message };
+        const controlTimeout = error instanceof errors.TimeoutError && (step.action === "fill" || step.action === "click");
+        const runnerError = !(error instanceof CheckActionError || controlTimeout);
+        return { action: step, passed: false, detail: error.message, ...(runnerError && { runnerError }) };
     }
 }
 
@@ -98,7 +102,8 @@ export async function runUiCheck(check, baseUrl, browser) {
                 break;
             }
         }
-        return { id: check.id, type: check.type, passed: steps.every(({ passed }) => passed), steps };
+        const last = steps.at(-1);
+        return { id: check.id, type: check.type, passed: last?.passed ?? true, steps, ...(last?.runnerError && { error: last.detail }) };
     } finally {
         await context.close();
     }

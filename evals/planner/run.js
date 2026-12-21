@@ -1,20 +1,27 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { cacheHitRatio, PLANNER_VERSION, runPlanner } from "../../harness/agents/planner.js";
 import { createOpenCodeProvider, readModelConfig } from "../../harness/lib/model.js";
 import { prepareFixedSample, prepareSample } from "./sample.js";
-import { scoreChecks, scorePlan, scoreTrace } from "./scoring.js";
+import { caseOutcome, rescoreResults, runOutcome, scoreChecks, scorePlan, scoreTrace } from "./scoring.js";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 
 export function selectCases(args, cases) {
     const { values } = parseArgs({ args, options: {
-        cases: { type: "string" }, repeats: { type: "string", default: "1" }, "no-map": { type: "boolean" },
+        cases: { type: "string" }, repeats: { type: "string" }, "no-map": { type: "boolean" }, rescore: { type: "string" },
     } });
-    const repeats = Number(values.repeats);
-    if (!/^\d+$/.test(values.repeats) || !Number.isSafeInteger(repeats) || repeats < 1) {
+    if (values.rescore !== undefined) {
+        if (values.cases !== undefined || values.repeats !== undefined || values["no-map"]) {
+            throw new Error("--rescore cannot be combined with --cases, --repeats, or --no-map.");
+        }
+        return { rescore: values.rescore };
+    }
+    const repeatArg = values.repeats ?? "1";
+    const repeats = Number(repeatArg);
+    if (!/^\d+$/.test(repeatArg) || !Number.isSafeInteger(repeats) || repeats < 1) {
         throw new Error("--repeats must be a positive integer.");
     }
     const requested = values.cases === undefined ? cases.map(({ card }) => card.id) : values.cases.split(",").map((id) => id.trim());
@@ -67,7 +74,7 @@ export async function evalRepeat(testCase, repeat, context) {
             ...(result.selfCheck.reason === undefined ? {} : { reason: result.selfCheck.reason }),
         } : null,
         layer1, layer2, layer3: scoreTrace(evidence),
-        passed: layer1.passed && (typeof layer2 === "string" || layer2.passed),
+        passed: runOutcome(layer1, layer2),
         tokens: totals?.usage ?? null, cacheHitRatio: cacheHitRatio(totals?.usage),
         turns: totals?.turns ?? 0, toolCalls: totals?.toolCalls ?? 0, stopReason: totals?.stopReason ?? "error",
         repairs: totals?.repairs ?? 0, durationMs, ...(error === undefined ? {} : { error }),
@@ -84,7 +91,7 @@ async function runCase(testCase, context) {
         for (let repeat = 1; repeat <= repeats; repeat++) {
             runs.push(await evalRepeat(testCase, repeat, { ...context, fixed: fixed?.app }));
         }
-        return { id, passed: runs.every(({ passed }) => passed), runs };
+        return { id, passed: caseOutcome(runs), runs };
     } finally {
         await fixed?.dispose();
     }
@@ -99,7 +106,7 @@ function selfCheckLabel(report) {
 
 function printResults(cases, resultsPath, eventsPath) {
     console.table(cases.flatMap(({ runs }) => runs.map((run) => {
-        const checkResult = run.layer2.passed ? "pass" : "fail";
+        const checkResult = run.layer2.status ?? (run.layer2.passed ? "pass" : "fail");
         return {
             case: run.case, repeat: run.repeat, plan: run.layer1.passed ? "pass" : "fail",
             checks: typeof run.layer2 === "string" ? run.layer2 : checkResult,
@@ -109,12 +116,27 @@ function printResults(cases, resultsPath, eventsPath) {
             turns: run.turns, tools: run.toolCalls, tokens: run.tokens?.totalTokens ?? "—",
         };
     })));
-    console.log(`${cases.filter(({ passed }) => passed).length}/${cases.length} cases passed. Results: ${basename(resultsPath)}; events: ${basename(eventsPath)}`);
+    const conclusive = cases.filter(({ passed }) => passed !== null);
+    const passed = conclusive.filter((testCase) => testCase.passed).length;
+    const inconclusiveRuns = cases.flatMap(({ runs }) => runs).filter((run) => run.passed === null).length;
+    console.log(`${passed}/${conclusive.length} conclusive cases passed; ${cases.length - conclusive.length} inconclusive cases, ${inconclusiveRuns} inconclusive runs. Results: ${basename(resultsPath)}; events: ${basename(eventsPath)}`);
+}
+
+async function rescoreFile(inputPath, cases) {
+    const results = JSON.parse(await readFile(inputPath, "utf8"));
+    const { dir, name } = parse(inputPath);
+    const outputPath = join(dir, `${name}-rescored.json`);
+    await writeFile(outputPath, `${JSON.stringify(rescoreResults(results, cases), null, 4)}\n`, { flag: "wx" });
+    console.log(`Rescored Planner eval: ${outputPath}`);
 }
 
 async function main() {
     const cases = JSON.parse(await readFile(join(DIR, "cases.json"), "utf8"));
-    const { chosen, repeats, noMap } = selectCases(process.argv.slice(2), cases);
+    const { chosen, repeats, noMap, rescore } = selectCases(process.argv.slice(2), cases);
+    if (rescore !== undefined) {
+        await rescoreFile(rescore, cases);
+        return;
+    }
     const model = readModelConfig();
     // Fail before preparing the sample if no API key is configured.
     createOpenCodeProvider(model);
@@ -135,7 +157,7 @@ async function main() {
     }
     await writeFile(resultsPath, `${JSON.stringify({ plannerVersion: PLANNER_VERSION, date, noMap, repeats, cases: results }, null, 4)}\n`, { flag: "wx" });
     printResults(results, resultsPath, eventsPath);
-    process.exitCode = results.every(({ passed }) => passed) ? 0 : 1;
+    process.exitCode = results.some(({ passed }) => passed === false) ? 1 : 0;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -89,7 +89,6 @@ test("UI self-check explains fresh state for missing elements but not unrelated 
         { step: go, hooks: { goto: () => ({ ok: () => false, status: () => 404 }) }, note: true },
         { step: expectNoText, hooks: { waitFor: fail("still visible") }, purpose: "regression", note: false },
         { step: click, hooks: { click: fail("Timeout 5000ms exceeded. locator resolved to a disabled button") }, note: false },
-        { step: fill, hooks: { fill: () => assert.fail("page closed") }, note: false },
     ]) {
         const { launchBrowser } = fakeBrowser({ hooks });
         const checks = [{ ...ui([step]), purpose }, { ...http, purpose: "reproduces", steps: [{ method: "GET", path: "/ready", expect: { status: 404 } }] }];
@@ -110,6 +109,32 @@ test("closes browser after a context error, and closes the context when a page c
     }
 });
 
+test("self-check opens a fresh browser and app after a UI runner error", async () => {
+    let launches = 0;
+    const appPids = [];
+    const { calls, launchBrowser } = fakeBrowser({ hooks: {
+        launch() { launches++; },
+        async goto(url) {
+            const response = await fetch(new URL("/pid", url));
+            appPids.push((await response.json()).pid);
+            return null;
+        },
+        waitFor() {
+            if (launches === 1) {
+                throw new Error("page closed");
+            }
+            throw new errors.TimeoutError("text not visible");
+        },
+    } });
+    const { report, errors: mismatches } = await runSelfCheck([ui([go, expectText])], { appConfig: app, launchBrowser }, 1, () => {});
+    assert.equal(report.status, "passed");
+    assert.deepEqual(mismatches, []);
+    assert.equal(report.results[0].runnerRetries, 1);
+    assert.equal(report.results[0].steps.at(-1).assertionFailed, true);
+    assert.equal(new Set(appPids).size, 2);
+    assert.equal(calls.filter(([action]) => action === "browserClose").length, 2);
+});
+
 test("the UI runner refuses an external navigation even when called without the suite validator", async () => {
     const { calls, launchBrowser } = fakeBrowser();
     const browser = await launchBrowser();
@@ -127,16 +152,16 @@ test("missing Chromium is a runner error per UI check, not reproduction or an ap
     const { report, errors: mismatches } = await runSelfCheck(checks, { appConfig: app, launchBrowser }, 1, (event) => {
         assert.deepEqual(event.results.map(({ type }) => type), ["ui", "http", "ui"]);
     });
-    assert.equal(report.status, "failed");
+    assert.equal(report.status, "runner_error");
     assert.equal(report.results[1].passed, true);
     for (const result of [report.results[0], report.results[2]]) {
         assert.equal(result.error, "Chromium not installed");
+        assert.equal(result.runnerRetries, 1);
         assert.equal(result.passed, false);
         assert.deepEqual(result.steps, []);
     }
-    assert.equal(mismatches.length, 2);
-    assert.ok(mismatches.every((message) => message.endsWith("Chromium not installed")));
-    assert.deepEqual(calls, [["launch", { headless: true, timeout: 20_000 }]]);
+    assert.deepEqual(mismatches, []);
+    assert.deepEqual(calls, Array.from({ length: 4 }, () => ["launch", { headless: true, timeout: 20_000 }]));
 });
 
 test("real Chromium runs UI steps against the fixture app", async (t) => {

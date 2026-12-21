@@ -3,6 +3,7 @@ import { validateAgainstSchema } from "@future-agi/omega-core";
 export const text = { type: "string", minLength: 1 };
 const LOCAL_PATH = /^\/(?!\/)[^\\\s#]*$/u;
 const TOP_LEVEL_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
+const CAPTURE_REFERENCE = /\{\{([A-Za-z_]\w*)\}\}/gu;
 const CAPTURE_SYNTAX_ERROR = "Use {{name}} to reference a capture from an earlier step.";
 export const objectSchema = (properties, required = Object.keys(properties)) => ({
     type: "object", properties, required, additionalProperties: false,
@@ -59,7 +60,11 @@ function templateError(value, captures) {
     if (value.includes("${") || value.startsWith("$.")) {
         return CAPTURE_SYNTAX_ERROR;
     }
-    for (const [, name] of value.matchAll(/\{\{([A-Za-z_]\w*)\}\}/gu)) {
+    return captureError(value, captures);
+}
+
+function captureError(value, captures) {
+    for (const [, name] of value.matchAll(CAPTURE_REFERENCE)) {
         if (!captures.has(name)) {
             return `{{${name}}} was not captured by an earlier step.`;
         }
@@ -146,20 +151,34 @@ function assertedStrings(expect, path) {
     return ["bodyMatches", "bodyEquals"].flatMap((field) => [...stringValues(expect[field], `${path}.expect.${field}`)]);
 }
 
+function assertionError(value, captures, sources) {
+    const error = captureError(value, captures);
+    if (error !== null) {
+        return error;
+    }
+    const literal = value.replaceAll(CAPTURE_REFERENCE, "").trim();
+    if (literal === "" || sources.some((source) => source.includes(literal.toLowerCase()))) {
+        return null;
+    }
+    return `${JSON.stringify(literal)} is not in the card or an earlier step; assert status and key names instead, or only text the card states.`;
+}
+
 function groundingErrors(check, index, cardText) {
     const sources = [...cardText];
+    const captures = new Set();
     const errors = [];
     for (const [stepIndex, step] of check.steps.entries()) {
         for (const { path, value } of assertedStrings(step.expect, `$[${index}].steps[${stepIndex}]`)) {
-            if (!sources.some((source) => source.includes(value.toLowerCase()))) {
-                errors.push({
-                    path,
-                    message: `${check.id} step ${stepIndex + 1}: ${JSON.stringify(value)} is not in the card or an earlier step; assert status and key names instead, or only text the card states.`,
-                });
+            const error = assertionError(value, captures, sources);
+            if (error !== null) {
+                errors.push({ path, message: `${check.id} step ${stepIndex + 1}: ${error}` });
             }
         }
         const fromStep = [step.path, JSON.stringify(step.body), ...Array.from(stringValues(step.body, ""), ({ value }) => value)];
         sources.push(...fromStep.filter((value) => value !== undefined).map((value) => value.toLowerCase()));
+        for (const name of Object.keys(step.capture ?? {})) {
+            captures.add(name);
+        }
     }
     return errors;
 }

@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, constants, openSync, realpathSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, openSync, realpathSync, writeSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -25,9 +25,13 @@ if (mode === "exit") {
     console.error("startup failed");
     process.exit(4);
 }
+const port = Number(process.env.PORT);
+const recordPort = mode === "exit-after-listen" || mode === "exit-after-listen-once";
+let firstStart = true;
 if (process.argv[3] !== undefined) {
     const log = openPidLog(process.argv[3]);
-    appendFileSync(log, `${process.pid}\n`);
+    firstStart = fstatSync(log).size === 0;
+    appendFileSync(log, recordPort ? `${process.pid} ${port}\n` : `${process.pid}\n`);
     if (mode === "ignore-term") {
         process.on("SIGTERM", () => appendFileSync(log, "SIGTERM\n"));
     } else {
@@ -48,6 +52,17 @@ async function readJson(request) {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+function sendBody(response, send) {
+    if (mode === "fixed-hang-body") {
+        return send(404, { error: "missing" });
+    }
+    if (mode === "hang-body-once" && !firstStart) {
+        return send(200, {});
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    return response.write("{");
+}
+
 let todo;
 async function handleRequest(request, response) {
     const send = (status, body) => {
@@ -64,9 +79,7 @@ async function handleRequest(request, response) {
         return;
     }
     if (request.url === "/hang-body") {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.write("{");
-        return;
+        return sendBody(response, send);
     }
     if (request.url === "/redirect") {
         return response.writeHead(302, { location: "https://example.invalid/" }).end();
@@ -102,4 +115,10 @@ createServer((request, response) => {
                 document.querySelector('p').textContent = document.querySelector('input').value;
             };
         </script>`);
-}).listen(Number(process.env.PORT), "127.0.0.1");
+}).listen(port, "127.0.0.1", () => {
+    if (mode === "exit-after-listen" || (mode === "exit-after-listen-once" && firstStart)) {
+        writeSync(1, `Fixture listening on port ${port}\n`);
+        writeSync(2, "Fixture exiting before readiness\n");
+        process.exit(0);
+    }
+});

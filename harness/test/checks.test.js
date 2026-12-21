@@ -168,6 +168,37 @@ test("grounds nested HTTP string assertions in the card or earlier request bodie
     assert.equal(validateChecks([check([previous], "AC2"), check([step])], card).valid, false);
 });
 
+test("grounds only the text left after removing earlier captures from HTTP assertions", () => {
+    const setup = [
+        { ...post, path: "/items" },
+        { ...post, path: "/items", capture: { secondId: "$.id" } },
+    ];
+    const assertion = get("/result", { status: 200,
+        bodyMatches: { ids: ["{{secondId}}", "{{id}} {{secondId}}{{id}}"] },
+        bodyEquals: { title: "Todo {{id}}" },
+    });
+    const checks = [check([...setup, assertion])];
+    assert.equal(validateChecks(checks, { title: "Todo" }).valid, true);
+    assert.deepEqual(validateChecks(checks).errors, [{
+        path: "$[0].steps[2].expect.bodyEquals.title",
+        message: "AC1 step 3: \"Todo\" is not in the card or an earlier step; assert status and key names instead, or only text the card states.",
+    }]);
+});
+
+test("rejects an uncaptured HTTP assertion placeholder even if stated in the card", () => {
+    const assertion = get("/result", { status: 200, bodyMatches: "{{id}}" });
+    for (const checks of [
+        [check([assertion])],
+        [check([{ ...assertion, capture: post.capture }])],
+        [check([assertion, post])],
+        [check([post], "AC2"), check([assertion])],
+    ]) {
+        const result = validateChecks(checks, { title: "{{id}}" });
+        assert.equal(result.valid, false);
+        assert.match(result.errors[0].message, /^AC1 step 1: \{\{id\}\} was not captured by an earlier step\.$/u);
+    }
+});
+
 test("builds once per revision, starts with fresh state for each check, and stops the process", async (t) => {
     const repoDir = await mkdtemp(join(tmpdir(), "planner-app-"));
     t.after(() => rm(repoDir, { recursive: true, force: true }));
@@ -209,7 +240,7 @@ test("readiness failures do not execute checks, and callback failures still stop
     const [result] = await runChecks([check([get("/ready")])], bad);
     assert.equal(result.passed, false);
     assert.deepEqual(result.steps, []);
-    assert.match(result.error, /exited before it was ready \(4\)/u);
+    assert.match(result.error, /exited before it was ready \(code=4, signal=null/u);
     assert.match(result.error, /startup failed/u);
     await assert.rejects(withApp({ ...app, startCmd: `${startCmd} unready`, readyTimeoutMs: 80 }, () => assert.fail()), /did not become ready/u);
     await assert.rejects(withApp({ ...app, readyPath: "//example.invalid" }, () => assert.fail()), /local app/u);
@@ -221,6 +252,36 @@ test("readiness failures do not execute checks, and callback failures still stop
     await assertProcessStopped(pid);
 });
 
+for (const recovered of [true, false]) {
+    const mode = recovered ? "exit-after-listen-once" : "exit-after-listen";
+    test(`retries a clean exit after listen: ${mode}`, async (t) => {
+        const repoDir = await mkdtemp(join(tmpdir(), "planner-app-"));
+        t.after(() => rm(repoDir, { recursive: true, force: true }));
+        const config = { ...app, repoDir, startCmd: `${startCmd} ${mode} starts.log` };
+        const [result] = await runChecks([check([get("/pid")])], config);
+        const starts = (await readFile(join(repoDir, "starts.log"), "utf8")).trim().split("\n")
+            .map((line) => line.split(" ").map(Number));
+        assert.equal(starts.length, 2);
+        const [[firstPid, firstPort], [secondPid, secondPort]] = starts;
+        assert.notEqual(firstPort, secondPort);
+        assert.notEqual(firstPid, secondPid);
+        assert.equal(result.startRetries, 1);
+        assert.equal(result.passed, recovered);
+        if (recovered) {
+            assert.equal(result.steps[0].response.json.pid, secondPid);
+            assert.equal(result.error, undefined);
+        } else {
+            assert.deepEqual(result.steps, []);
+            assert.ok(result.error.includes(`code=0, signal=null, pid=${secondPid}, port=${secondPort},`));
+            assert.match(result.error, /, \d+ ms since spawn\): /u);
+            assert.ok(result.error.includes(`Fixture listening on port ${secondPort}`));
+            assert.ok(result.error.includes("Fixture exiting before readiness"));
+        }
+        await assertProcessStopped(firstPid);
+        await assertProcessStopped(secondPid);
+    });
+}
+
 test("reports invalid start commands and failed spawns without waiting for an exit", async () => {
     for (const startCmd of ["", "\"\"", "node \"unfinished", "node trailing\\"]) {
         await assert.rejects(withApp({ ...app, startCmd }, () => assert.fail()), /valid quoting and escapes/u);
@@ -231,7 +292,11 @@ test("reports invalid start commands and failed spawns without waiting for an ex
 test("the check app refuses a PID log outside the OS temp directory", async () => {
     const outside = dirname(await realpath(tmpdir()));
     const config = { ...app, startCmd: `${startCmd} record-pids ${JSON.stringify(outside)}` };
-    await assert.rejects(withApp(config, () => assert.fail()), /exited before it was ready \(1\): Refusing PID log: Path is outside the OS temp directory/u);
+    await assert.rejects(withApp(config, () => assert.fail()), (error) => {
+        assert.match(error.message, /^App exited before it was ready \(code=1,/u);
+        assert.ok(error.message.includes("Refusing PID log: Path is outside the OS temp directory."));
+        return true;
+    });
 });
 
 test("allows two seconds for SIGTERM before killing an uncooperative app", async (t) => {
@@ -250,12 +315,37 @@ test("allows two seconds for SIGTERM before killing an uncooperative app", async
     await assertProcessStopped(pid);
 });
 
-test("eval HTTP scoring treats stalled response bodies as runner errors, not reproduction", async () => {
+test("self-check and eval retry an HTTP runner error without rerunning successful checks", async (t) => {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-app-"));
+    t.after(() => rm(repoDir, { recursive: true, force: true }));
+    const checks = [check([get("/hang-body", { status: 404 })]), check([get("/pid")], "AC2", "regression")];
+    const config = { ...app, repoDir, requestTimeoutMs: 100 };
+    const { report, errors } = await runSelfCheck(checks, { appConfig: { ...config, startCmd: `${startCmd} hang-body-once self.log` } }, 1, () => {});
+    assert.equal(report.status, "passed");
+    assert.deepEqual(errors, []);
+    assert.equal(report.results[0].runnerRetries, 1);
+    assert.equal(report.results[1].runnerRetries, undefined);
+    const result = await scoreChecks({ expected: { needsHuman: false } }, checks,
+        { ...config, startCmd: `${startCmd} hang-body-once eval.log` }, { ...config, startCmd: `${startCmd} fixed-hang-body` });
+    assert.equal(result.passed, true);
+    assert.equal(result.buggy[0].runnerRetries, 1);
+    assert.equal(result.buggy[0].steps.at(-1).assertionFailed, true);
+    for (const name of ["self.log", "eval.log"]) {
+        const pids = (await readFile(join(repoDir, name), "utf8")).trim().split("\n").map(Number);
+        assert.equal(pids.length, 3);
+        await Promise.all(pids.map(assertProcessStopped));
+    }
+});
+
+test("eval HTTP scoring marks an exhausted response-body timeout inconclusive", async () => {
     const checks = [check([get("/pid"), get("/hang-body", { status: 404 })])];
     const config = { ...app, requestTimeoutMs: 100 };
-    const { passed, buggy, corrected } = await scoreChecks({ expected: { needsHuman: false } }, checks, config, config);
-    assert.equal(passed, false);
-    for (const [{ steps: [first, stalled] }] of [buggy, corrected]) {
+    const { status, passed, buggy, corrected } = await scoreChecks({ expected: { needsHuman: false } }, checks, config, config);
+    assert.equal(status, "inconclusive");
+    assert.equal(passed, null);
+    for (const [{ steps: [first, stalled], runnerRetries, error }] of [buggy, corrected]) {
+        assert.equal(runnerRetries, 1);
+        assert.equal(error, "Request timed out after 100 ms.");
         assert.equal(stalled.detail, "Request timed out after 100 ms.");
         assert.equal(stalled.passed, false);
         assert.equal(stalled.assertionFailed, undefined);
@@ -283,7 +373,10 @@ test("eval HTTP scoring requires each purpose to match on baseline and every che
     }
     assert.equal((await scoreChecks(testCase, [regression])).passed, false);
     assert.equal((await scoreChecks(testCase, checks, fixed, fixed)).passed, false);
-    assert.equal((await scoreChecks(testCase, checks, { ...app, startCmd: `${startCmd} exit` }, fixed)).passed, false);
+    const unavailable = await scoreChecks(testCase, checks, { ...app, startCmd: `${startCmd} exit` }, fixed);
+    assert.equal(unavailable.passed, null);
+    assert.equal(unavailable.status, "inconclusive");
+    assert.equal(unavailable.buggy[0].runnerRetries, 1);
     assert.equal((await scoreChecks(testCase, [])).passed, false);
     assert.equal(await scoreChecks({ expected: { needsHuman: true } }), "skipped (needs human input)");
 });

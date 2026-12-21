@@ -23,3 +23,11 @@ Strings asserted in `bodyMatches`, `bodyEquals`, or `expectText` must appear in 
 An HTTP check can capture a JSON value using `id`, `$.todo.id`, or `$[0].id` syntax. A later path step uses `{{id}}` as a URL-encoded value. A body string consisting of `{{id}}` preserves the captured JSON type; interpolation inside a longer string substitutes text.
 
 Reports and event JSONL are written under `results/`, named by UTC date and Planner version. The sample checkout and generated reports are ignored.
+
+To regrade layer 1 from stored plans without an API key, sample checkout, or running any checks:
+
+```sh
+node evals/planner/run.js --rescore "evals/planner/results/<name>.json"
+```
+
+Layer 1 matches the root-cause file and line range (with a ±3-line tolerance) against any accepted location. The plan's changed files must independently include an accepted file. The rescore writes `<name>-rescored.json` next to the input without overwriting either file. It preserves layers 2 and 3 and recalculates run and case outcomes, keeping inconclusive layer 2 runs inconclusive.

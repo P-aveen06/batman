@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { validateAgainstSchema } from "@future-agi/omega-core";
 import { errors } from "playwright";
 import { PLANNER_INSTRUCTIONS, PLANNER_VERSION, plannerOutputSchema, runPlanner } from "../agents/planner.js";
@@ -25,6 +27,12 @@ const plan = {
     acceptanceChecks: [check], constraints: ["Preserve existing validation"], outOfScope: ["UI changes"],
     confidence: "high", needsHuman: { value: false, reason: "" },
 };
+const b3Plan = {
+    ...plan,
+    rootCause: { file: "server/src/store.js", lines: [18, 20], explanation: "The store throws when the todo is missing." },
+    files: [{ path: "server/src/routes/todos.js", change: "modify", why: "Return 404 for a missing todo." }],
+};
+const passingLayer1 = { passed: true, validJson: true, needsHuman: true, files: true, rootCause: true };
 const usage = { inputTokens: 110, cacheReadInputTokens: 20, outputTokens: 25, reasoningTokens: 5, totalTokens: 140 };
 const answer = (value = plan) => ({ content: JSON.stringify(value), usage });
 const readCall = (id = "read1") => ({ id, name: "read_file", arguments: { path: "todos.js", startLine: 1, endLine: 2 } });
@@ -104,6 +112,8 @@ test("runs a scripted read then JSON, with ordered data, model settings, timings
         const [system, user] = request.messages;
         assert.ok(system.content.startsWith(PLANNER_INSTRUCTIONS));
         assert.ok(system.content.includes("Each check runs on a fresh app with no data; create any data it needs in its own earlier steps. Never use names or data from the repo's tests or fixtures."));
+        assert.ok(system.content.includes("Use the UI or API you find in the code to create the data a check needs; missing seed data is never a reason for needsHuman."));
+        assert.ok(system.content.includes("Example UI check: fill the input labelled New to-do with a value, click the Add button, then assert"));
         assert.match(system.content, /^Before writing an HTTP check, confirm the full URL path; use search_code for unseen router mounts \(e\.g\. app\.use\) and include their prefixes\.$/mu);
         assert.match(system.content, /^Prefer status \+ bodyHas or bodyMatches \(partial JSON\); use bodyEquals only for a whole body the card states word for word\.$/mu);
         assert.match(user.content, /^<repo_map_data>[\s\S]*<card_data>[\s\S]*<attempt_data>/u);
@@ -141,6 +151,54 @@ test("runs a scripted read then JSON, with ordered data, model settings, timings
     assert.ok(Object.values(scoreTrace(evidence())).every(({ score }) => score === 1));
 });
 
+test("eval layer 1 scores the B3 root cause and changed files independently", async () => {
+    const cases = JSON.parse(await readFile(new URL("../../evals/planner/cases.json", import.meta.url), "utf8"));
+    const { expected } = cases.find(({ card }) => card.id === "B3");
+    assert.deepEqual(scorePlan(b3Plan, expected), passingLayer1);
+    for (const rootCause of [
+        { ...b3Plan.rootCause, file: "server/src/app.js" },
+        { ...b3Plan.rootCause, lines: [24, 25] },
+        { ...b3Plan.rootCause, lines: [20, 18] },
+        { ...b3Plan.rootCause, file: b3Plan.files[0].path },
+    ]) {
+        assert.deepEqual(scorePlan({ ...b3Plan, rootCause }, expected), { ...passingLayer1, passed: false, rootCause: false });
+    }
+    assert.deepEqual(scorePlan({ ...b3Plan, files: plan.files }, expected), { ...passingLayer1, passed: false, files: false });
+});
+
+test("eval --rescore rewrites layer 1 and outcomes without rerunning the eval", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "planner-rescore-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const input = join(dir, "saved.eval.json");
+    const b1Plan = { ...b3Plan, rootCause: { ...b3Plan.rootCause, file: b3Plan.files[0].path, lines: [12, 12] } };
+    const inconclusive = { status: "inconclusive", passed: null, buggy: [], corrected: [] };
+    const run = (caseId, repeat, plan, layer2) => ({
+        case: caseId, repeat, plan, layer2, layer3: { "trace.max_turns": { score: 1 } },
+        layer1: { ...passingLayer1, passed: false, rootCause: false }, passed: false,
+    });
+    const cases = [
+        { id: "B3", passed: false, runs: [run("B3", 1, b3Plan, { passed: true, buggy: [], corrected: [] })] },
+        { id: "B1", passed: false, runs: [run("B1", 1, b1Plan, inconclusive), run("B1", 2, b1Plan, { passed: false })] },
+        { id: "B2", passed: false, runs: [run("B2", 1, null, inconclusive)] },
+        { id: "N1", passed: false, runs: [run("N1", 1, { needsHuman: { value: true } }, "skipped (needs human input)")] },
+    ];
+    const results = { plannerVersion: "planner-v9", repeats: 2, cases };
+    const original = JSON.stringify(results);
+    await writeFile(input, original);
+    const cli = fileURLToPath(new URL("../../evals/planner/run.js", import.meta.url));
+    await promisify(execFile)(process.execPath, [cli, "--rescore", input], { env: { ...process.env, OPENCODE_API_KEY: "" } });
+    const rescored = JSON.parse(await readFile(join(dir, "saved.eval-rescored.json"), "utf8"));
+    const updated = (run, passed, layer1 = passingLayer1) => ({ ...run, layer1, passed });
+    const [b3, b1, b2, n1] = cases;
+    assert.deepEqual(rescored, { ...results, cases: [
+        { ...b3, passed: true, runs: [updated(b3.runs[0], true)] },
+        { ...b1, runs: [updated(b1.runs[0], null), updated(b1.runs[1], false)] },
+        { ...b2, passed: null, runs: [updated(b2.runs[0], null, { passed: false, validJson: false })] },
+        { ...n1, passed: true, runs: [updated(n1.runs[0], true, { passed: true, validJson: true, needsHuman: true })] },
+    ] });
+    assert.equal(await readFile(input, "utf8"), original);
+});
+
 test("eval runs serialize the full plan and check types, with a null plan on Planner failure", async (t) => {
     const { repoDir } = await fixture(t);
     const testCase = { card, expected: { needsHuman: true } };
@@ -155,7 +213,7 @@ test("eval runs serialize the full plan and check types, with a null plan on Pla
 
     const completePlan = { ...plan, acceptanceChecks: [missingTodo] };
     const complete = await run(async () => answer(completePlan));
-    assert.equal(complete.plannerVersion, "planner-v7");
+    assert.equal(complete.plannerVersion, "planner-v9");
     assert.deepEqual(complete.plan, completePlan);
     assert.deepEqual(complete.acceptanceChecks, [missingTodo]);
     assert.deepEqual(complete.checkTypes, ["http"]);
@@ -180,6 +238,19 @@ test("eval runs serialize the full plan and check types, with a null plan on Pla
     assert.deepEqual(failed.checkTypes, []);
     assert.equal(failed.acceptanceChecks, null);
     assert.equal(failed.selfCheck, null);
+});
+
+test("eval repeats serialize an inconclusive check run separately from the plan score", async (t) => {
+    const { repoDir } = await fixture(t);
+    const baseline = { repoDir, startCmd, readyPath: "/ready", revision: "fixture" };
+    const result = await evalRepeat({ card, expected: { needsHuman: false } }, 1, {
+        baseline, fixed: { ...baseline, startCmd: `${startCmd} exit` },
+        noMap: true, eventsPath: join(repoDir, "events.jsonl"), provider: () => script(async () => answer()),
+    });
+    assert.equal(result.layer1.passed, true);
+    assert.equal(result.layer2.status, "inconclusive");
+    assert.equal(result.layer2.passed, null);
+    assert.equal(result.passed, null);
 });
 
 test("repairs an invalid capture template with a contextual validation error", async (t) => {
@@ -253,7 +324,7 @@ test("Planner passes card text into validation and repairs an ungrounded asserti
     assert.equal(events.filter(({ type }) => type === "check_rejected").length, 1);
 });
 
-test("Planner repairs a passing UI reproducer and reports the check type", async (t) => {
+test("Planner repairs a passing UI reproducer on a bug plan that needs human input", async (t) => {
     const { launchBrowser } = fakeBrowser({ hooks: { waitFor(_text, _filter, { state }) {
         if (state === "hidden") {
             throw new errors.TimeoutError("still visible");
@@ -263,16 +334,19 @@ test("Planner repairs a passing UI reproducer and reports the check type", async
     const uiPlan = (action) => ({ ...plan, acceptanceChecks: [{
         ...check, type: "ui", steps: [{ action: "goto", path: "/ui" }, { action, text: "Blank titles" }],
     }] });
-    const initial = uiPlan("expectText");
+    const initial = { ...uiPlan("expectText"), needsHuman: { value: true, reason: "Need sample data" } };
     const corrected = uiPlan("expectNoText");
+    corrected.acceptanceChecks[0].steps.splice(1, 0,
+        { action: "fill", label: "New todo", value: "Blank titles" }, { action: "click", role: "button", name: "Add" });
     let calls = 0;
     const result = await run(script(async ({ messages }) => {
         if (++calls === 1) {
             return answer(initial);
         }
         await assertAppsStopped(pidLog, 1);
-        assert.match(messages.findLast(({ role }) => role === "user").content,
-            /AC1 passes on current code.*Actions: step 1 Go to \/ui.*step 2 Expect visible text "Blank titles"/u);
+        const repair = messages.findLast(({ role }) => role === "user").content;
+        assert.match(repair, /AC1 passes on current code.*Actions: step 1 Go to \/ui.*step 2 Expect visible text "Blank titles"/u);
+        assert.ok(repair.includes("needsHuman is set, but UI and HTTP checks can create their own data (for example fill the input by its label, then click the add button). Write a check that creates its data and reproduces the problem, or keep needsHuman only if the card itself is unclear."));
         return answer(corrected);
     }));
     assert.equal(calls, 2);
@@ -280,7 +354,7 @@ test("Planner repairs a passing UI reproducer and reports the check type", async
     assert.deepEqual(result.plan, corrected);
     assert.equal(result.selfCheck.status, "passed");
     assert.equal(result.selfCheck.results[0].type, "ui");
-    assert.ok(result.brief.includes('Go to /ui\n    - Expect no visible text "Blank titles"'));
+    assert.ok(result.brief.includes("Click button \"Add\"\n    - Expect no visible text \"Blank titles\""));
     assert.deepEqual(events.filter(({ type }) => type === "self_check").map(({ results: [check] }) => [check.type, check.passed]),
         [["ui", true], ["ui", false]]);
     await assertAppsStopped(pidLog, 2);
@@ -358,28 +432,23 @@ test("an app that never listens is stopped at the ready deadline without repairi
     assert.equal(result.selfCheck.status, "app_failed");
     assert.equal(result.selfCheck.rounds, 1);
     assert.match(result.selfCheck.reason, /did not become ready at \/ready within 500 ms/u);
-    assert.ok(result.selfCheck.results.every(({ steps }) => steps.length === 0));
+    assert.ok(result.selfCheck.results.every(({ steps, runnerRetries }) => steps.length === 0 && runnerRetries === 1));
     assert.ok(events.every(({ type }) => type !== "check_rejected"));
-    await assertAppsStopped(pidLog, 1);
+    await assertAppsStopped(pidLog, 4);
 });
 
-test("a timed-out request cannot verify reproduction and the app is stopped before repair", async (t) => {
-    const { pidLog, run } = await fixture(t, { selfCheckApp: { requestTimeoutMs: 100 } });
+test("a timed-out request is retried once on a fresh app without spending a model repair", async (t) => {
+    const { pidLog, events, run } = await fixture(t, { selfCheckApp: { requestTimeoutMs: 100 } });
     const hanging = { ...check, steps: [{ method: "GET", path: "/hang", expect: { status: 200 } }] };
     const initial = { ...plan, acceptanceChecks: [hanging] };
-    let calls = 0;
-    const result = await run(script(async ({ messages }) => {
-        if (++calls === 2) {
-            await assertAppsStopped(pidLog, 1);
-            const repair = messages.findLast(({ role }) => role === "user");
-            assert.match(repair.content, /AC1 could not verify reproduction .*Request timed out after 100 ms\./u);
-        }
-        return answer(initial);
-    }));
-    assert.equal(result.repairs, 1);
-    assert.equal(calls, 2);
-    assert.equal(result.selfCheck.status, "failed");
-    const { steps: [step] } = result.selfCheck.results[0];
+    const result = await run(script(async () => answer(initial)));
+    assert.equal(result.repairs, 0);
+    assert.equal(result.turns, 1);
+    assert.equal(result.selfCheck.status, "runner_error");
+    assert.ok(events.every(({ type }) => type !== "check_rejected"));
+    const { steps: [step], runnerRetries, mismatch } = result.selfCheck.results[0];
+    assert.equal(runnerRetries, 1);
+    assert.equal(mismatch, null);
     assert.equal(step.detail, "Request timed out after 100 ms.");
     assert.equal(step.response, null);
     assert.equal(step.assertionFailed, undefined);
@@ -398,10 +467,22 @@ test("retains the checked plan when the self-check repair is malformed", async (
     await assertAppsStopped(pidLog, 1);
 });
 
-test("skips self-check on retries and on plans that need human input even when checks exist", async (t) => {
+test("keeps an already-reproducing check on a bug plan that needs human input", async (t) => {
+    const { pidLog, run } = await fixture(t, { selfCheckApp: true });
+    const initial = { ...plan, needsHuman: { value: true, reason: "Need clarification" } };
+    const result = await run(script(async () => answer(initial)));
+    assert.deepEqual(result.plan, initial);
+    assert.equal(result.selfCheck.status, "passed");
+    assert.equal(result.repairs, 0);
+    await assertAppsStopped(pidLog, 1);
+});
+
+test("skips self-check on retries, empty checks, and feature cards that need human input", async (t) => {
+    const needsHuman = { value: true, reason: "Need examples" };
     const scenarios = [
         { options: { attempt: 2, previous: { acceptanceChecks: [check] } }, value: plan },
-        { options: {}, value: { ...plan, needsHuman: { value: true, reason: "Need examples" } } },
+        { options: {}, value: { ...plan, acceptanceChecks: [], needsHuman } },
+        { options: { card: { ...card, kind: "feature" } }, value: { ...plan, kind: "feature", needsHuman } },
     ];
     for (const { options, value } of scenarios) {
         const { events, pidLog, run } = await fixture(t, { ...options, selfCheckApp: true });

@@ -1,4 +1,4 @@
-import { matchesBaseline, runCheckSuite } from "./index.js";
+import { isRunnerError, matchesBaseline, runCheckSuite } from "./index.js";
 import { describeUiStep } from "./ui-runner.js";
 
 function oneLine(value, limit = 160) {
@@ -41,10 +41,10 @@ function missingHttpData({ response, detail }) {
 }
 
 function mismatch(check, result) {
-    if (matchesBaseline(check, result)) {
+    if (isRunnerError(result) || matchesBaseline(check, result)) {
         return null;
     }
-    const { id, type, steps, error, passed } = result;
+    const { id, type, steps, passed } = result;
     if (check.purpose === "reproduces" && passed) {
         const summary = steps.slice(0, 3).map(summarizeStep).join("; ");
         const more = steps.length > 3 ? `; ${steps.length - 3} more steps` : "";
@@ -55,29 +55,32 @@ function mismatch(check, result) {
     const reason = check.purpose === "regression"
         ? "is a regression check but fails on current code"
         : "could not verify reproduction on current code";
-    if (error !== undefined) {
-        return `${id} ${reason}: ${oneLine(error)}`;
-    }
     const missingData = type === "ui" ? missingUiData(lastStep) : missingHttpData(lastStep);
     return `${id} ${reason}: ${summarizeStep(lastStep, steps.length - 1)}${missingData ? FRESH_APP_NOTE : ""}`;
 }
 
+function selfCheckOutcome(appError, results, errors) {
+    if (appError !== undefined) {
+        return { status: "app_failed", reason: appError };
+    }
+    const runnerFailure = results.find(isRunnerError);
+    if (runnerFailure) {
+        return { status: "runner_error", reason: runnerFailure.error };
+    }
+    return { status: errors.length ? "failed" : "passed" };
+}
+
 export async function runSelfCheck(checks, { appDir, appConfig, launchBrowser }, round, onRound) {
     const started = performance.now();
-    const suite = await runCheckSuite(checks, { ...appConfig, repoDir: appDir }, { launchBrowser });
+    const suite = await runCheckSuite(checks, { ...appConfig, repoDir: appDir ?? appConfig.repoDir }, { launchBrowser, retryRunnerErrors: true });
     const results = suite.results.map((result, index) => ({
         ...result, purpose: checks[index].purpose, mismatch: mismatch(checks[index], result),
     }));
     const errors = results.flatMap((result) => result.mismatch === null ? [] : [result.mismatch]);
-    const outcome = suite.appError === undefined
-        ? { status: errors.length ? "failed" : "passed" }
-        : { status: "app_failed", reason: suite.appError };
+    const outcome = selfCheckOutcome(suite.appError, results, errors);
     onRound({
         round, ...outcome, durationMs: performance.now() - started, buildMs: suite.buildMs, startMs: suite.startMs,
-        results: results.map(({ id, type, purpose, passed, mismatch }) => ({ id, type, purpose, passed, mismatch })),
+        results: results.map(({ steps: _steps, ...result }) => result),
     });
-    return {
-        report: { ...outcome, rounds: round, results },
-        errors: suite.buildFailed || suite.appError !== undefined ? [] : errors,
-    };
+    return { report: { ...outcome, rounds: round, results }, errors };
 }
