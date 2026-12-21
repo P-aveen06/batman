@@ -65,7 +65,8 @@ chown -hR paveenkumar -- "$deploy_dir"
 step 'Create Nightshift state and shared workspace directories'
 install -d -o paveenkumar -g nightshift -m 0750 -- \
     "$data_dir" "$data_dir/state" "$data_dir/state/journal" "$data_dir/state/attempts" "$data_dir/state/artifacts"
-install -d -o paveenkumar -g nightshift -m 2770 -- "$data_dir/workspaces"
+install -d -o paveenkumar -g nightshift -m 2770 -- \
+    "$data_dir/workspaces" "$data_dir/npm-cache" "$data_dir/npm-cache/_logs"
 
 step 'Check environment file ownership and modes'
 if [[ -e /etc/nightshift || -L /etc/nightshift ]]; then

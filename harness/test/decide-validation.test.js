@@ -19,7 +19,8 @@ test("validation applies the first matching verdict and spends a try only for re
         [{ ...failing, findingsResult: { ...hotspot, overflow: true }, fixBrief: human }, "needs_you", "more than 50 findings"],
         [{ ...ok, findingsResult: { findings: [], overflow: true, hasHiddenHotspots: true } }, "needs_you", "more than 50 findings"],
         [{ ...ok, findingsResult: hotspot, fixBrief: human }, "needs_you", /hotspot/u],
-        [{ ...failing, fixBrief: human, checks: [{ result: "uncertain" }] }, "needs_you", /requires human/u],
+        [{ ...failing, fixBrief: human, checks: [{ result: "uncertain" }] }, "needs_you", "Confirm the intended behavior"],
+        [{ ...failing, fixBrief: { needsHuman: [{ reason: " " }] } }, "needs_you", "The fix brief requires human input"],
         [{ ...ok, checks: [{ result: "uncertain" }] }, "needs_you", /uncertain/u],
         [failing, "red"],
     ];

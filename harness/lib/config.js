@@ -1,4 +1,6 @@
+import { chmodSync, mkdirSync } from "node:fs";
 import { hostname } from "node:os";
+import { join, resolve } from "node:path";
 
 export const DEFAULT_RETRY_DELAYS_MS = Object.freeze([5_000, 20_000, 60_000]);
 
@@ -46,12 +48,18 @@ export function subprocessEnv(env = process.env) {
         !PRIVATE_ENV.has(name.toUpperCase()) && !secretName.test(name)));
 }
 
-export function appEnv(env = process.env) {
+export function appEnv(dataDir, env = process.env) {
     const app = subprocessEnv(env);
     for (const name of Object.keys(app)) {
-        if (/^(?:NODE_ENV|NPM_CONFIG_OMIT|NPM_CONFIG_PRODUCTION)$/iu.test(name)) delete app[name];
+        if (/^(?:NODE_ENV|NPM_CONFIG_(?:OMIT|PRODUCTION|CACHE|LOGS_DIR))$/iu.test(name)) delete app[name];
     }
-    return app;
+    const cache = resolve(dataDir, "npm-cache");
+    const logs = join(cache, "_logs");
+    // Deploy provisions both directories. Also support local runs with a fresh dataDir and a stricter umask.
+    for (const dir of [cache, logs]) {
+        if (mkdirSync(dir, { recursive: true, mode: 0o2770 }) !== undefined) chmodSync(dir, 0o2770);
+    }
+    return { ...app, npm_config_cache: cache, npm_config_logs_dir: logs };
 }
 
 function repoName(repoUrl) {

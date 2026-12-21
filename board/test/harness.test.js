@@ -230,7 +230,8 @@ test("allows manual advancement on green but advances fixes and caps retries wit
         expect((await board()).validation[0]).toMatchObject({ id: task.id, attempt, run_status: "queued" });
     }
     await expectJson(result(await picked(), "red"), 200);
-    expect((await board()).on_hold[0]).toMatchObject({ id: task.id, attempt: 3, held_from: "validation", run_status: "needs_you" });
+    expect((await board()).on_hold[0]).toMatchObject({ id: task.id, attempt: 3, held_from: "validation", run_status: "needs_you",
+        needs_you_reason: "Retry limit reached" });
     expect((await expectJson(call("/usage"), 200)).used).toBe(1);
     expect(await expectJson(move(task.id, "todo"), 200)).toMatchObject({ attempt: 0, run_status: "idle" });
 
@@ -263,8 +264,15 @@ test("rejects wrong jobs or invalid results without releasing the lease, and rec
     await expectJson(result(build, "done", { job: "ship" }), 409);
     await expectJson(result(build, "red"), 409);
     await expectJson(result(build, "done", { pr_number: -1 }), 400);
-    await expectJson(result(build, "failed", { remarks: "Build failed" }), 200);
-    expect((await board()).build[0]).toMatchObject({ id: task.id, run_status: "needs_you", remarks: "Build failed" });
+    const remarks = "Dependency install failed; see .nightshift/install.log";
+    const failed = await expectJson(result(build, "failed", { remarks }), 200);
+    expect(failed.details).toMatchObject({ outcome: "failed", remarks });
+    expect((await board()).build[0]).toMatchObject({ id: task.id, run_status: "needs_you", remarks, needs_you_reason: remarks });
     expect((await claim()).status).toBe(204);
+    expect(await expectJson(move(task.id, "build", 1), 200)).toMatchObject({ run_status: "needs_you", needs_you_reason: remarks });
+    expect(await expectJson(move(task.id, "on_hold"), 200)).toMatchObject({ run_status: "paused", needs_you_reason: null });
+    expect(await expectJson(move(task.id, "build"), 200)).toMatchObject({ run_status: "queued", needs_you_reason: null });
+    expect((await board()).build[0].needs_you_reason).toBeNull();
+    expect(await expectJson(call(`/tasks/${task.id}/events`), 200)).toContainEqual(failed);
     await expectJson(harness("/tasks/missing/result", { body: { job: "build", outcome: "done", idempotency_key: "missing" } }), 404);
 });

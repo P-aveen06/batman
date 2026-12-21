@@ -13,6 +13,7 @@ export function CardFace({ card, actions, beginDrag }) {
     }, [beginDrag, isDragging]);
 
     const badges = badgeText(card);
+    const reason = card.run_status === "needs_you" && card.needs_you_reason;
     const pr = /^https?:\/\//i.test(card.pr_url ?? "") ? card.pr_url : null;
     return (
         <article className="task-card" onKeyDown={keepControlKeys}>
@@ -29,6 +30,7 @@ export function CardFace({ card, actions, beginDrag }) {
                     PR <span className="sr-only">for {card.title} (opens in a new tab)</span>
                 </a>}
             </div>
+            {reason && <p className="card-reason" title={reason}>Needs you: {reason}</p>}
         </article>
     );
 }

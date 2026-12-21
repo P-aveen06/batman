@@ -1,13 +1,35 @@
 import { useId, useState } from "react";
 import { AutopilotSwitch } from "./AutopilotSwitch.jsx";
 
+const checkText = (value) => typeof value === "string" ? value : JSON.stringify(value);
+
+function CheckItem({ check }) {
+    if (typeof check === "string") return <li>{check}</li>;
+    if (!check || typeof check !== "object") return null;
+    const { id, title, type, expected, description, text } = check;
+    const label = [id, title].filter((value) => typeof value === "string" && value).join(": ") || "Acceptance check";
+    const detail = description || text;
+    return <li>
+        <strong>{label}</strong>{typeof type === "string" && type && ` (${type})`}
+        {detail && <p>{checkText(detail)}</p>}
+        {expected != null && <p>Expected: {checkText(expected)}</p>}
+    </li>;
+}
+
+function AcceptanceChecks({ checks = [], headingId }) {
+    return <section className="acceptance-checks" aria-labelledby={headingId}>
+        <h2 id={headingId}>Acceptance checks</h2>
+        {checks.length ? <ul>{checks.map((check, index) => <CheckItem key={index} check={check} />)}</ul> : <p>No acceptance checks yet.</p>}
+    </section>;
+}
+
 export function CardForm({ card, onSave, isSaving, onSaved }) {
     const id = useId();
     const [title, setTitle] = useState(card?.title ?? "");
     const [description, setDescription] = useState(card?.description ?? "");
-    const [checks, setChecks] = useState(card?.acceptance_checks.join("\n") ?? "");
     const [autopilot, setAutopilot] = useState(card?.autopilot ?? false);
     const [error, setError] = useState(null);
+    const reason = card?.run_status === "needs_you" && card.needs_you_reason;
 
     async function submit(event) {
         event.preventDefault();
@@ -17,7 +39,6 @@ export function CardForm({ card, onSave, isSaving, onSaved }) {
             return;
         }
         const task = { title: trimmedTitle, description, autopilot };
-        if (card) task.acceptance_checks = checks.split("\n").map((check) => check.trim()).filter(Boolean);
         setError(null);
         try {
             await onSave(task);
@@ -44,10 +65,8 @@ export function CardForm({ card, onSave, isSaving, onSaved }) {
                     <label htmlFor={`${id}-description`}>Description</label>
                     <textarea id={`${id}-description`} rows={2} value={description} onChange={(event) => setDescription(event.target.value)} />
                 </div>
-                {card && <div className="field">
-                    <label htmlFor={`${id}-checks`}>Acceptance checks (one per line)</label>
-                    <textarea id={`${id}-checks`} rows={3} value={checks} onChange={(event) => setChecks(event.target.value)} />
-                </div>}
+                {reason && <p className="needs-you-detail"><strong>Needs you:</strong> {reason}</p>}
+                {card && <AcceptanceChecks checks={card.acceptance_checks} headingId={`${id}-checks`} />}
                 <div className="form-actions">
                     <AutopilotSwitch checked={autopilot} onChange={setAutopilot} />
                     <button type="submit">{card ? "Save changes" : "Create card"}</button>

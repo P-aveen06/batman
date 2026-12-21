@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/build.js";
@@ -93,9 +93,10 @@ test("prepare installs once per lockfile in the same workspace", async (t) => {
     assert.equal(h.entries().filter(({ event, step }) => event === "step_succeeded" && step === STEPS[0]).length, 3);
 });
 
-test("target app commands strip harness production flags and secrets, even after a legacy install", async (t) => {
+test("target app commands use the shared npm cache and strip production flags and secrets", async (t) => {
     const h = await setupInstalledBuild(t, `env >> .nightshift/install-env && ${installCmd}`);
-    const inherited = { NODE_ENV: "production", npm_config_omit: "dev", NPM_CONFIG_PRODUCTION: "true", MY_TEST_SECRET: "app-env-test-secret" };
+    const inherited = { NODE_ENV: "production", npm_config_omit: "dev", NPM_CONFIG_PRODUCTION: "true", MY_TEST_SECRET: "app-env-test-secret",
+        NPM_CONFIG_CACHE: "/home/harness/.npm", npm_config_logs_dir: "/home/harness/.npm/_logs" };
     const original = Object.entries(inherited).map(([name]) => [name, process.env[name]]);
     Object.assign(process.env, inherited);
     t.after(() => {
@@ -125,9 +126,19 @@ test("target app commands strip harness production flags and secrets, even after
     h.card.attempt++;
     await h.dispatch("build");
     assert.equal(h.results[1].outcome, "done");
+    const cache = join(h.config.dataDir, "npm-cache");
+    const logs = join(cache, "_logs");
+    // Darwin can strip setgid from directories; the deployed Linux service requires it.
+    const mask = process.platform === "darwin" ? 0o777 : 0o2777;
+    for (const path of [cache, logs]) assert.equal(statSync(path).mode & mask, 0o2770 & mask);
     for (const command of ["install", "test", "build", "start"]) {
         const env = readFileSync(join(dir, `${command}-env`), "utf8");
+        const lines = env.trimEnd().split("\n");
+        const invocations = command === "install" ? 2 : 1;
         assert.match(env, /^PATH=/mu);
+        assert.equal(lines.filter((line) => line === `npm_config_cache=${cache}`).length, invocations);
+        assert.equal(lines.filter((line) => line === `npm_config_logs_dir=${logs}`).length, invocations);
+        assert.doesNotMatch(env, /\/home\/harness\/\.npm/u);
         assert.doesNotMatch(env, /^(?:node_env|npm_config_(?:omit|production)|my_test_secret|github_token|sonar_token|harness_token|opencode_api_key)=/imu);
     }
     assert.equal(readFileSync(join(dir, "install-env"), "utf8").match(/^PATH=/gmu).length, 2);
@@ -154,6 +165,24 @@ test("replayed prepare reinstalls missing node_modules before Tirion runs", asyn
     assert.deepEqual(h.entries().filter(({ event }) => event === "step_replayed").map(({ step }) => step), STEPS.slice(0, 2));
     assert.ok(existsSync(join(h.workspace, "node_modules", ".installed")));
     assert.match(tirionBrief(h, STEPS[2]), /Dependencies are already installed/u);
+});
+
+test("Build refuses an unwritable workspace file before reinstalling, but ignores dependency symlinks", { skip: process.getuid() === 0 }, async (t) => {
+    const h = await setupInstalledBuild(t);
+    await h.dispatch("build");
+    assert.equal(h.results.at(-1).outcome, "done");
+    const file = join(h.workspace, "node_modules", "readonly");
+    writeFileSync(file, "", { mode: 0o440 });
+    rmSync(join(h.workspace, ".nightshift", "install.sha"));
+    h.card.attempt++;
+    await h.dispatch("build");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks],
+        ["failed", `workspace file not group-writable: ${file}; check sudoers umask`]);
+    rmSync(file);
+    symlinkSync(join(h.dir, "missing-target"), file);
+    h.card.attempt++;
+    await h.dispatch("build");
+    assert.equal(h.results.at(-1).outcome, "done");
 });
 
 test("install failure fails prepare and keeps command output out of the run log", async (t) => {

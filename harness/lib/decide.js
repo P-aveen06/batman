@@ -37,7 +37,8 @@ export async function decideValidation({ checks = [], testsPass, gate, findingsR
         return decision("needs_you", false, "A security hotspot is waiting for review");
     }
     if (fixBrief?.needsHuman?.length > 0) {
-        return decision("needs_you", false, "The fix brief requires human input");
+        const reasons = fixBrief.needsHuman.map(({ reason }) => reason?.trim()).filter(Boolean);
+        return { ...decision("needs_you", false), reasons: reasons.length ? reasons : ["The fix brief requires human input"] };
     }
     if (checks.some(({ result }) => result === "uncertain")) {
         return decision("needs_you", false, "A review check was judged uncertain");

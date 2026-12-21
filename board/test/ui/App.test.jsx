@@ -112,7 +112,7 @@ it("loads the timeline newest first and displays details as text", async () => {
     const dialog = within(screen.getByRole("dialog", { name: "Card details" }));
     expect(await dialog.findByText("Checked the board")).toBeVisible();
     expect(fetchMock).toHaveBeenCalledWith(...get(timelinePath));
-    const rows = dialog.getAllByRole("listitem");
+    const rows = within(dialog.getByRole("region", { name: "Timeline" })).getAllByRole("listitem");
     expect(rows.map((row) => row.querySelector("time").dateTime)).toEqual([events[1].at, events[0].at]);
     expect(within(rows[0]).getByText("validator")).toBeVisible();
     await user.click(dialog.getByText("Event details"));
@@ -120,24 +120,46 @@ it("loads the timeline newest first and displays details as text", async () => {
     expect(dialog.queryByRole("link", { name: "Report" })).not.toBeInTheDocument();
 });
 
-it("keeps a rejected edit open and saves title, description, multiline checks and autopilot on retry", async () => {
+it("shows the failure reason on the card and in details only while it needs you", async () => {
+    const reason = "The app could not install its dependencies because the workspace contains a directory the harness cannot write to.";
+    respond("GET", "/api/tasks", { todo: [{ ...task, needs_you_reason: reason }, { ...second, run_status: "queued", needs_you_reason: reason }] });
+    const user = userEvent.setup();
+    render(<App />);
+    const line = await screen.findByText(`Needs you: ${reason}`);
+    expect(line).toHaveClass("card-reason");
+    expect(line).toHaveAttribute("title", reason);
+    const dialog = await openDetails(user);
+    expect(dialog.getByText(reason)).toBeVisible();
+});
+
+it("shows legacy and structured checks read-only and leaves them out of a saved edit", async () => {
     const url = "/api/tasks/first";
+    const check = { id: "AC1", title: "Reject blank input", type: "http", expected: { status: 400 }, description: "Send an empty title" };
+    const card = { ...task, acceptance_checks: [...task.acceptance_checks, check] };
+    respond("GET", "/api/tasks", { todo: [card] });
     respond("PATCH", url, { error: "Edit conflict" }, 409);
     const user = userEvent.setup();
     render(<App />);
     const dialog = await openDetails(user);
+    const checks = within(dialog.getByRole("region", { name: "Acceptance checks" }));
+    const [legacy, structured] = checks.getAllByRole("listitem");
+    expect(legacy).toHaveTextContent("Keyboard works");
+    expect(structured).toHaveTextContent("AC1: Reject blank input (http)");
+    expect(structured).toHaveTextContent("Send an empty title");
+    expect(structured).toHaveTextContent('Expected: {"status":400}');
+    expect(checks.queryByRole("textbox")).not.toBeInTheDocument();
     fireEvent.change(dialog.getByLabelText("Title"), { target: { value: "Edited card" } });
     fireEvent.change(dialog.getByLabelText("Description"), { target: { value: "New description" } });
-    fireEvent.change(dialog.getByLabelText(/Acceptance checks/), { target: { value: " Keep focus \n\nTest it" } });
     await user.click(dialog.getByRole("switch"));
     await user.click(dialog.getByRole("button", { name: "Save changes" }));
-    const patch = { title: "Edited card", description: "New description", autopilot: false, acceptance_checks: ["Keep focus", "Test it"] };
+    const patch = { title: "Edited card", description: "New description", autopilot: false };
     expectWrite("PATCH", url, patch);
     expect(await dialog.findByRole("alert")).toHaveTextContent("Edit conflict");
     expect(dialog.getByLabelText("Title")).toHaveValue(patch.title);
 
-    respond("PATCH", url, { ...task, ...patch });
+    respond("PATCH", url, { ...card, ...patch });
     await user.click(dialog.getByRole("button", { name: "Save changes" }));
+    expect(JSON.parse(requests("PATCH", url)[1][1].body)).toEqual(patch);
     expect(await queue("todo").findByText(patch.title)).toBeVisible();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

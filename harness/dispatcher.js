@@ -160,7 +160,8 @@ async function invokeJob(run, job) {
     if (!["done", "red", "failed"].includes(result?.outcome)) throw new Error("Invalid job outcome");
     const { outcome, remarks, branch, pr_url, pr_number } = result;
     const clean = (text) => typeof text === "string" ? safeText(text, ctx.secrets) : undefined;
-    return { outcome, remarks: clean(remarks), branch: clean(branch), pr_url: clean(pr_url), pr_number };
+    const message = outcome === "failed" ? safeError(remarks || "Job failed without a reason", ctx.secrets) : clean(remarks);
+    return { outcome, remarks: message, branch: clean(branch), pr_url: clean(pr_url), pr_number };
 }
 
 async function jobResult(run, job) {

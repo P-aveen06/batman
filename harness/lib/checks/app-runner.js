@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
+import { assertWritableForInstall } from "../workspace-permissions.js";
 
 const READY_MS = 20_000;
 const STOP_MS = 2_000;
@@ -82,6 +83,7 @@ export async function prepareApp({ repoDir = process.cwd(), revision, installCmd
     const key = JSON.stringify([cwd, head, installCmd, buildCmd]);
     if (!builds.has(key)) {
         builds.set(key, (async () => {
+            if (installCmd) await assertWritableForInstall(cwd);
             await runCommand(installCmd, cwd);
             await runCommand(buildCmd, cwd);
         })().catch((error) => {

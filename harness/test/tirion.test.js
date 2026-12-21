@@ -30,7 +30,7 @@ function setup(t) {
     copyFileSync(fixture, bin);
     chmodSync(bin, 0o700);
     const config = {
-        token: "fake-token-harness-42", githubToken: "fake-token-github-42", sonar: { token: "fake-token-sonar-42" },
+        dataDir: dir, token: "fake-token-harness-42", githubToken: "fake-token-github-42", sonar: { token: "fake-token-sonar-42" },
         tirion: { bin, runAs: null, profile: "test-provider", model: "test-model", reasoning: "low", timeoutSeconds: 12 },
     };
     const logFile = join(dir, "run-log.jsonl");
@@ -133,7 +133,7 @@ test("runs Tirion with stdin, parses usage, and persists only redacted diagnosti
     });
 });
 
-test("keeps credentials out of the Tirion subprocess environment", async (t) => {
+test("sets the Tirion npm cache and keeps credentials out of its environment", async (t) => {
     const { options } = setup(t);
     const secrets = ["OPENCODE_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN", "HARNESS_TOKEN", "MY_EXTRA_SECRET"];
     const valueFor = (name) => `fixture-${name.toLowerCase()}-value`;
@@ -149,6 +149,9 @@ printf '%s\\n' '{"exit_classification":"success"}' > "$FAKE_TIRION_RESULT_FILE"
     assert.equal((await runTirion(options)).ok, true);
     const childEnv = readFileSync(`${options.resultFile}.env`, "utf8");
     assert.match(childEnv, /^FAKE_TIRION_MODE=success$/mu);
+    const cache = join(options.config.dataDir, "npm-cache");
+    assert.ok(childEnv.split("\n").includes(`npm_config_cache=${cache}`));
+    assert.ok(childEnv.split("\n").includes(`npm_config_logs_dir=${join(cache, "_logs")}`));
     for (const name of secrets) {
         assert.ok(!childEnv.includes(name), `Tirion received the name ${name}`);
         assert.ok(!childEnv.includes(valueFor(name)), `Tirion received the value of ${name}`);

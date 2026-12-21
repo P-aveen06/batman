@@ -45,6 +45,9 @@ test("the systemd unit runs the harness with the required environment and lifecy
 test("the sudoers drop-in grants only the Tirion command as tirion", () => {
     assert.deepEqual(directives(readDeploy("sudoers-nightshift-tirion")), [
         "Defaults:paveenkumar !requiretty",
+        "Defaults:paveenkumar umask=0007",
+        "Defaults:paveenkumar umask_override",
+        'Defaults!/usr/local/bin/tirion env_keep += "npm_config_cache npm_config_logs_dir"',
         "paveenkumar ALL=(tirion) NOPASSWD: /usr/local/bin/tirion *",
     ]);
 });
@@ -56,6 +59,11 @@ test("the installer uses strict Bash syntax and does not print environment secre
     assert.doesNotMatch(script, /\bcat\s+["']?\/etc\/nightshift\b/u);
     assert.doesNotMatch(script, /\becho\b[^\r\n]*\$\{?\w*(?:TOKEN|KEY|SECRET)\w*/u);
     await exec("bash", ["-n", fileURLToPath(new URL("install.sh", deployDir))]);
+});
+
+test("the installer provisions the shared npm cache and logs with setgid permissions", () => {
+    const script = readDeploy("install.sh").replace(/\\\r?\n/gu, "");
+    assert.match(script, /install -d -o paveenkumar -g nightshift -m 2770 --\s+"\$data_dir\/workspaces" "\$data_dir\/npm-cache" "\$data_dir\/npm-cache\/_logs"/u);
 });
 
 test("deployment keeps environment files private to root", () => {

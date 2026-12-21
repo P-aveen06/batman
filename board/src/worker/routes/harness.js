@@ -119,8 +119,12 @@ async function applyResult({ database, now, request }, id, input, task) {
     }
     const change = jobResult(task, input.job, input.outcome);
     if (change.error) throw new HttpError(change.status, change.error);
+    let needsYouReason = null;
+    if (change.run_status === "needs_you") {
+        needsYouReason = input.outcome === "red" ? "Retry limit reached" : input.remarks?.trim() || null;
+    }
     const saved = await db.commitTransition(database, task, change, resultEvent(task, change, input), {
-        now, lease, metadata: input,
+        now, lease, metadata: input, needsYouReason,
     });
     return saved.event;
 }

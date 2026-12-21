@@ -106,13 +106,19 @@ function findingsChecklist({ findings }) {
     return truncateBytes(lines.join("\n"), 4096);
 }
 
-async function decide(input, pr, remarks) {
+function failureReason(run, reasons) {
+    const text = run.clean(reasons).map((reason) => reason.replace(/\s+/gu, " ").trim()).join("; ");
+    const chars = [...text];
+    return chars.length > 300 ? `${chars.slice(0, 299).join("").trimEnd()}…` : text;
+}
+
+async function decide(run, input, pr, remarks) {
     const { verdict, reasons } = await decideValidation(input);
     if (verdict === "green") {
         return { outcome: "done", branch: input.branch, pr_url: pr.url, pr_number: pr.number, remarks };
     }
     if (verdict === "red") return { outcome: "red", remarks: findingsChecklist(input.findingsResult) || reasons.join("; ") };
-    return { outcome: "failed", remarks: reasons.join("; ") };
+    return { outcome: "failed", remarks: failureReason(run, reasons) };
 }
 
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, githubApiUrl } = {}) {
@@ -134,7 +140,7 @@ export function create({ journal, agents = {}, config = readHarnessConfig(), pro
     });
     const findingsStep = step(5, (run, pr, card, checks, gate) => find(run, sonar, pr, card, checks, gate));
     const fixStep = step(6, (run, card, input) => fix(run, config, sonar, card, input, getBrief, options));
-    const decideStep = step(7, (run, card, input, pr) => decide(input, pr, run.read("build", card.attempt, "remarks")?.remarks));
+    const decideStep = step(7, (run, card, input, pr) => decide(run, input, pr, run.read("build", card.attempt, "remarks")?.remarks));
 
     return entrypoint({ name: "validation", journal }, async ({ card }) => {
         const checks = await e2eStep(card);

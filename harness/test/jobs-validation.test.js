@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/validation.js";
-import { attachApis, git, review, setupJobs, until } from "./fixtures/jobs-support.js";
+import { attachApis, fakeToken, git, review, setupJobs, until } from "./fixtures/jobs-support.js";
 
 const branch = "agent/task-42";
 const waitStep = STEPS[3];
@@ -99,6 +101,37 @@ async function resumeRetryBuild(h) {
     assert.equal(h.acceptances.size, 1);
     assert.deepEqual(h.get("build", "plan").acceptanceChecks, frozen);
 }
+
+test("a blocked workspace reports the unwritable directory before validation can install or push", { skip: process.getuid() === 0 }, async (t) => {
+    const { h, api } = await setup(t);
+    h.config.app = { ...h.config.app, installCmd: "echo install-must-not-run; exit 1" };
+    const vite = join(h.workspace, "web", "node_modules", ".vite");
+    mkdirSync(vite, { recursive: true });
+    chmodSync(vite, 0o550);
+    try {
+        await h.dispatch("validation");
+        const message = `workspace file not group-writable: ${vite}; check sudoers umask`;
+        assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["failed", message]);
+        assert.deepEqual(h.entries().filter(({ event, job }) => event === "step_failed" && job === "validation")
+            .map(({ step, details }) => [step, details.error]), [[STEPS[0], message]]);
+        assert.equal(api.requests.length, 0);
+    } finally {
+        chmodSync(vite, 0o770);
+    }
+});
+
+test("validation posts joined, redacted Gatekeeper reasons with a length limit", async (t) => {
+    const { h } = await setup(t, {}, { gate: "ERROR" });
+    const fix = h.agents.runFixBrief;
+    h.agents.runFixBrief = async (input) => ({ ...await fix(input), brief: { needsHuman: [
+        { reason: `Confirm this value: ${fakeToken}` }, { reason: "Grant\n  access" }, { reason: "界".repeat(300) },
+    ] } });
+    await h.dispatch("validation");
+    const { outcome, remarks } = h.results.at(-1);
+    assert.equal(outcome, "failed");
+    assert.match(remarks, /^Confirm this value: \[redacted\]; Grant access; 界+…$/u);
+    assert.equal([...remarks].length, 300);
+});
 
 test("Sonar timeout posts failed, not red, and skips gate and findings", async (t) => {
     const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10", SONAR_POLL_TIMEOUT_MS: "70" }, { missing: true });

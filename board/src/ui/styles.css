@@ -117,6 +117,9 @@ button, input, textarea { font: inherit; }
     cursor: pointer;
 }
 .task-title:hover { text-decoration: underline; }
+.card-reason { margin-top: 0.35rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.needs-you-detail, .acceptance-checks { overflow-wrap: anywhere; }
+.acceptance-checks ul { margin: 0.3rem 0 0; padding-left: 1.3rem; }
 .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.5rem; }
 .badge { padding: 0.16rem 0.45rem; font-size: 0.75rem; }
 .run-needs_you, .badge.stalled { color: #693b09; background: #fff1ca; }

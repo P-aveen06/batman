@@ -134,15 +134,17 @@ export async function appendEvent(db, taskId, now, entry, epoch = null) {
 const changedTask = "SELECT * FROM tasks WHERE id = ?1 AND revision = ?2";
 
 function changeTask(db, task, change, entry, options, revision) {
-    const { now, position, quota, lease, metadata } = options;
+    const { now, position, quota, lease, metadata, needsYouReason = null } = options;
     const target = queuePosition(task, change, position);
+    // A same-column reorder doesn't change the status or dismiss its reason.
+    const reason = change.run_status === undefined ? task.needs_you_reason : needsYouReason;
     return db.prepare(`
         UPDATE tasks SET "column" = ?1,
             position = MIN(?2, (SELECT COUNT(*) + 1 FROM tasks WHERE "column" = ?1 AND id <> ?3)),
             run_status = ?4, attempt = ?5, held_from = ?6, hold_requested = ?7,
             remarks = COALESCE(?8, remarks), branch = COALESCE(?9, branch),
             pr_url = COALESCE(?10, pr_url), pr_number = COALESCE(?11, pr_number),
-            updated_at = ?12, revision = ?13
+            updated_at = ?12, revision = ?13, needs_you_reason = ?20
         WHERE id = ?3 AND revision = ?14 AND position = ?15
             AND (?16 IS NULL OR COALESCE((SELECT count FROM run_counter WHERE day = ?16), 0) < ?17)
             AND (?18 IS NULL OR EXISTS (
@@ -153,7 +155,7 @@ function changeTask(db, task, change, entry, options, revision) {
         change.attempt ?? task.attempt, change.held_from === undefined ? task.held_from : change.held_from,
         Number(change.hold_requested ?? task.hold_requested), metadata?.remarks ?? null, metadata?.branch ?? null,
         metadata?.pr_url ?? null, metadata?.pr_number ?? null, now, revision, task.revision, task.position,
-        quota?.day ?? null, quota?.limit ?? null, lease?.epoch_id ?? null, entry.idempotency_key ?? null);
+        quota?.day ?? null, quota?.limit ?? null, lease?.epoch_id ?? null, entry.idempotency_key ?? null, reason);
 }
 
 function shiftQueue(db, task, revision, now) {

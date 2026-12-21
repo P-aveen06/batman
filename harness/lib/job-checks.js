@@ -6,6 +6,7 @@ import { appEnv } from "./config.js";
 import { runCheckSuite } from "./checks/index.js";
 import { isFailedCheck } from "./check-status.js";
 import { truncateBytes } from "./sanitize.js";
+import { assertWritableForInstall } from "./workspace-permissions.js";
 
 const WORKER = fileURLToPath(import.meta.url);
 const MAX_OUTPUT = 1024 * 1024;
@@ -13,7 +14,7 @@ const MAX_FAILURES = 4 * 1024;
 
 async function runCommand(command, cwd) {
     if (!command) return { pass: true, output: "" };
-    const child = spawn(command, [], { cwd, env: appEnv(), shell: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, [], { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
         stream.setEncoding("utf8");
@@ -49,9 +50,9 @@ if (process.argv[2] === "--check-worker" && process.send) {
     });
 }
 
-async function checkInChild(input) {
+async function checkInChild(input, env) {
     const worker = fork(WORKER, ["--check-worker"], {
-        env: appEnv(), execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
+        env, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
     const result = new Promise((resolve, reject) => {
         worker.once("message", resolve);
@@ -87,7 +88,8 @@ export async function runWorkspaceChecks(run, config, name, checks) {
     for (const cmd of [app.installCmd, app.testCmd, app.buildCmd, app.startCmd]) {
         if (run.secrets.some((secret) => secret && cmd?.includes(secret))) throw new Error("Check command contains a credential");
     }
-    const { value, error } = run.clean(await checkInChild(input));
+    if (app.installCmd) await assertWritableForInstall(run.workspace);
+    const { value, error } = run.clean(await checkInChild(input, appEnv(dataDir)));
     if (error !== undefined) throw new Error(error);
     const dir = join(dataDir, "state", "check-logs", `card-${run.card}`, run.threadId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });

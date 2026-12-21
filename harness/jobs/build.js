@@ -14,6 +14,7 @@ import { commitStep, createAskpass, ensureClone, findTrailerCommit, headSha, pre
 import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
 import { reapStaleTirion, runTirion, tirionSessionTokens } from "../lib/tirion.js";
+import { assertWritableForInstall } from "../lib/workspace-permissions.js";
 
 export const VERSION = 1;
 export const STEPS = ["01-prepare-branch", "02-plan", "03-run-tirion", "04-check", "05-fix-if-needed", "06-remarks"];
@@ -29,7 +30,7 @@ async function readIfPresent(path, encoding) {
     }
 }
 
-async function installDependencies({ workspace, secrets }, command) {
+async function installDependencies({ workspace, secrets }, { app: { installCmd: command }, dataDir }) {
     if (!command) return;
     if (secrets.some((secret) => secret && command.includes(secret))) throw new Error("Install command contains a credential");
     const dir = join(workspace, ".nightshift");
@@ -40,6 +41,8 @@ async function installDependencies({ workspace, secrets }, command) {
     if (hash && statSync(join(workspace, "node_modules"), { throwIfNoEntry: false })?.isDirectory() &&
         (await readIfPresent(stamp, "utf8"))?.trim() === hash) return;
 
+    await assertWritableForInstall(workspace);
+    const env = appEnv(dataDir);
     const logFile = join(dir, "install.log");
     await mkdir(dir, { recursive: true, mode: 0o2770 });
     await rm(stamp, { force: true });
@@ -47,7 +50,7 @@ async function installDependencies({ workspace, secrets }, command) {
     await writeFile(logFile, "", { flag: "wx", mode: 0o600 });
     try {
         await exec("/bin/sh", ["-c", 'exec /bin/sh -c "$1" > "$2" 2>&1', "nightshift-install", command, logFile], {
-            cwd: workspace, env: appEnv(),
+            cwd: workspace, env,
         });
     } catch {
         throw new Error("Dependency install failed; see .nightshift/install.log");
@@ -60,7 +63,7 @@ async function prepare(run, config, card) {
     const askpass = config.githubToken ? await createAskpass({ dataDir: config.dataDir, token: config.githubToken }) : undefined;
     await ensureClone({ repoUrl: config.repoUrl, workspace, askpass });
     const prepared = await prepareBranch({ workspace, cardId: card.id, attempt: card.attempt });
-    await installDependencies(run, config.app.installCmd);
+    await installDependencies(run, config);
     const expectedRemoteSha = await trackedRemoteSha(workspace, prepared.branch);
     state.writeManifest(card.id, threadId, { ...state.readManifest(card.id, threadId), startCommit: prepared.startCommit });
     return { ...prepared, expectedRemoteSha };
@@ -114,7 +117,7 @@ async function implement(run, config, stepId, startCommit, briefText, message) {
     reapStaleTirion(workspace, log);
     await resetTo({ workspace, sha: startCommit });
     // Prepare may have been replayed, and the reset can change the lockfile.
-    await installDependencies(run, config.app.installCmd);
+    await installDependencies(run, config);
     leaseSignal?.throwIfAborted();
     const resultFile = join(workspace, ".nightshift", `${threadId}-${stepId}.json`);
     const alias = `nightshift-${randomUUID()}`;

@@ -2,7 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { environmentSecrets, safeError, safeText, subprocessEnv } from "./config.js";
+import { appEnv, environmentSecrets, safeError, safeText, subprocessEnv } from "./config.js";
 
 const TERM_GRACE_MS = 10_000;
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
@@ -139,8 +139,8 @@ function capture(stream) {
     };
 }
 
-async function launch({ command, args, marker, briefText, signal }) {
-    const child = spawn(command, args, { detached: true, env: subprocessEnv(), stdio: ["pipe", "pipe", "pipe"] });
+async function launch({ command, args, marker, briefText, signal, env }) {
+    const child = spawn(command, args, { detached: true, env, stdio: ["pipe", "pipe", "pipe"] });
     let spawnFailed = false;
     const closed = new Promise((resolve) => {
         child.once("error", () => { spawnFailed = true; });
@@ -219,7 +219,7 @@ function missingResultReason(exit, signal) {
     return "missing_or_invalid_result";
 }
 
-async function collectRun({ workspace, briefText, resultFile, signal, log }, argv, clean, redactions) {
+async function collectRun({ workspace, briefText, resultFile, signal, log, config }, argv, clean, redactions) {
     if (signal?.aborted) return { reason: "aborted_before_spawn" };
     let exit;
     let result;
@@ -234,7 +234,7 @@ async function collectRun({ workspace, briefText, resultFile, signal, log }, arg
         const stdoutFile = `${resultFile}.stdout.log`;
         const stderrFile = `${resultFile}.stderr.log`;
         for (const file of [resultFile, stdoutFile, stderrFile]) unlinkIfPresent(file);
-        const run = await launch({ ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal });
+        const run = await launch({ ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal, env: appEnv(config.dataDir) });
         exit = run.exit;
         try {
             result = readResult(resultFile);
