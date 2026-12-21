@@ -1,0 +1,37 @@
+[Unit]
+Description=Nightshift harness
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=paveenkumar
+Group=nightshift
+WorkingDirectory=/opt/batman/harness
+EnvironmentFile=/etc/nightshift/opencode.env
+EnvironmentFile=/etc/nightshift/github.env
+EnvironmentFile=/etc/nightshift/sonar.env
+EnvironmentFile=/etc/nightshift/harness.env
+Environment=HARNESS_DATA_DIR=/var/lib/nightshift
+Environment=TIRION_RUN_AS=tirion
+Environment=TIRION_BIN=/usr/local/bin/tirion
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/batman/harness/dispatcher.js
+# New workspace directories inherit the nightshift group and remain group-writable.
+UMask=0007
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=10min
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=10
+# sudo must be able to switch from paveenkumar to tirion.
+NoNewPrivileges=no
+# Protect system and home paths except for the service's writable data.
+ProtectSystem=full
+ProtectHome=read-only
+# Tirion keeps its login and state in ~/.tirion, ~/.config/tirion, and ~/.cache under /home/tirion.
+ReadWritePaths=/var/lib/nightshift /home/tirion
+
+[Install]
+WantedBy=multi-user.target

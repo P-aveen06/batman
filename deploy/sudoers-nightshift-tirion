@@ -1,0 +1,4 @@
+# Installed as /etc/sudoers.d/nightshift-tirion, mode 0440, checked with visudo -cf.
+# Disable the TTY requirement for the service account, not globally.
+Defaults:paveenkumar !requiretty
+paveenkumar ALL=(tirion) NOPASSWD: /usr/local/bin/tirion *
