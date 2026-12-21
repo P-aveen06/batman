@@ -147,8 +147,8 @@ test("replay loads the keyed recording files and shares the recorder filename co
         ["issues", [], "issues.json", "issues.json"],
         ["hotspots", [], "hotspots.json", "hotspots.json"],
         ["measures", [], "measures.json", "measures.json"],
-        ["sourceLines", ["project:src/nested/file.js"], "lines-project:src_nested_file.js.json", "lines.json"],
-        ["duplications", ["project:src/nested/file.js"], "dups-project:src_nested_file.js.json", "dups.json"],
+        ["sourceLines", ["project:src/nested/file.js"], "lines-project_src_nested_file.js.json", "lines.json"],
+        ["duplications", ["project:src/nested/file.js"], "dups-project_src_nested_file.js.json", "dups.json"],
         ["rule", [ruleKey], "rule-javascript_S1481.json", "rule-javascript_S1481.json"],
     ];
     const replay = createReplaySonarClient(fixtureDir);
@@ -165,10 +165,30 @@ test("replay loads the keyed recording files and shares the recorder filename co
     await writeFile(join(fixtureDir, "hotspot-hot_123.json"), JSON.stringify(detail));
     assert.deepEqual(await replay.hotspot(detail.key), detail);
     assert.equal(sonarFilename("hotspot", detail.key), "hotspot-hot_123.json");
+    assert.equal(sonarFilename("rule", ruleKey), "rule-javascript_S1481.json");
+    for (const kind of ["lines", "dups"]) {
+        assert.equal(sonarFilename(kind, "org:project:src/nested/file.js"), `${kind}-org_project_src_nested_file.js.json`);
+    }
     await assert.rejects(replay.hotspot("missing"), { message: "Sonar hotspot: unable to read fixture" });
     await assert.rejects(replay.hotspot("../../escape"), { message: "Invalid Sonar fixture key." });
     await writeFile(join(fixtureDir, "gate.json"), JSON.stringify({ status: "ERROR", conditions: [{ status: "ERROR" }] }));
     assert.deepEqual(await replay.gate(pr), { status: "ERROR", conditions: [{ status: "ERROR" }] });
+});
+
+test("replay falls back to legacy component filenames only when the new file is absent", { skip: process.platform === "win32" }, async (t) => {
+    const fixtureDir = await mkdtemp(join(tmpdir(), "sonar-legacy-"));
+    t.after(() => rm(fixtureDir, { recursive: true, force: true }));
+    const replay = createReplaySonarClient(fixtureDir);
+    const key = "project:src/file.js";
+    for (const [kind, method] of [["lines", "sourceLines"], ["dups", "duplications"]]) {
+        await writeFile(join(fixtureDir, `${kind}-project:src_file.js.json`), '{"legacy":true}');
+        assert.deepEqual(await replay[method](key), { legacy: true });
+        const current = join(fixtureDir, sonarFilename(kind, key));
+        await writeFile(current, '{"legacy":false}');
+        assert.deepEqual(await replay[method](key), { legacy: false });
+        await writeFile(current, "not JSON");
+        await assert.rejects(replay[method](key), { message: `Sonar ${kind}: invalid fixture JSON` });
+    }
 });
 
 test("shared Sonar text helper preserves code text, decodes entities once and handles absent HTML", () => {

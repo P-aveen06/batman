@@ -9,6 +9,12 @@ export { sonarFilename };
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const keyed = new Map([["hotspot", "hotspot"], ["sourceLines", "lines"], ["duplications", "dups"], ["rule", "rule"]]);
+export const SONAR_PROJECT = "P-aveen06_nightshift-todo-app";
+export const isReportedGate = (status) => ["OK", "WARN", "ERROR"].includes(status);
+
+export function createRecordingClient(options) {
+    return createSonarClient({ ...options, organization: "p-aveen06", projectKey: SONAR_PROJECT });
+}
 
 function captureClient(client, pending) {
     const methods = ["gate", "issues", "hotspots", "measures", ...keyed.keys()];
@@ -75,7 +81,7 @@ export async function recordCase({ caseDir, pr, client }) {
     const pending = new Map();
     const sonar = captureClient(client, pending);
     const gate = await sonar.gate(pr);
-    if (!["OK", "WARN", "ERROR"].includes(gate.status)) {
+    if (!isReportedGate(gate.status)) {
         throw new Error("Sonar has not reported a quality gate for this PR.");
     }
     const { findings } = await collectFindings({ sonar, pr });
@@ -93,8 +99,7 @@ async function recordCli() {
     if (!/^G[1-9]$/u.test(values.case ?? "") || !/^[1-9]\d*$/u.test(values.pr ?? "") || !Number.isSafeInteger(pr)) {
         throw new Error("Usage: record.js --case G1 --pr N");
     }
-    const client = createSonarClient({ organization: "p-aveen06", projectKey: "P-aveen06_nightshift-todo-app",
-        token: process.env.SONAR_TOKEN?.trim() });
+    const client = createRecordingClient({ token: process.env.SONAR_TOKEN });
     const count = await recordCase({ caseDir: join(DIR, "fixtures", values.case), pr, client });
     console.log(`Recorded ${count} Sonar responses for ${values.case} (PR #${pr}).`);
 }

@@ -128,15 +128,15 @@ export function createSonarClient({
     };
 }
 
-export function sonarFilename(kind, key) {
+const componentFixture = (kind) => kind === "lines" || kind === "dups";
+
+function keyedFilename(kind, key, legacy = false) {
     if (!["lines", "dups", "hotspot", "rule"].includes(kind) || typeof key !== "string" || !key) {
         throw new Error("Invalid Sonar fixture kind or key.");
     }
-    let suffix = key;
-    if (kind === "lines" || kind === "dups") {
-        suffix = key.replaceAll("/", "_");
-    } else if (kind === "rule") {
-        suffix = key.replaceAll(":", "_");
+    let suffix = componentFixture(kind) ? key.replaceAll("/", "_") : key;
+    if (kind === "rule" || (componentFixture(kind) && !legacy)) {
+        suffix = suffix.replaceAll(":", "_");
     }
     if (suffix.includes("/") || suffix.includes("\\") || suffix.includes("\0")) {
         throw new Error("Invalid Sonar fixture key.");
@@ -144,12 +144,22 @@ export function sonarFilename(kind, key) {
     return `${kind}-${suffix}.json`;
 }
 
+export const sonarFilename = (kind, key) => keyedFilename(kind, key);
+
 export function createReplaySonarClient(dir) {
     const fixtureDir = typeof dir === "string" ? dir : dir?.fixtureDir;
+    const read = (file) => readFile(join(fixtureDir, file), "utf8");
+
     async function load(kind, key) {
         const file = key === undefined ? `${kind}.json` : sonarFilename(kind, key);
         try {
-            return JSON.parse(await readFile(join(fixtureDir, file), "utf8"));
+            const contents = await read(file).catch((error) => {
+                if (error.code === "ENOENT" && componentFixture(kind) && key?.includes(":")) {
+                    return read(keyedFilename(kind, key, true));
+                }
+                throw error;
+            });
+            return JSON.parse(contents);
         } catch (error) {
             const reason = error instanceof SyntaxError ? "invalid fixture JSON" : "unable to read fixture";
             throw errorFor(kind, reason);
