@@ -8,7 +8,23 @@ const columnColors = {
     on_hold: "#d97706",
 };
 
-export const columns = Object.entries(COLUMN_TITLES).map(([key, title]) => ({ key, title, color: columnColors[key] }));
+const columnTags = {
+    build: [
+        { id: "tirion", label: "Tirion CLI", description: "Implements the plan and writes code changes" },
+        { id: "omega", label: "Omega Agents", description: "Orchestrated by Omega durable agents" },
+    ],
+    validation: [
+        { id: "sonar", label: "SonarQube", description: "Checks quality gate, issues, and security hotspots" },
+        { id: "omega", label: "Omega Agents", description: "Orchestrated by Omega durable agents" },
+    ],
+};
+
+export const columns = Object.entries(COLUMN_TITLES).map(([key, title]) => ({
+    key,
+    title,
+    color: columnColors[key],
+    tags: columnTags[key] ?? [],
+}));
 
 export function toBoardCards(taskColumns) {
     return columns.flatMap(({ key }) => (taskColumns[key] ?? [])

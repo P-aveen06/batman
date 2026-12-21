@@ -98,6 +98,45 @@ function SearchIcon() {
     );
 }
 
+function TagIcon({ id }) {
+    if (id === "tirion") {
+        return (
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.7"
+                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 4.5 6.5 8 3 11.5M8 11.5h5" />
+            </svg>
+        );
+    }
+    if (id === "sonar") {
+        return (
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6"
+                strokeLinecap="round" aria-hidden="true">
+                <path d="M2.5 11.5a8.5 8.5 0 0 1 8.5-8.5" />
+                <path d="M5.5 11.5a5.5 5.5 0 0 1 5.5-5.5" />
+                <circle cx="10.5" cy="10.5" r="1.3" fill="currentColor" stroke="none" />
+            </svg>
+        );
+    }
+    return <span className="omega-glyph" aria-hidden="true">Ω</span>;
+}
+
+function ColumnTags({ columnKey, tags }) {
+    if (!tags?.length) return null;
+    return (
+        <>
+            <span className={`queue-pipeline-bar queue-pipeline-${columnKey}`} aria-hidden="true" />
+            <div className="queue-tags" aria-label="Powered by">
+                {tags.map((tag) => (
+                    <span key={tag.id} className={`pipe-tag pipe-tag-${tag.id}`} title={tag.description}>
+                        <span className="pipe-tag-icon"><TagIcon id={tag.id} /></span>
+                        <span>{tag.label}</span>
+                    </span>
+                ))}
+            </div>
+        </>
+    );
+}
+
 function NewCardModal({ open, onClose, onSave, isSaving }) {
     useEffect(() => {
         if (!open) return undefined;
@@ -238,21 +277,24 @@ export function App() {
                     enableCardDetails
                     renderColumnHeader={(column, { count }) => (
                         <div className="queue-header">
-                            <h2 className="queue-title">
-                                <span className="queue-dot" style={{ background: column.color }} aria-hidden="true" />
-                                <span>{column.title}</span>
-                                <span className="queue-count" aria-label={`${count} cards`}>{count}</span>
-                            </h2>
-                            {column.key === "todo" && (
-                                <button
-                                    type="button"
-                                    className="queue-add-btn"
-                                    aria-label="Add card to To Do"
-                                    onClick={() => setNewCardOpen(true)}
-                                >
-                                    <PlusIcon />
-                                </button>
-                            )}
+                            <div className="queue-header-row">
+                                <h2 className="queue-title">
+                                    <span className="queue-dot" style={{ background: column.color }} aria-hidden="true" />
+                                    <span>{column.title}</span>
+                                    <span className="queue-count" aria-label={`${count} cards`}>{count}</span>
+                                </h2>
+                                {column.key === "todo" && (
+                                    <button
+                                        type="button"
+                                        className="queue-add-btn"
+                                        aria-label="Add card to To Do"
+                                        onClick={() => setNewCardOpen(true)}
+                                    >
+                                        <PlusIcon />
+                                    </button>
+                                )}
+                            </div>
+                            <ColumnTags columnKey={column.key} tags={column.tags} />
                         </div>
                     )}
                     renderCard={(card, _drag, _expanded, _toggle, actions) => (

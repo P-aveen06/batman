@@ -64,6 +64,11 @@ it("shows ordered queues, card badges, a safe PR link and the daily run budget",
     expect(await screen.findByRole("status", { name: "3 of 10 runs used today" })).toHaveTextContent("3 / 10");
     expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.children[1].textContent.trim()))
         .toEqual(["To Do", "Build", "Code Validation", "In PR", "On Hold"]);
+    expect(queue("build").getByText("Tirion CLI")).toBeVisible();
+    expect(queue("build").getByText("Omega Agents")).toBeVisible();
+    expect(queue("validation").getByText("SonarQube")).toBeVisible();
+    expect(queue("validation").getByText("Omega Agents")).toBeVisible();
+    expect(queue("todo").queryByText("Omega Agents")).not.toBeInTheDocument();
     const cards = queue("todo").getAllByRole("article");
     expect(cards.map((card) => within(card).getByRole("button").textContent)).toEqual([task.title, second.title]);
     const first = within(cards[0]);
