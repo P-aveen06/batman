@@ -1,4 +1,4 @@
-import { data, reportLimits, reportOutput, runReport, telemetry } from "../lib/agent-run.js";
+import { data, HIGH_EFFORT, reportLimits, reportOutput, runReport, telemetry } from "../lib/agent-run.js";
 import { arraySchema, objectSchema } from "../lib/checks/schema.js";
 import { collectDiffFacts } from "../lib/diff-facts.js";
 import { claimsTestsPass, sanitizeText, stripHtmlComments, truncateBytes, unknownPaths } from "../lib/sanitize.js";
@@ -86,7 +86,7 @@ export async function runBuilder({ card, plan, repoDir, startCommit, headCommit,
         typeof tirionSummary !== "string" || (secretScan !== undefined && typeof secretScan !== "function")) {
         throw new TypeError("Builder requires a card, plan, repository, checks and Tirion summary.");
     }
-    const settings = reportLimits(20_000, { maxToolBytes: 48 * 1024, ...limits }, 3);
+    const settings = reportLimits(20_000, { maxToolBytes: 48 * 1024, ...HIGH_EFFORT, ...limits }, 3);
     const observe = telemetry(onEvent, settings, { agent: identity.id, version: identity.version });
     const planFiles = plan.files.map(({ path }) => path);
     const diffFacts = await collectDiffFacts({

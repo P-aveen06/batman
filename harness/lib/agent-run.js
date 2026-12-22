@@ -24,8 +24,11 @@ export function agentTrace(observeTrace) {
 // itself runs until this limit. Omega lowers it by itself when fewer tokens are left in the run.
 export const MAX_REPLY_TOKENS = 8_192;
 
-export function tokenBudget(maxRunTokens) {
-    return { maxRunTokens, reserveOutputTokens: MAX_REPLY_TOKENS, mode: "block" };
+// The Planner and the Builder think at high effort, and thinking counts as part of the reply.
+export const HIGH_EFFORT = Object.freeze({ reasoningEffort: "high", maxReplyTokens: 32_768 });
+
+export function tokenBudget(maxRunTokens, maxReplyTokens = MAX_REPLY_TOKENS) {
+    return { maxRunTokens, reserveOutputTokens: maxReplyTokens, mode: "block" };
 }
 
 export const cacheHitRatio = (usage) => usage?.inputTokens ? (usage.cacheReadInputTokens ?? 0) / usage.inputTokens : null;
@@ -138,10 +141,10 @@ export function failureReason(error, observe, limits) {
 }
 
 export function reportLimits(maxRunTokens, overrides, toolCalls = 0) {
-    const defaults = { maxTurns: 3, maxToolCalls: toolCalls, maxToolBytes: 24 * 1024, maxRunTokens, maxRepairs: 1 };
+    const defaults = { maxTurns: 3, maxToolCalls: toolCalls, maxToolBytes: 24 * 1024, maxRunTokens, maxReplyTokens: MAX_REPLY_TOKENS, maxRepairs: 1 };
     const limits = { ...defaults, reasoningEffort: "low", temperature: 0, ...overrides };
     for (const key of Object.keys(defaults)) {
-        const minimum = ["maxTurns", "maxRunTokens"].includes(key) ? 1 : 0;
+        const minimum = ["maxTurns", "maxRunTokens", "maxReplyTokens"].includes(key) ? 1 : 0;
         if (!Number.isSafeInteger(limits[key]) || limits[key] < minimum) {
             throw new RangeError(`Invalid agent limit: ${key}.`);
         }
@@ -152,7 +155,7 @@ export function reportLimits(maxRunTokens, overrides, toolCalls = 0) {
 export async function runReport({ identity, instructions, input, output, tools, limits, observe, provider }) {
     try {
         provider ??= createOpenCodeProvider(readModelConfig());
-        const spendBudget = tokenBudget(limits.maxRunTokens);
+        const spendBudget = tokenBudget(limits.maxRunTokens, limits.maxReplyTokens);
         // The provider ledger also bounds JSON repair, which can be a separate invocation.
         const bounded = createSpendBudgetedModelProvider(provider, createSpendBudgetLedger({ policy: spendBudget }));
         const spec = agent({

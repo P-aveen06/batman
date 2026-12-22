@@ -290,7 +290,7 @@ async function writeRemarks(run, card, data, { builder, builderOptions, config, 
 
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, secretScan } = {}) {
     const { runPlanner: planner = runPlanner, runBuilder: builder = runBuilder } = agents;
-    const plannerOptions = { provider, limits: config.plannerLimits };
+    const plannerOptions = { provider, limits: config.buildLimits };
     const builderOptions = { provider, limits: config.buildLimits };
     const step = (index, fn) => jobStep(STEPS[index], config, fn);
     const prepareStep = step(0, (run, card) => prepare(run, config, card));

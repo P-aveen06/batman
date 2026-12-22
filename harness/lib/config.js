@@ -93,6 +93,9 @@ export function branchName(value, name) {
     return value;
 }
 
+// The Planner and the Builder run without a token limit. Omega needs a number for its budget, and no real run comes near this one.
+const UNLIMITED_RUN_TOKENS = 10_000_000;
+
 function readLimits(env) {
     return Object.freeze({
         maxRunTokens: integer(env.HARNESS_MAX_RUN_TOKENS, "HARNESS_MAX_RUN_TOKENS", 60_000),
@@ -105,7 +108,7 @@ export function readHarnessConfig(env = process.env) {
     const repoUrl = env.HARNESS_REPO_URL || DEFAULT_REPO_URL;
     const limits = readLimits(env);
     const buildLimits = Object.freeze({
-        maxRunTokens: limits.maxRunTokens * 2, maxTurns: limits.maxTurns * 2, maxToolCalls: limits.maxToolCalls * 2,
+        maxRunTokens: UNLIMITED_RUN_TOKENS, maxTurns: limits.maxTurns * 2, maxToolCalls: limits.maxToolCalls * 2,
     });
     return Object.freeze({
         repoUrl,
@@ -136,9 +139,8 @@ export function readHarnessConfig(env = process.env) {
         }),
         intervals: readIntervals(env),
         limits,
-        // Build's Builder gets double the shared limits; its Planner gets double the Builder's tokens. Gatekeeper and Shipper keep `limits`.
+        // Build's Planner and Builder get double the shared turns and tool calls. Gatekeeper and Shipper keep `limits`.
         buildLimits,
-        plannerLimits: Object.freeze({ ...buildLimits, maxRunTokens: buildLimits.maxRunTokens * 2 }),
     });
 }
 

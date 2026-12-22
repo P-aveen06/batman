@@ -4,7 +4,7 @@ import { ModelProviderHttpError } from "@future-agi/omega-core";
 import { BUILDER_INSTRUCTIONS, BUILDER_VERSION, runBuilder } from "../agents/builder.js";
 import { runBuilderEval, scoreBuilderEval } from "../../evals/builder/run.js";
 import { scoreBuilder } from "../../evals/builder/scoring.js";
-import { MAX_REPLY_TOKENS } from "../lib/agent-run.js";
+import { HIGH_EFFORT } from "../lib/agent-run.js";
 import { answer, captureEvents, gitFixture, script, usage } from "./fixtures/report-agent.js";
 
 const path = "server/src/store.js";
@@ -26,14 +26,14 @@ async function fixture(t, { big = false, ...overrides } = {}) {
     return { ...capture, options, run: (provider) => runBuilder({ ...options, provider }) };
 }
 
-test("a Builder reply may use the harness's own token cap, not Omega's 1,024 default", async (t) => {
-    const { run } = await fixture(t);
+test("a Builder reply has room for high effort, not Omega's 1,024 default", async (t) => {
+    const { run } = await fixture(t, { limits: { maxRunTokens: 10_000_000 } });
     let cap;
     await run(script(async ({ maxOutputTokens }) => {
         cap = maxOutputTokens;
         return answer(good);
     }));
-    assert.ok(cap > 1_024 && cap <= MAX_REPLY_TOKENS);
+    assert.equal(cap, HIGH_EFFORT.maxReplyTokens);
 });
 
 test("Builder uses ordered inline data, no tools, bounded summary and check text, and sanitized evidence", async (t) => {
@@ -49,7 +49,7 @@ test("Builder uses ordered inline data, no tools, bounded summary and check text
         assert.doesNotMatch(text, /TRUNCATED/u);
         assert.equal(tools?.length ?? 0, 0);
         assert.equal(temperature, 0);
-        assert.equal(reasoningEffort, "low");
+        assert.equal(reasoningEffort, "high");
         return answer({ ...good, remarks: `${good.remarks} @reviewer<!-- hide -->`,
             planSteps: [{ ...good.planSteps[0], evidence: "Node.js uses store.js:2, e.g. @reader<!-- hidden -->" }, good.planSteps[1]],
             risks: [{ kind: "other", note: "Check @somebody<!-- hidden -->" }] });

@@ -2,7 +2,7 @@ import {
     agent, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, modelResponseFinishReasons,
     OmegaFinalResponseRequiredError, OmegaStructuredOutputError,
 } from "@future-agi/omega-core";
-import { agentTrace, data, failureReason, sharedToolBudget, telemetry, tokenBudget } from "../lib/agent-run.js";
+import { agentTrace, data, failureReason, HIGH_EFFORT, sharedToolBudget, telemetry, tokenBudget } from "../lib/agent-run.js";
 import { isTokenLimit } from "../lib/blockers.js";
 import { renderBrief } from "../lib/brief.js";
 import { acceptanceChecksSchema, arraySchema, objectSchema, missingItemAdvice, text, validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
@@ -118,7 +118,7 @@ function runLimits(attempt, overrides) {
     const defaults = attempt === 1
         ? { maxTurns: 6, maxToolCalls: 8, maxToolBytes: 80 * 1024, maxRunTokens: 60_000 }
         : { maxTurns: 3, maxToolCalls: 4, maxToolBytes: 32 * 1024, maxRunTokens: 30_000 };
-    const limits = { ...defaults, ...overrides };
+    const limits = { ...HIGH_EFFORT, ...defaults, ...overrides };
     for (const key of Object.keys(defaults)) {
         if (!Number.isSafeInteger(limits[key]) || limits[key] < (key === "maxToolBytes" || key === "maxToolCalls" ? 0 : 1)) {
             throw new RangeError(`Invalid Planner limit: ${key}.`);
@@ -140,14 +140,14 @@ function freezeAcceptance(attempt, previous) {
 
 function setupPlanner({ provider, repoDir, limits, observe }) {
     const budget = createToolBudget(limits.maxToolBytes, observe.limit);
-    const spendBudget = tokenBudget(limits.maxRunTokens);
+    const spendBudget = tokenBudget(limits.maxRunTokens, limits.maxReplyTokens);
     // The outer ledger keeps the same token envelope across Omega's JSON repair invocation.
     const boundedProvider = createSpendBudgetedModelProvider(provider, createSpendBudgetLedger({ policy: spendBudget }));
     const planner = agent({
         id: "planner", name: "Planner", version: PLANNER_VERSION,
         model: provider.id, instructions: PLANNER_INSTRUCTIONS,
         tools: [createReadFile({ repoDir, budget }), createSearchCode({ repoDir, budget })],
-        toolConcurrency: 2, reasoningEffort: "low",
+        toolConcurrency: 2, reasoningEffort: limits.reasoningEffort,
         ...(provider.capabilities?.temperature?.value === "yes" ? { temperature: 0 } : {}),
     });
     return createOmega({

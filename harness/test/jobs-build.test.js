@@ -60,7 +60,7 @@ function loseNextResult(h) {
 test("build prepares, plans, runs Tirion and checks, then posts redacted Builder remarks", async (t) => {
     const h = await setupInstalledBuild(t);
     // The fake Planner makes one tool call; keep the Planner's limit at 1 so that call still reaches it.
-    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };
     const realBuilder = h.agents.runBuilder;
     h.agents.runBuilder = (input) => {
         assert.equal(input.plan.summary, "Add feature");
@@ -91,11 +91,9 @@ test("build prepares, plans, runs Tirion and checks, then posts redacted Builder
     assert.ok(!JSON.stringify(await h.state.journalFor(42).list()).includes(fakeToken));
 });
 
-test("build gives the Planner twice the build tokens, and the Builder the build limits", async (t) => {
+test("build gives the Planner and the Builder the build limits", async (t) => {
     const h = await setupInstalledBuild(t);
-    const { limits, buildLimits, plannerLimits } = h.config;
-    assert.deepEqual(buildLimits, { maxRunTokens: 2 * limits.maxRunTokens, maxTurns: 2 * limits.maxTurns, maxToolCalls: 2 * limits.maxToolCalls });
-    assert.deepEqual(plannerLimits, { maxRunTokens: 2 * buildLimits.maxRunTokens, maxTurns: buildLimits.maxTurns, maxToolCalls: buildLimits.maxToolCalls });
+    const { buildLimits } = h.config;
     const seen = {};
     const { runPlanner, runBuilder } = h.agents;
     h.agents.runPlanner = (input) => {
@@ -108,7 +106,7 @@ test("build gives the Planner twice the build tokens, and the Builder the build 
     };
     await h.dispatch("build");
     assert.equal(h.results.at(-1).outcome, "done");
-    assert.deepEqual(seen, { planner: plannerLimits, builder: buildLimits });
+    assert.deepEqual(seen, { planner: buildLimits, builder: buildLimits });
 });
 
 test("prepare installs once per lockfile in the same workspace", async (t) => {
@@ -501,7 +499,7 @@ test("a dependency install stopped at its limit is a transient failure", async (
 
 test("a Planner outage is tried again by its step, and the build then finishes", async (t) => {
     const h = await setupInstalledBuild(t);
-    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 }, stepRetry: { ...STEP_RETRY, initialIntervalMs: 0, maxIntervalMs: 0 } };
+    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 }, stepRetry: { ...STEP_RETRY, initialIntervalMs: 0, maxIntervalMs: 0 } };
     const planner = h.agents.runPlanner;
     let calls = 0;
     h.agents.runPlanner = (input) => {
@@ -535,7 +533,7 @@ function impossiblePlanner(h, fresh) {
 test("frozen checks that can't pass are replaced once, and the new ones hold for the later attempts and the validation", async (t) => {
     const h = await setupInstalledBuild(t);
     await attachApis(t, h);
-    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };
     const frozen = [{ ...h.card.acceptance_checks[0], steps: [{ method: "GET", path: "/never", expect: { status: 418 } }] }];
     h.card.acceptance_checks = frozen;
     const replacement = [{ ...frozen[0], steps: [{ method: "GET", path: "/", expect: { status: 200 } }] }];
@@ -566,7 +564,7 @@ test("frozen checks that can't pass are replaced once, and the new ones hold for
 
 test("a retry still asks a person when the plan from scratch needs one too", async (t) => {
     const h = await setupInstalledBuild(t);
-    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };
     await h.dispatch("build");
     h.card.attempt = 2;
     const inputs = impossiblePlanner(h, { plan: { needsHuman: { value: true, reason: "The card is unclear" } } });
@@ -578,7 +576,7 @@ test("a retry still asks a person when the plan from scratch needs one too", asy
 
 test("a malformed or cut-off plan is planned again from scratch, up to three plans, and every plan's tokens count", async (t) => {
     const h = await setupInstalledBuild(t);
-    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };
     const planner = h.agents.runPlanner;
     let calls = 0;
     h.agents.runPlanner = (input) => {
