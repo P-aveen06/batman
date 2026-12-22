@@ -98,3 +98,10 @@ export async function runWorkspaceChecks(run, config, name, checks, limits = COM
     writeFileSync(join(dir, `${name}.log`), `${transcript(value.install)}\n${transcript(value.test)}\n`, { mode: 0o600 });
     return summarize(value, checks);
 }
+
+// The checks are frozen after attempt 1. The one exception is a set that could not pass: its replacement is kept with the
+// plan, because the board only takes checks on attempt 1.
+export function currentChecks(run, card, attempt) {
+    const plan = run.read("build", attempt, "plan");
+    return plan?.replacedChecks ? plan.acceptanceChecks : card.acceptance_checks ?? [];
+}

@@ -201,6 +201,27 @@ function groundingErrors(check, index, cardText) {
     return errors;
 }
 
+// A capitalised word inside a control's name or a text, such as Squat in "Edit Squat", is usually an item somebody has to add.
+function itemNames(label) {
+    const words = label.trim().split(/\s+/u).slice(1);
+    return words.flatMap((word) => /\p{Lu}\p{Ll}+/u.exec(word) ?? []);
+}
+
+// Advice for a new plan, not a rule: a fixed label can have a capitalised word too.
+export function missingItemAdvice(checks) {
+    return checks.filter(({ type }) => type === "ui").flatMap((check) => {
+        let entered = "";
+        for (const [index, { value = "", name = "", text = "" }] of check.steps.entries()) {
+            const item = [name, text].flatMap(itemNames).find((word) => !entered.includes(word.toLowerCase()));
+            if (item !== undefined) {
+                return [`${check.id} step ${index + 1} uses "${item}", but no earlier step of this check enters it. The app starts with no data, so if "${item}" is an item, first add it on screen in this check: fill the form and click its button. If it is a fixed label, keep the step.`];
+            }
+            entered += `\n${value.toLowerCase()}`;
+        }
+        return [];
+    });
+}
+
 export function validateChecks(checks, { title = "", description = "", acceptance_criteria: criteria } = {}) {
     const result = validateRunnableChecks(checks);
     if (!result.valid) {

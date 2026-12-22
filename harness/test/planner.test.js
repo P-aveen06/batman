@@ -499,6 +499,42 @@ test("skips self-check on retries, empty checks, and feature cards that need hum
     }
 });
 
+test("advises once when a UI check uses an item that nothing adds, then takes the revised plan as it is", async (t) => {
+    const editing = (...added) => ({ ...plan, acceptanceChecks: [{ ...check, type: "ui", steps: [
+        { action: "goto", path: "/exercises" }, ...added, { action: "click", role: "button", name: "Edit Squat" },
+    ] }] });
+    const added = editing({ action: "fill", label: "Name", value: "Squat" }, { action: "click", role: "button", name: "Add exercise" });
+    for (const revised of [added, editing()]) {
+        const { events, run } = await fixture(t);
+        let calls = 0;
+        const result = await run(script(async ({ messages }) => {
+            if (++calls === 1) return answer(editing());
+            assert.match(messages.findLast(({ role }) => role === "user").content, /AC1 step 2 uses .*Squat.*no earlier step of this check enters it/u);
+            return answer(revised);
+        }));
+        assert.deepEqual([calls, result.acceptanceChecks], [2, revised.acceptanceChecks]);
+        assert.equal(events.filter(({ type }) => type === "check_rejected").length, 1);
+    }
+});
+
+test("new checks for impossible ones must keep every check ID", async (t) => {
+    const second = { ...check, id: "AC2", title: "Keep the list" };
+    const complete = { ...plan, acceptanceChecks: [check, second] };
+    const { run } = await fixture(t, { previous: { impossibleChecks: [check, second], reason: "Nothing adds the item" } });
+    let calls = 0;
+    const result = await run(script(async ({ messages }) => {
+        const content = messages.findLast(({ role }) => role === "user").content;
+        if (++calls === 1) {
+            assert.match(content, /impossibleChecks.*Nothing adds the item/su);
+            return answer(plan);
+        }
+        assert.match(content, /AC2 \(Keep the list\) is missing\. Write a corrected check with that ID\./u);
+        return answer(complete);
+    }));
+    assert.deepEqual([calls, result.acceptanceChecks.map(({ id }) => id)], [2, ["AC1", "AC2"]]);
+    await assert.rejects(run(script(async () => answer(plan))), (error) => isFailedPlan(error));
+});
+
 test("freezes retry checks and preserves needsHuman when repaired JSON succeeds", async (t) => {
     const { events, pidLog, run } = await fixture(t, {
         selfCheckApp: true, attempt: 2, previous: { plan, acceptanceChecks: [check], diffStat: "1 file", fixBrief: "Try again" },

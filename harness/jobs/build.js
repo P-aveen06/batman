@@ -13,7 +13,7 @@ import { failureKind } from "../lib/failures.js";
 import { readPatches } from "../lib/git-range.js";
 import { commitStep, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, gitIn, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
 import { installDependencies } from "../lib/install-dependencies.js";
-import { runWorkspaceChecks } from "../lib/job-checks.js";
+import { currentChecks, runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
 import { createSecretScan } from "../lib/secret-scan.js";
 import { COMMAND_LIMITS_MS, CommandTimeoutError, runShell } from "../lib/run-shell.js";
@@ -75,7 +75,8 @@ function previousAttempt(run, card) {
     if (card.attempt === 1) return undefined;
     const previous = card.attempt - 1;
     return {
-        acceptanceChecks: card.acceptance_checks,
+        acceptanceChecks: currentChecks(run, card, previous),
+        replacedChecks: run.read("build", previous, "plan")?.replacedChecks,
         fixBrief: run.read("validation", previous, "fix-brief")?.markdown,
         findings: run.read("validation", previous, "findings"),
     };
@@ -96,17 +97,43 @@ async function planCard(run, planner, input) {
     }
 }
 
+// When the Planner says on a retry that the frozen checks can't pass, it plans once more as on attempt 1, with new checks that
+// go through the same validation. This happens once: checks that were already replaced stay, and the card asks a person.
+// replacedChecks is the attempt that wrote the new checks.
+async function planWithChecks(run, card, planner, options) {
+    const { replacedChecks, ...previous } = previousAttempt(run, card) ?? {};
+    const input = { card, repoDir: run.workspace, ...options };
+    const retry = card.attempt > 1;
+    const { result } = await planCard(run, planner, { ...input, attempt: card.attempt, previous: retry ? previous : undefined });
+    const { needsHuman } = result.plan;
+    if (!needsHuman.value || !retry || replacedChecks || previous.acceptanceChecks.length === 0) {
+        return { result, acceptanceChecks: retry ? previous.acceptanceChecks : result.acceptanceChecks, replacedChecks };
+    }
+    const { acceptanceChecks: impossibleChecks, ...context } = previous;
+    run.log.warn("recovery", { details: { reason: "impossible_checks", error: needsHuman.reason } });
+    const { result: fresh } = await planCard(run, planner, { ...input, attempt: 1, previous: { ...context, impossibleChecks, reason: needsHuman.reason } });
+    return { result: fresh, acceptanceChecks: fresh.acceptanceChecks, replacedChecks: card.attempt };
+}
+
+async function reportReplacedChecks(run, card, checks) {
+    const kind = "checks_replaced";
+    const key = idempotencyKey({ card, threadId: run.threadId, step: STEPS[1], kind });
+    await run.board.event(card.id, run.leaseEpoch, {
+        kind, summary: "The checks could not pass, so the Planner wrote new ones", details: { acceptance_checks: checks },
+        actor: "harness", idempotency_key: key,
+    });
+}
+
 async function planStep(run, card, planner, options) {
     let planned = run.readOwn("plan");
     if (planned === null) {
-        const previous = previousAttempt(run, card);
         try {
-            const { result } = await planCard(run, planner, {
-                card, repoDir: run.workspace, attempt: card.attempt, previous, ...options,
-            });
+            const { result, acceptanceChecks, replacedChecks } = await planWithChecks(run, card, planner, options);
             if (result.plan.needsHuman.value) return { failure: result.plan.needsHuman.reason || "Planner needs human input", code: "question" };
-            const acceptanceChecks = previous?.acceptanceChecks ?? result.acceptanceChecks;
-            planned = { ...result, acceptanceChecks, plan: { ...result.plan, acceptanceChecks }, tokens: { ...run.usage } };
+            planned = {
+                ...result, acceptanceChecks, plan: { ...result.plan, acceptanceChecks }, tokens: { ...run.usage },
+                ...(replacedChecks && { replacedChecks }),
+            };
         } catch (error) {
             // A provider outage or usage limit is for the step to wait out or retry, not a failed plan.
             if (failureKind(error) !== null) throw error;
@@ -119,6 +146,8 @@ async function planStep(run, card, planner, options) {
     if (card.attempt === 1) {
         const key = idempotencyKey({ card, threadId: run.threadId, step: STEPS[1], kind: "acceptance_checks" });
         await run.board.saveAcceptanceChecks(card.id, run.leaseEpoch, planned.acceptanceChecks, key);
+    } else if (planned.replacedChecks === card.attempt) {
+        await reportReplacedChecks(run, card, planned.acceptanceChecks);
     }
     return planned;
 }

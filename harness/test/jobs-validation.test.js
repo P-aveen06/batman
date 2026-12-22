@@ -174,6 +174,20 @@ test("shutdown interrupts analysis without posting a failed Board result", { tim
     assert.ok(h.entries().some(({ step, event }) => step === waitStep && event === "step_failed"));
 });
 
+test("an attempt without a new commit still validates the commits of the attempt before it", async (t) => {
+    const { h, api } = await setup(t, {}, { gate: "ERROR" });
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "red");
+    const head = git(h.workspace, "rev-parse", "HEAD");
+    h.card.attempt = 2;
+    await h.dispatch("build");
+    // The fixture Tirion always commits, so rewind to the commit that the second attempt started from.
+    git(h.workspace, "reset", "--hard", head);
+    api.gate = "OK";
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, git(h.workspace, "rev-parse", "HEAD")], ["done", head]);
+});
+
 test("validation stops before pushing or opening a PR when the card adds no commits", async (t) => {
     const h = await setupJobs(t);
     const api = await attachApis(t, h);

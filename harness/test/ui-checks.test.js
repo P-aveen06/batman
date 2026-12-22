@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { errors } from "playwright";
 import { matchesBaseline, runChecks } from "../lib/checks/index.js";
-import { validateChecks } from "../lib/checks/schema.js";
+import { missingItemAdvice, validateChecks } from "../lib/checks/schema.js";
 import { runSelfCheck } from "../lib/checks/self-check.js";
 import { runUiCheck } from "../lib/checks/ui-runner.js";
 import { fakeBrowser } from "./fixtures/fake-browser.js";
@@ -36,6 +36,25 @@ test("UI schema accepts all actions and rejects unknown actions, extra keys, and
 test("UI text assertions do not have to appear in the card or earlier steps", () => {
     const checks = [ui([go, { ...expectText, text: "Added successfully" }, expectNoText])];
     assert.deepEqual(validateChecks(checks, { description: "Confirm the change" }), { valid: true, errors: [] });
+});
+
+test("advises to add an item that a UI check uses but never enters, and leaves fixed labels alone", () => {
+    const button = (name) => ({ ...click, name });
+    const shows = (text) => ({ ...expectText, text });
+    const enter = (value) => ({ ...fill, value });
+    const advice = (...actions) => missingItemAdvice([ui([go, ...actions]), http]);
+    assert.deepEqual(advice(button("Edit Squat"), shows("Save changes")), [
+        'AC1 step 2 uses "Squat", but no earlier step of this check enters it. The app starts with no data, so if "Squat" is an item, first add it on screen in this check: fill the form and click its button. If it is a fixed label, keep the step.',
+    ]);
+    assert.match(advice(button("Edit Squat"), enter("Squat"))[0], /^AC1 step 2 uses "Squat"/u);
+    assert.match(advice(enter("Dune"), button("Reserve book"), button("Cancel Ravi for Dune"))[0], /^AC1 step 4 uses "Ravi"/u);
+    for (const actions of [
+        [enter("squat"), button("Add exercise"), shows("Edit Squat")],
+        [button("Save changes"), shows("Page 0 of 412"), shows("Week 4 (light)"), button("Import and export")],
+        [shows("Note must be 500 characters or fewer"), shows("Only 5 to-dos can be pinned"), shows("Exercises")],
+    ]) {
+        assert.deepEqual(advice(...actions), []);
+    }
 });
 
 test("runs a mixed suite with one headless Chromium instance, separate contexts and fresh apps", async () => {

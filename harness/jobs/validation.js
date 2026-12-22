@@ -8,7 +8,7 @@ import { decideValidation, needsFixBrief } from "../lib/decide.js";
 import { collectFindings } from "../lib/findings.js";
 import { createAskpass, gitIn, prepareBranch, pushBranch } from "../lib/git.js";
 import { createGitHub } from "../lib/github.js";
-import { runWorkspaceChecks } from "../lib/job-checks.js";
+import { currentChecks, runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, requireArtifact, tokenCount } from "../lib/job-step.js";
 import { truncateBytes } from "../lib/sanitize.js";
 import { createSonarClient } from "../lib/sonar-client.js";
@@ -33,7 +33,7 @@ async function e2e(run, config, card, judge, options) {
     const build = requireArtifact(run.manifestFor("build", card.attempt), "Build manifest");
     const { branch, startCommit: head } = await prepareBranch({ workspace: run.workspace, cardId: card.id, attempt: 2 });
     if (card.branch && card.branch !== branch) throw new Error("Board branch does not match the Nightshift branch");
-    const checks = card.acceptance_checks ?? [];
+    const checks = currentChecks(run, card, card.attempt);
     const report = await runWorkspaceChecks(run, config, STEPS[0], checks.filter(({ type }) => type !== "review"));
     const reviews = await reviewChecks(run, card, checks.filter(({ type }) => type === "review"), build, judge, options);
     const byId = new Map([...report.checks, ...reviews].map((result) => [result.id, result]));
@@ -49,8 +49,8 @@ function checkResultNotRun({ id, title, type }) {
 }
 
 async function push(run, config, card, { branch, head }) {
-    const { startCommit } = requireArtifact(run.manifestFor("build", card.attempt), "Build manifest");
-    if (Number((await gitIn(run.workspace, ["rev-list", "--count", `${startCommit}..HEAD`])).trim()) === 0) {
+    // An attempt can end without a new commit, for example when only the checks were wrong. The card's earlier commits still count.
+    if (Number((await gitIn(run.workspace, ["rev-list", "--count", `refs/remotes/origin/${config.integrationBranch}..HEAD`])).trim()) === 0) {
         return { outcome: "failed", remarks: "Nothing to change: the work is already on the integration branch", blocker: { code: "nothing_to_change", step: STEPS[1] } };
     }
     const { expectedRemoteSha } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");

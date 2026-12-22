@@ -519,6 +519,63 @@ test("a Planner outage is tried again by its step, and the build then finishes",
 const invalidPlan = () => new OmegaStructuredOutputError({ message: "Structured output failed validation: $ must be object, received array", kind: "validation",
     errors: ["$ must be object, received array"], usage: { inputTokens: 100, outputTokens: 10 } });
 
+// A Planner that calls the frozen checks impossible on every retry, and writes `fresh` when it may plan from scratch.
+function impossiblePlanner(h, fresh) {
+    const planner = h.agents.runPlanner;
+    const inputs = [];
+    h.agents.runPlanner = async (input) => {
+        inputs.push({ attempt: input.attempt, previous: input.previous });
+        const result = await planner(input);
+        if (input.attempt > 1) return { ...result, plan: { ...result.plan, needsHuman: { value: true, reason: "AC1 needs an item nothing adds" } } };
+        return input.previous === undefined ? result : { ...result, ...fresh, plan: { ...result.plan, ...fresh.plan } };
+    };
+    return inputs;
+}
+
+test("frozen checks that can't pass are replaced once, and the new ones hold for the later attempts and the validation", async (t) => {
+    const h = await setupInstalledBuild(t);
+    await attachApis(t, h);
+    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    const frozen = [{ ...h.card.acceptance_checks[0], steps: [{ method: "GET", path: "/never", expect: { status: 418 } }] }];
+    h.card.acceptance_checks = frozen;
+    const replacement = [{ ...frozen[0], steps: [{ method: "GET", path: "/", expect: { status: 200 } }] }];
+    const inputs = impossiblePlanner(h, { acceptanceChecks: replacement });
+    await h.dispatch("build");
+    assert.deepEqual(h.get("build", "plan").replacedChecks, undefined);
+
+    h.card.attempt = 2;
+    await h.dispatch("build");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.deepEqual(inputs.map(({ attempt }) => attempt), [1, 2, 1]);
+    assert.deepEqual(inputs[1].previous.acceptanceChecks, frozen);
+    assert.deepEqual([inputs[2].previous.impossibleChecks, inputs[2].previous.reason], [frozen, "AC1 needs an item nothing adds"]);
+    assert.deepEqual(h.get("build", "plan").acceptanceChecks, replacement);
+    assert.deepEqual(h.card.acceptance_checks, frozen);
+    const replaced = [...h.events.values()].filter(({ kind }) => kind === "checks_replaced");
+    assert.deepEqual(replaced.map(({ details }) => details), [{ acceptance_checks: replacement }]);
+    assert.ok(h.entries().some(({ event, details }) => event === "recovery" && details?.reason === "impossible_checks"));
+
+    await h.dispatch("validation");
+    assert.deepEqual(h.get("validation", "checks").checks.map(({ id, passed }) => [id, passed]), [["AC1", true]]);
+
+    h.card.attempt = 3;
+    await h.dispatch("build");
+    assert.deepEqual(h.results.at(-1).blocker, { code: "question", detail: "AC1 needs an item nothing adds", step: STEPS[1] });
+    assert.deepEqual(inputs.slice(3).map(({ attempt, previous }) => [attempt, previous.acceptanceChecks]), [[3, replacement]]);
+});
+
+test("a retry still asks a person when the plan from scratch needs one too", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    await h.dispatch("build");
+    h.card.attempt = 2;
+    const inputs = impossiblePlanner(h, { plan: { needsHuman: { value: true, reason: "The card is unclear" } } });
+    await h.dispatch("build");
+    assert.deepEqual([h.results[1].outcome, h.results[1].remarks, inputs.length], ["failed", "The card is unclear", 2]);
+    assert.equal(h.get("build", "plan"), null);
+    assert.ok(![...h.events.values()].some(({ kind }) => kind === "checks_replaced"));
+});
+
 test("a malformed or cut-off plan is planned again from scratch, up to three plans, and every plan's tokens count", async (t) => {
     const h = await setupInstalledBuild(t);
     h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
