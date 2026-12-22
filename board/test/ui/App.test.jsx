@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/ui/App.jsx";
 import { fixtures, stubApi } from "./fetch-mock.js";
 
+const config = vi.hoisted(() => ({ start: null }));
+vi.mock("../../src/ui/run-config.js", () => ({
+    REAL_RUN_PROJECTS: ["desk"],
+    get RUN_STARTED_AT() { return config.start; },
+}));
+
 const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
 
 const working = {
@@ -45,12 +51,12 @@ function routes(overrides = {}) {
 describe("App shell", () => {
     beforeEach(() => {
         window.location.hash = "";
+        config.start = minutesAgo(600);
     });
 
     afterEach(() => {
         cleanup();
         vi.unstubAllGlobals();
-        window.localStorage.clear();
         window.location.hash = "";
     });
 
@@ -60,7 +66,7 @@ describe("App shell", () => {
         const nav = screen.getByRole("navigation", { name: "Main" });
         expect(within(nav).getByRole("link", { name: "All projects" })).toHaveAttribute("aria-current", "page");
         expect(await within(nav).findByRole("link", { name: "Alpha Shop" })).toHaveAttribute("href", "#/projects/shelf");
-        expect(await within(nav).findByRole("link", { name: "Beta Desk" })).toHaveAttribute("href", "#/projects/desk");
+        expect(await within(nav).findByRole("link", { name: "Beta Desk Off" })).toHaveAttribute("href", "#/projects/desk");
         expect(within(nav).getByRole("link", { name: "Run log" })).toHaveAttribute("href", "#/run-log");
         expect(screen.getByRole("link", { name: "New module" })).toHaveAttribute("href", "#/new-module");
         expect(screen.getByText("runs used today", { exact: false })).toHaveTextContent("7 of 50 runs used today");
@@ -80,8 +86,7 @@ describe("App shell", () => {
         expect(within(bar).getByText("6 subtasks waiting in To Do")).toBeInTheDocument();
     });
 
-    it("counts from the chosen start time and says so", async () => {
-        window.localStorage.setItem("batman-run-start", minutesAgo(60));
+    it("counts from the start of the real run and says so", async () => {
         const fetchMock = stubApi(routes());
         render(<App />);
         const bar = screen.getByRole("region", { name: "Harness status" });
@@ -98,11 +103,34 @@ describe("App shell", () => {
         expect(within(bar).getByText("Nothing starts until you switch a project on.")).toBeInTheDocument();
     });
 
-    it("hides the plug and play block until the run log has started", async () => {
-        stubApi(routes({ "GET /run-log": { ...runLog, started_at: null } }));
+    it("shows zero and Not started yet before the real run, without asking for the earlier runs", async () => {
+        config.start = null;
+        const fetchMock = stubApi(routes());
         render(<App />);
         await screen.findByText("First subtask");
-        expect(screen.queryByText("Plug and play count")).not.toBeInTheDocument();
+        const block = screen.getByRole("region", { name: "Plug and play count" });
+        expect(within(block).getByText("0 times")).toBeInTheDocument();
+        expect(within(block).getByText("Not started yet.")).toBeInTheDocument();
+        expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("/run-log");
+    });
+
+    it("shows zero from the start time until the first subtask runs", async () => {
+        stubApi(routes({ "GET /run-log": { ...runLog, started_at: null } }));
+        render(<App />);
+        expect(await screen.findByText(/^Counted from .* Nothing has run since\.$/)).toBeInTheDocument();
+        expect(screen.getByText("0 times")).toBeInTheDocument();
+    });
+
+    it("puts the real run's projects first and labels a project that is off, which stays a link", async () => {
+        config.start = null;
+        const [shelf, desk] = fixtures.projects;
+        stubApi(routes({ "GET /projects": [{ ...shelf, state: "paused" }, { ...shelf, id: "extra", name: "Extra" }, desk] }));
+        render(<App />);
+        const nav = screen.getByRole("navigation", { name: "Main" });
+        await within(nav).findByRole("link", { name: "Beta Desk" });
+        const names = within(nav).getAllByRole("link").map((link) => link.textContent);
+        expect(names).toEqual(["All projects", "Beta Desk", "Extra", "Alpha Shop Off", "Run log"]);
+        expect(within(nav).getByRole("link", { name: "Alpha Shop Off" })).toHaveAttribute("href", "#/projects/shelf");
     });
 
     it("shows the status error when the status cannot be read", async () => {

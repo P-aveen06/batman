@@ -3,8 +3,8 @@ import { toInputValue, toIso } from "../run-start.js";
 import { FilterButton } from "./FilterButton.jsx";
 
 const RANGES = [
-    { id: "since", label: "Since the start" },
-    { id: "today", label: "Today" },
+    { id: "real", label: "Real run" },
+    { id: "earlier", label: "Earlier tests" },
     { id: "chosen", label: "From a time" },
 ];
 

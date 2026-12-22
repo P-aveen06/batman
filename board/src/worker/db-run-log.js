@@ -2,9 +2,18 @@ import { buildRunLog } from "./run-log.js";
 import { sessionsForRunLog } from "./db-sessions.js";
 import { readHarness } from "./db-spans.js";
 
+// The spans that began before `until`; one that ended after it is cut there. An open span stays open.
+function endedBy(spans, until) {
+    if (!until) return spans;
+    return spans.filter((span) => span.started_at < until)
+        .map((span) => (!span.ended_at || span.ended_at <= until ? span : { ...span, ended_at: until, outcome: null }));
+}
+
 // Work spans are scoped to the project; pauses belong to the whole harness and are never scoped.
-export async function loadRunLog(db, { now, from, project, leaseMinutes }) {
+// With `to`, the log is the one a reader would have seen at that time: later spans and merges are left out.
+export async function loadRunLog(db, { now, from, to, project, leaseMinutes }) {
     const scope = project ?? null;
+    const until = to && to < now ? to : null;
     const [works, pauses, leases, tasks, projects, harness, needs] = await db.batch([
         db.prepare(`
             SELECT * FROM run_spans WHERE kind = 'work' AND (?1 IS NULL OR project_id = ?1)
@@ -34,16 +43,16 @@ export async function loadRunLog(db, { now, from, project, leaseMinutes }) {
     const taskMap = new Map(tasks.results.map((task) => [task.id, task]));
     const lastSeenAt = (await readHarness(db))?.last_seen_at ?? harness.results[0]?.last_seen_at ?? null;
     return buildRunLog({
-        now,
+        now: until ?? now,
         from: from ?? null,
-        spans: works.results,
-        allPauses: pauses.results,
+        spans: endedBy(works.results, until),
+        allPauses: endedBy(pauses.results, until),
         leases: leases.results,
         leaseMinutes,
         lastSeenAt,
         tasks: taskMap,
         projects: projects.results,
         needsYou: needs.results[0].count,
-        sessions: await sessionsForRunLog(db, { projectId: scope, from: from ?? null }),
+        sessions: await sessionsForRunLog(db, { projectId: scope, from: from ?? null, to: until }),
     });
 }

@@ -1,8 +1,4 @@
-import { useSyncExternalStore } from "react";
-
-// The time the numbers count from, kept in this browser. It only narrows what is shown; nothing recorded changes.
-const START_STORAGE = "batman-run-start";
-const CHANGED = "batman:run-start";
+import { RUN_STARTED_AT } from "./run-config.js";
 
 // Any date text as an ISO time, or null when it isn't a date.
 export function toIso(value) {
@@ -19,34 +15,5 @@ export function toInputValue(iso) {
     return local.toISOString().slice(0, 16);
 }
 
-export function readRunStart() {
-    try {
-        return toIso(window.localStorage.getItem(START_STORAGE));
-    } catch {
-        return null;
-    }
-}
-
-export function saveRunStart(value) {
-    const iso = toIso(value);
-    try {
-        if (iso) window.localStorage.setItem(START_STORAGE, iso);
-        else window.localStorage.removeItem(START_STORAGE);
-    } catch {
-        // Storage can be blocked; the address still holds the time for the Run log page.
-    }
-    window.dispatchEvent(new Event(CHANGED));
-}
-
-function subscribe(onChange) {
-    window.addEventListener(CHANGED, onChange);
-    window.addEventListener("storage", onChange);
-    return () => {
-        window.removeEventListener(CHANGED, onChange);
-        window.removeEventListener("storage", onChange);
-    };
-}
-
-export function useRunStart() {
-    return useSyncExternalStore(subscribe, readRunStart, () => null);
-}
+// When the real run started, or null before it starts.
+export const realRunStart = () => toIso(RUN_STARTED_AT);

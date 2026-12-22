@@ -33,12 +33,13 @@ export async function sessionsOfTask(db, taskId) {
     return results.map(sessionView);
 }
 
-export async function sessionsForRunLog(db, { projectId, from }) {
+export async function sessionsForRunLog(db, { projectId, from, to }) {
     const { results } = await db.prepare(`
         ${SESSION_SELECT}
         WHERE (?1 IS NULL OR session.project_id = ?1) AND (?2 IS NULL OR session.started_at >= ?2)
+            AND (?3 IS NULL OR session.started_at < ?3)
         ORDER BY session.started_at DESC
-    `).bind(projectId ?? null, from ?? null).all();
+    `).bind(projectId ?? null, from ?? null, to ?? null).all();
     return results.map(sessionView);
 }
 

@@ -13,7 +13,7 @@ export function ProjectTable({ rows }) {
                     </thead>
                     <tbody>
                         {rows.map((row) => (
-                            <tr key={row.id}>
+                            <tr key={row.id} className={row.isOff ? "is-off" : undefined}>
                                 <th scope="row">
                                     <span className="run-project-name">{row.name}</span>
                                     {row.lines.map((line) => <span key={line} className="muted small run-project-line">{line}</span>)}

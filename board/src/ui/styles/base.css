@@ -300,3 +300,12 @@ button, .btn-primary, .btn-secondary {
 @media (max-width: 640px) {
     .page { padding: 20px 16px 40px; }
 }
+
+.off-label {
+    padding: 1px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+}

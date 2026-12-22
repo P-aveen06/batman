@@ -33,6 +33,15 @@ export function formatDayClock(iso, now = new Date()) {
     return `${weekday} ${clock}`;
 }
 
+const DATE_AND_TIME = {
+    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+};
+
+// The full date and time, for a file that is read on another day.
+export function formatDate(iso) {
+    return iso ? new Date(iso).toLocaleString("en-GB", DATE_AND_TIME) : null;
+}
+
 export function formatAgo(iso, now = new Date()) {
     if (!iso) return null;
     const elapsed = now.getTime() - new Date(iso).getTime();

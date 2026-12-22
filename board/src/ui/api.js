@@ -63,10 +63,11 @@ export const postComment = (id, text) => write(`${taskPath(id)}/comments`, "POST
 export const getStatus = () => get("/status");
 export const getHealth = () => get("/health");
 
-export function getRunLog({ project, from } = {}) {
+export function getRunLog({ project, from, to } = {}) {
     const query = new URLSearchParams();
     if (project) query.set("project", project);
     if (from) query.set("from", from);
+    if (to) query.set("to", to);
     const text = query.toString();
     const suffix = text ? `?${text}` : "";
     return get(`/run-log${suffix}`);

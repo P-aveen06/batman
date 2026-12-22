@@ -64,6 +64,19 @@
     gap: 14px;
 }
 
+:where(.projects-page) .project-card.is-main { border: 2px solid var(--orange); }
+
+:where(.projects-page) .project-card.is-off { background: var(--chip-wait-bg); }
+:where(.projects-page) .project-card.is-off h2 { color: var(--muted); }
+
+:where(.projects-page) .project-card-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+}
+
 :where(.projects-page) .project-card-controls {
     display: flex;
     flex-direction: column;

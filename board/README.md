@@ -25,7 +25,7 @@ Run the Workers and UI tests with `npm test -w board`, or generate combined cove
 - Autopilot: `POST /api/projects/:id/autopilot` `{ autopilot, task_ids? }` turns autopilot on or off for every open card of the project (and its modules), or only for the listed cards (1 to 500 unique ids; an id from another project returns 400 `Unknown subtask` and changes nothing). Answers `{ changed }`, the open cards that really changed. Turning it on also moves a card that finished Build or Code Validation while autopilot was off. `PATCH /api/tasks/:id` with `autopilot` does the same for one card.
 - Modules: `GET /api/projects/:id/modules`; `POST /api/projects/:id/modules` (module plus subtasks in one batch, all or nothing; a repeated key returns the existing module); `POST /api/modules/:id/tasks`; `PATCH /api/modules/:id`. Unknown `depends_on` keys, self references and cycles return 400 naming the key.
 - Cards: `GET /api/tasks[?project=id]`, `GET /api/tasks/:id` (task, project, module, blocks, spans, sessions), `POST /api/tasks` (`project_id`, `key`, `type`, criteria, `out_of_scope`; a repeated key returns the card), `PATCH`, `POST /api/tasks/:id/move`, `POST /api/tasks/:id/retry` (`{ notes? }`, only for a card that needs you).
-- Reads: `GET /api/status` (harness state, working card, next card, waiting To Do count, needs-you count, usage) and `GET /api/run-log?project=&from=` (played and unplugged time, stretches and pauses, per-project and per-card rows, Tirion sessions). The run log counts merges only from its start (`from`, else the first recorded span), because earlier merges were never timed. Needs-you counts are the cards that need you now, whenever their work happened. A card's row shows its current state, or `building` while its span is open.
+- Reads: `GET /api/status` (harness state, working card, next card, waiting To Do count, needs-you count, usage) and `GET /api/run-log?project=&from=&to=` (played and unplugged time, stretches and pauses, per-project and per-card rows, Tirion sessions). The run log counts merges only from its start (`from`, else the first recorded span), because earlier merges were never timed. With `to` it is the log as it was at that time. Needs-you counts are the cards that need you now, whenever their work happened. A card's row shows its current state, or `building` while its span is open.
 
 Acceptance criteria are sent as strings and stored as `{ id: "AC1", text }`.
 
@@ -49,3 +49,7 @@ Every claim, heartbeat, health post and status post refreshes the harness's last
 Send the claim's `lease.epoch_id` as `X-Lease-Epoch` on heartbeat, new event, acceptance-check and result requests. Results and events replay their stored event after the lease is released.
 
 Resuming a card held from Build consumes one run, just like moving a card from To Do into Build. Reorders, retries, later jobs and automatic fixes do not consume runs.
+
+## The real run on the board
+
+`src/ui/run-config.js` holds the projects of the real run, which come first and stand out, and `RUN_STARTED_AT`, the time the top bar and the Run log count from. While it is `null` both show zero and "Not started yet". Set it, then build and deploy the board. What was recorded before that time stays under "Earlier tests" on the Run log page.

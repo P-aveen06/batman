@@ -3,6 +3,7 @@ import { getModules, getProjects, getTasks } from "../api.js";
 import { ErrorNote } from "../components/ErrorNote.jsx";
 import { NeedsYouList } from "../components/NeedsYouList.jsx";
 import { ProjectCard } from "../components/ProjectCard.jsx";
+import { sortProjects } from "../project-standing.js";
 import { needsYouItems } from "../projects-model.js";
 import { usePoll } from "../use-poll.js";
 import "../styles/projects.css";
@@ -29,7 +30,7 @@ export default function ProjectsPage() {
     if (projects.error && !projects.data) {
         return <div className="page"><ErrorNote message={projects.error} /></div>;
     }
-    const list = projects.data ?? [];
+    const list = sortProjects(projects.data);
     return (
         <div className="page projects-page">
             <h1 className="page-title">All projects</h1>

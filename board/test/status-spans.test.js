@@ -29,6 +29,27 @@ test("a finished card's span counts as played time from its claim to its result"
     expect(log.tasks[0]).toMatchObject({ played_ms: 120_000, outcome: "queued", attempt: 1 });
 });
 
+test("to shows the log as it was at that time: later work is left out and one still going is cut", async () => {
+    setTime("2026-12-19T12:00:00.000Z");
+    await buildCard("Card");
+    const first = await expectJson(claim(), 200);
+    setTime("2026-12-19T12:02:00.000Z");
+    await expectJson(result(first, "done"), 200);
+    setTime("2026-12-19T12:02:20.000Z");
+    const second = await expectJson(claim(), 200);
+    setTime("2026-12-19T12:02:50.000Z");
+    await expectJson(result(second, "done"), 200);
+
+    const earlier = await runLog("?to=2026-12-19T12:01:00.000Z");
+    expect(earlier.now).toBe("2026-12-19T12:01:00.000Z");
+    expect(earlier.totals).toMatchObject({ played_ms: 60_000, stops: 0 });
+    expect(earlier.timeline).toHaveLength(1);
+    const later = await runLog("?from=2026-12-19T12:02:10.000Z");
+    expect(later.totals).toMatchObject({ played_ms: 30_000, stops: 0 });
+    expect(await runLog("?to=2026-12-19T12:30:00.000Z")).toEqual(await runLog());
+    await expectJson(call("/run-log?to=soon"), 400);
+});
+
 test("a crashed card counts only to its last heartbeat once its lease has expired", async () => {
     setTime("2026-12-19T12:00:00.000Z");
     const card = await buildCard("Crashed");

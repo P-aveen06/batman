@@ -1,4 +1,6 @@
+import { projectStanding, sortProjects } from "../project-standing.js";
 import { href } from "../router.js";
+import { ProjectName } from "./ProjectName.jsx";
 
 function Logo() {
     return (
@@ -14,10 +16,10 @@ function isCurrent(route, name, params = {}) {
     return route.name === name && (params.project === undefined || route.params.project === params.project);
 }
 
-function NavLink({ route, name, params, children }) {
+function NavLink({ route, name, params, className, children }) {
     const current = isCurrent(route, name, params);
     return (
-        <a href={href(name, params)} aria-current={current ? "page" : undefined}>{children}</a>
+        <a href={href(name, params)} className={className} aria-current={current ? "page" : undefined}>{children}</a>
     );
 }
 
@@ -41,9 +43,12 @@ export function Header({ projects, route, usage }) {
             </div>
             <nav className="header-nav" aria-label="Main">
                 <NavLink route={route} name="projects">All projects</NavLink>
-                {(projects ?? []).map((project) => (
-                    <NavLink key={project.id} route={route} name="modules" params={{ project: project.id }}>
-                        {project.name}
+                {sortProjects(projects).map((project) => (
+                    <NavLink
+                        key={project.id} route={route} name="modules" params={{ project: project.id }}
+                        className={`nav-project is-${projectStanding(project)}`}
+                    >
+                        <ProjectName project={project} />
                     </NavLink>
                 ))}
                 <NavLink route={route} name="runLog">Run log</NavLink>

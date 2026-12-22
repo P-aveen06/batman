@@ -1,6 +1,7 @@
-export function FilterButton({ on, onClick, children }) {
+export function FilterButton({ on, onClick, standing, children }) {
+    const classes = ["run-filter", on && "is-on", standing && `is-${standing}-project`].filter(Boolean).join(" ");
     return (
-        <button type="button" className={on ? "run-filter is-on" : "run-filter"} aria-pressed={on} onClick={onClick}>
+        <button type="button" className={classes} aria-pressed={on} onClick={onClick}>
             {children}
         </button>
     );

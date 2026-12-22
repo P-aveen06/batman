@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { updateProject } from "../api.js";
+import { projectStanding } from "../project-standing.js";
 import { href } from "../router.js";
 import { isProjectOn, moduleSegments, projectStateLine } from "../projects-model.js";
+import { Chip } from "./Chip.jsx";
 import { ErrorNote } from "./ErrorNote.jsx";
 import { ProgressBar } from "./ProgressBar.jsx";
 import { ProjectAutopilot } from "./ProjectAutopilot.jsx";
@@ -20,10 +22,16 @@ function ModuleSummary({ counts }) {
     );
 }
 
+function StandingLabel({ standing }) {
+    if (standing === "main") return <Chip kind="run">Real run</Chip>;
+    return standing === "off" ? <span className="off-label">Off</span> : null;
+}
+
 export function ProjectCard({ project, onChanged }) {
     const [isSaving, setSaving] = useState(false);
     const [error, setError] = useState(null);
     const on = isProjectOn(project);
+    const standing = projectStanding(project);
 
     const toggle = async (checked) => {
         setSaving(true);
@@ -39,9 +47,12 @@ export function ProjectCard({ project, onChanged }) {
     };
 
     return (
-        <article className="card project-card" aria-labelledby={`project-${project.id}`}>
+        <article className={`card project-card is-${standing}`} aria-labelledby={`project-${project.id}`}>
             <div className="project-card-title">
-                <h2 id={`project-${project.id}`}>{project.name}</h2>
+                <div className="project-card-name">
+                    <h2 id={`project-${project.id}`}>{project.name}</h2>
+                    <StandingLabel standing={standing} />
+                </div>
                 <a className="project-repo" href={`https://github.com/${project.repo}`} target="_blank" rel="noopener noreferrer">
                     {project.repo}
                     <span className="sr-only"> (opens in a new tab)</span>

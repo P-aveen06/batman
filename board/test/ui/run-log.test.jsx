@@ -2,8 +2,14 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readRunStart, saveRunStart, toInputValue } from "../../src/ui/run-start.js";
+import { toInputValue } from "../../src/ui/run-start.js";
 import RunLogPage from "../../src/ui/pages/RunLogPage.jsx";
+
+const config = vi.hoisted(() => ({ start: null }));
+vi.mock("../../src/ui/run-config.js", () => ({
+    REAL_RUN_PROJECTS: ["p1"],
+    get RUN_STARTED_AT() { return config.start; },
+}));
 
 const NOW = "2026-12-22T12:00:00.000Z";
 const T0 = "2026-12-22T08:00:00.000Z";
@@ -95,7 +101,7 @@ async function renderPage() {
 }
 
 beforeEach(() => {
-    window.localStorage.clear();
+    config.start = T0;
     window.location.hash = "";
     vi.useRealTimers();
 });
@@ -120,9 +126,11 @@ describe("RunLogPage", () => {
 
     it("shows the empty text when nothing has been recorded yet", async () => {
         stubFetch({ log: { ...runLog, started_at: null, timeline: [], tasks: [], sessions: [] } });
+        const user = userEvent.setup();
         await renderPage();
+        await user.click(screen.getByRole("button", { name: "Earlier tests" }));
         expect(await screen.findByText("Nothing recorded yet. The Run log starts with the first subtask that runs.")).toBeInTheDocument();
-        expect(screen.queryByRole("region", { name: "Totals" })).not.toBeInTheDocument();
+        expect(within(screen.getByRole("region", { name: "Totals" })).getByText("0 times")).toBeInTheDocument();
     });
 
     it("shows the API error message", async () => {
@@ -131,16 +139,16 @@ describe("RunLogPage", () => {
         expect(await screen.findByRole("alert")).toHaveTextContent("Board is down");
     });
 
-    it("asks for one project and the Today range, and marks the chosen buttons", async () => {
+    it("asks for one project and for the earlier tests, and marks the chosen buttons", async () => {
         const fetchMock = stubFetch();
         const user = userEvent.setup();
         await renderPage();
         await user.click(await screen.findByRole("button", { name: "Shelfwise" }));
         await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith(expect.stringContaining("project=p1"), expect.anything()));
         expect(screen.getByRole("button", { name: "Shelfwise" })).toHaveAttribute("aria-pressed", "true");
-        await user.click(screen.getByRole("button", { name: "Today" }));
-        await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith(expect.stringContaining("from="), expect.anything()));
-        expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
+        await user.click(screen.getByRole("button", { name: "Earlier tests" }));
+        await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith(expect.stringContaining("to="), expect.anything()));
+        expect(screen.getByRole("button", { name: "Earlier tests" })).toHaveAttribute("aria-pressed", "true");
     });
 
     it("shows five sessions and five subtasks first, then all of them on request", async () => {
@@ -185,58 +193,123 @@ describe("RunLogPage", () => {
     });
 });
 
-describe("RunLogPage from a chosen time", () => {
+describe("RunLogPage periods", () => {
     const START = "2026-12-22T09:05:00.000Z";
-    const lastRequest = (fetchMock) => decodeURIComponent(fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/run-log")).at(-1)[0]);
+    const logRequests = (fetchMock) => fetchMock.mock.calls.map(([url]) => decodeURIComponent(url)).filter((url) => url.startsWith("/api/run-log"));
 
-    it("counts from the time in the address and remembers it", async () => {
+    it("shows zeros and Not started yet before the real run, and doesn't ask for the earlier runs", async () => {
+        config.start = null;
+        const fetchMock = stubFetch();
+        const user = userEvent.setup();
+        await renderPage();
+        expect(screen.getByText(/^Not started yet\./)).toBeInTheDocument();
+        const values = [...screen.getByRole("region", { name: "Totals" }).querySelectorAll(".run-tile-value")].map((tile) => tile.textContent);
+        expect(values).toEqual(["0 min", "0 min", "0 min", "0 times", "0 min", "0 subtasks"]);
+        expect(screen.getByRole("button", { name: "Download run log" })).toBeDisabled();
+        expect(logRequests(fetchMock)).toEqual([]);
+        await user.click(screen.getByRole("button", { name: "Earlier tests" }));
+        expect(await screen.findByText("Now: running")).toBeInTheDocument();
+        expect(logRequests(fetchMock)).toEqual(["/api/run-log"]);
+    });
+
+    it("counts from the start of the real run, and shows what ran before it under Earlier tests", async () => {
+        const fetchMock = stubFetch();
+        const user = userEvent.setup();
+        await renderPage();
+        expect(screen.getByRole("button", { name: "Real run" })).toHaveAttribute("aria-pressed", "true");
+        await waitFor(() => expect(logRequests(fetchMock)).toEqual([`/api/run-log?from=${T0}`]));
+        await user.click(screen.getByRole("button", { name: "Earlier tests" }));
+        await waitFor(() => expect(logRequests(fetchMock).at(-1)).toBe(`/api/run-log?to=${T0}`));
+    });
+
+    it("counts only the run's own subtasks as needing you", async () => {
+        stubFetch();
+        await renderPage();
+        await screen.findByText("7 subtasks");
+        expect(screen.queryByText("1 need you")).not.toBeInTheDocument();
+    });
+
+    it("puts the real run's projects first and labels a project that is off", async () => {
+        stubFetch();
+        await renderPage();
+        await screen.findByRole("button", { name: "Chairtime Off" });
+        const group = screen.getByRole("group", { name: "Project" });
+        expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["All projects", "Shelfwise", "Chairtime Off"]);
+    });
+
+    it("counts from the time in the address", async () => {
         const fetchMock = stubFetch();
         render(<RunLogPage params={{ from: "2026-12-22T09:05:00Z" }} />);
-        await screen.findByRole("region", { name: "Totals" });
-        expect(lastRequest(fetchMock)).toBe(`/api/run-log?from=${START}`);
-        expect(readRunStart()).toBe(START);
+        await screen.findByText("Now: running");
+        expect(logRequests(fetchMock)).toEqual([`/api/run-log?from=${START}`]);
         expect(screen.getByLabelText("Count from")).toHaveValue(toInputValue(START));
     });
 
-    it("counts from a typed time, puts it in the address, and clears it again", async () => {
+    it("counts from a typed time, puts it in the address, and goes back to the real run", async () => {
         const fetchMock = stubFetch();
         const user = userEvent.setup();
         await renderPage();
         await user.click(screen.getByRole("button", { name: "From a time" }));
         fireEvent.change(screen.getByLabelText("Count from"), { target: { value: toInputValue(START) } });
         await user.click(screen.getByRole("button", { name: "Show" }));
-        await waitFor(() => expect(lastRequest(fetchMock)).toBe(`/api/run-log?from=${START}`));
+        await waitFor(() => expect(logRequests(fetchMock).at(-1)).toBe(`/api/run-log?from=${START}`));
         expect(window.location.hash).toContain("from=2026-12-22T09%3A05");
         await user.click(screen.getByRole("button", { name: "Clear" }));
-        await waitFor(() => expect(lastRequest(fetchMock)).toBe("/api/run-log"));
-        expect(readRunStart()).toBeNull();
+        await waitFor(() => expect(logRequests(fetchMock).at(-1)).toBe(`/api/run-log?from=${T0}`));
         expect(window.location.hash).toBe("#/run-log");
-    });
-
-    it("still shows everything recorded when asked, without forgetting the time", async () => {
-        saveRunStart(START);
-        const fetchMock = stubFetch();
-        const user = userEvent.setup();
-        await renderPage();
-        await user.click(screen.getByRole("button", { name: "Since the start" }));
-        await waitFor(() => expect(lastRequest(fetchMock)).toBe("/api/run-log"));
-        expect(readRunStart()).toBe(START);
     });
 
     it("ignores a time that isn't a date, and says when nothing has run since the time", async () => {
         const fetchMock = stubFetch({ log: { ...runLog, started_at: null, timeline: [] } });
         render(<RunLogPage params={{ from: "soon" }} />);
-        await waitFor(() => expect(lastRequest(fetchMock)).toBe("/api/run-log"));
-        cleanup();
-        saveRunStart(START);
-        await renderPage();
+        await waitFor(() => expect(logRequests(fetchMock)).toEqual([`/api/run-log?from=${T0}`]));
         expect(await screen.findByText(/^Nothing has run since /)).toBeInTheDocument();
     });
+});
 
-    it("works when the browser blocks storage", () => {
-        const blocked = () => { throw new Error("blocked"); };
-        vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked, removeItem: blocked });
-        expect(() => saveRunStart(START)).not.toThrow();
-        expect(readRunStart()).toBeNull();
+describe("Download run log", () => {
+    const saved = [];
+
+    beforeEach(() => {
+        saved.length = 0;
+        vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => { saved.push({ blob }); return "blob:log"; });
+        vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+        vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() { saved.at(-1).name = this.download; });
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it("saves the totals, every stop and every card as text a person can read", async () => {
+        const odd = { ...subtaskFixture(9), title: "Odd | title", ended_at: null, outcome: "building", attempt: 2 };
+        stubFetch({ log: { ...runLog, tasks: [odd, ...runLog.tasks] } });
+        const user = userEvent.setup();
+        await renderPage();
+        await screen.findByText("Now: running");
+        await user.click(screen.getByRole("button", { name: "Download run log" }));
+        expect(saved[0].name).toMatch(/^batman-run-log-2026-12-\d\d-\d{4}\.md$/);
+        const text = await saved[0].blob.text();
+        expect(text).toContain("- Period: Real run, from 22 Dec 2026");
+        expect(text).toContain("- Projects: All projects");
+        expect(text).toContain("- Played: 2 h (");
+        expect(text).toContain("- Plug and play count: 1 time (it stopped and continued)");
+        expect(text).toMatch(/- 22 Dec 2026, \S+ to 22 Dec 2026, \S+: Unplugged for 10 min: connection lost\n {4}It stopped during "Subtask 2" \(Shelfwise\)\./);
+        expect(text).toMatch(/to still going: Continued, and played for 10 min so far/);
+        expect(text).toContain("## Cards (8)");
+        expect(text).toMatch(/\| Subtask 7 \| Shelfwise \| 22 Dec 2026, \S+ \| 22 Dec 2026, \S+ \| 7 h \| 1 \| Merged \|/);
+        expect(text).toMatch(/\| Odd \\\| title \| Shelfwise \| 22 Dec 2026, \S+ \| Now \| 9 h \| 2 \| Building \|/);
+    });
+
+    it("saves the same data as JSON for the chosen project", async () => {
+        stubFetch();
+        const user = userEvent.setup();
+        await renderPage();
+        await user.click(await screen.findByRole("button", { name: "Shelfwise" }));
+        await screen.findByText("Now: running");
+        await user.click(screen.getByRole("button", { name: "As JSON" }));
+        expect(saved[0].name).toMatch(/\.json$/);
+        const body = JSON.parse(await saved[0].blob.text());
+        expect(body).toMatchObject({ project: "Shelfwise", started_at: T0, totals: { stops: 1, merged: 7 } });
+        expect(body.timeline).toHaveLength(3);
+        expect(body.tasks).toHaveLength(7);
     });
 });

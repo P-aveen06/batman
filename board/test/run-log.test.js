@@ -55,6 +55,11 @@ describe("run log maths", () => {
         expect(log.totals).toMatchObject({ played_ms: 0, unplugged_ms: 0, stops: 0, merged: 1 });
     });
 
+    test("a merge after now is left out, so a log read as of an earlier time doesn't count it", () => {
+        const merged = new Map([...titles, ["t2", { title: "Two", project_id: "todo-app", merged_at: T(5), attempt: 1, column: "in_pr" }]]);
+        expect(run({ now: T(4), tasks: merged, spans: [work("t1", [0, 0], [3, 0])] }).totals.merged).toBe(0);
+    });
+
     test("silence over three minutes is an open offline pause, not a stop; it stays out of played time", () => {
         const log = run({ spans: [work("t1", [0, 0], [2, 0], { outcome: "queued" })], lastSeenAt: T(2, 30), now: T(10) });
         expect(log.timeline.at(-1)).toMatchObject({ kind: "pause", code: "offline", started_at: T(2, 30), ended_at: null });

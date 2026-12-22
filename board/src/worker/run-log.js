@@ -177,9 +177,9 @@ function pauseEntry(pause, works) {
 }
 
 // Merges count only from the start of the log: `from`, else the first span. Earlier merges were never timed.
-function countedMerges(tasks, logStart) {
+function countedMerges(tasks, logStart, now) {
     return [...tasks].map(([id, task]) => ({ id, ...task }))
-        .filter((task) => task.merged_at && logStart !== null && ms(task.merged_at) >= logStart);
+        .filter((task) => task.merged_at && logStart !== null && ms(task.merged_at) >= logStart && ms(task.merged_at) <= now);
 }
 
 // input: { now, from, spans (already scoped to the project), leases, leaseMinutes, lastSeenAt, tasks: Map,
@@ -196,7 +196,7 @@ export function buildRunLog(input) {
     const works = workIntervals(spans, leases, now, leaseMinutes, tasks).map((work) => clip(work, fromMs)).filter(Boolean);
     const pieces = playedPieces(works, pauses);
     const logStart = spans.length === 0 ? null : (fromMs ?? Math.min(...spans.map((span) => ms(span.started_at))));
-    const merged = countedMerges(tasks, logStart);
+    const merged = countedMerges(tasks, logStart, now);
     const stretches = stretchesOf(pieces, pauses).map((group) => stretchEntry(group, works, tasks));
     const timeline = [
         ...stretches.map((stretch) => ({ start: stretch.entry.started_at, entry: stretch.entry })),

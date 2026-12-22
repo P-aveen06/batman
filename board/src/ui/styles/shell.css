@@ -58,12 +58,17 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--target);
-    padding: 0 12px;
+    padding: 0 10px;
     border-radius: 10px;
     color: var(--muted);
     font-weight: 600;
     text-decoration: none;
 }
+
+.header-nav .nav-project { gap: 6px; }
+.header-nav .is-main { color: var(--link); background: var(--chip-run-bg); }
+.header-nav .is-off { font-weight: 500; }
+.header-nav .off-label { padding: 0; border: 0; }
 
 .header-nav a:hover { color: var(--ink); background: var(--paper); }
 
@@ -72,11 +77,14 @@
     color: #fff;
 }
 
+.header-nav a[aria-current="page"] .off-label { color: #fff; }
+
 .header-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 10px 14px;
+    margin-left: auto;
 }
 
 .header-usage {

@@ -42,6 +42,17 @@
     white-space: nowrap;
 }
 
+:where(.run-log) .run-filter.is-main-project { border-color: var(--orange); color: var(--link); background: var(--chip-run-bg); }
+:where(.run-log) .run-filter.is-off-project { border-color: var(--line); color: var(--muted); background: var(--chip-wait-bg); }
+
+:where(.run-log) .run-download {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+:where(.run-log) .run-projects .is-off { color: var(--muted); }
+
 :where(.run-log) .run-filter.is-on {
     background: var(--ink);
     border-color: var(--ink);

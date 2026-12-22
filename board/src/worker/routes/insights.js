@@ -15,12 +15,15 @@ async function statusRoute({ database, clock, config, now }) {
 async function runLogRoute({ database, request, config, now }) {
     const params = new URL(request.url).searchParams;
     const from = params.get("from");
+    const to = params.get("to");
     const project = params.get("project");
     if (from !== null && !isIso(from)) throw new HttpError(400, "Invalid from");
+    if (to !== null && !isIso(to)) throw new HttpError(400, "Invalid to");
     if (project !== null && !await projectRef(database, project)) throw notFound("Project not found");
     return json(await loadRunLog(database, {
         now,
         from: from === null ? null : canonicalIso(from),
+        to: to === null ? null : canonicalIso(to),
         project: project ?? undefined,
         leaseMinutes: config.leaseMinutes,
     }));

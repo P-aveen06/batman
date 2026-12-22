@@ -2,25 +2,43 @@ import { getRunLog } from "../api.js";
 import { formatDayClock, formatDuration, plural } from "../format.js";
 import { href } from "../router.js";
 import { timeSplit } from "../run-log-model.js";
-import { useRunStart } from "../run-start.js";
+import { realRunStart } from "../run-start.js";
 import { statusView } from "../status-view.js";
 import { usePoll } from "../use-poll.js";
 import { ErrorNote } from "./ErrorNote.jsx";
 
-function PlugAndPlay({ runLog, start }) {
-    if (!runLog?.started_at) return null;
+function NotStarted({ start }) {
+    const text = start ? `Counted from ${formatDayClock(start)}. Nothing has run since.` : "Not started yet.";
+    return (
+        <>
+            <p className="status-count">0 times</p>
+            <p className="status-text">{text}</p>
+        </>
+    );
+}
+
+function RunCount({ runLog, start }) {
     const { totals } = runLog;
     const played = formatDuration(totals.played_ms);
     const unplugged = formatDuration(totals.unplugged_ms);
     const waiting = formatDuration(timeSplit(runLog).waitingMs);
     return (
-        <section className="status-block" aria-labelledby="plug-and-play-heading">
-            <h2 id="plug-and-play-heading" className="status-label">Plug and play count</h2>
+        <>
             <p className="status-count">{plural(totals.stops, "time", "times")}</p>
             {played && unplugged && (
                 <p className="status-text">Played {played}, unplugged {unplugged}, waiting {waiting}.</p>
             )}
-            {start && <p className="status-text">Counted from {formatDayClock(start)}.</p>}
+            <p className="status-text">Counted from {formatDayClock(start)}.</p>
+        </>
+    );
+}
+
+function PlugAndPlay({ runLog, start }) {
+    if (start && !runLog) return null;
+    return (
+        <section className="status-block" aria-labelledby="plug-and-play-heading">
+            <h2 id="plug-and-play-heading" className="status-label">Plug and play count</h2>
+            {runLog?.started_at ? <RunCount runLog={runLog} start={start} /> : <NotStarted start={start} />}
             <a className="status-link" href={href("runLog")}>Run log</a>
         </section>
     );
@@ -45,8 +63,8 @@ function NextInLine({ status }) {
 }
 
 export function StatusBar({ status, projects, error, isLoading }) {
-    const start = useRunStart();
-    const runLog = usePoll(() => getRunLog({ from: start ?? undefined }), { intervalMs: 60000, deps: [start] });
+    const start = realRunStart();
+    const runLog = usePoll(() => getRunLog({ from: start }), { intervalMs: 60000, deps: [start], isPaused: !start });
     const view = statusView(status, new Date(), projects);
     let body = null;
     if (view) {

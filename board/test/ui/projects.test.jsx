@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import ProjectsPage from "../../src/ui/pages/ProjectsPage.jsx";
 import { fixtures, stubApi } from "./fetch-mock.js";
 
+vi.mock("../../src/ui/run-config.js", () => ({ REAL_RUN_PROJECTS: ["real"], RUN_STARTED_AT: null }));
+
 function standardRoutes(overrides = {}) {
     return {
         "GET /projects": fixtures.projects,
@@ -35,6 +37,21 @@ describe("ProjectsPage", () => {
         expect(within(desk).getByText("No modules yet.")).toBeInTheDocument();
         expect(within(desk).getByText("Off, 9 subtasks in To Do")).toBeInTheDocument();
         expect(within(desk).queryByText("This project is off, so nothing starts by itself.")).not.toBeInTheDocument();
+    });
+
+    it("puts the real run's projects first, also while they are off, and grays out the others that are off", async () => {
+        const [shelf, desk] = fixtures.projects;
+        const real = { ...desk, id: "real", name: "Real App" };
+        stubApi(standardRoutes({ "GET /projects": [desk, shelf, real], "GET /projects/real/modules": [] }));
+        render(<ProjectsPage params={{}} />);
+        await screen.findByRole("article", { name: "Real App" });
+        const cards = screen.getAllByRole("article");
+        expect(cards.map((card) => within(card).getByRole("heading").textContent)).toEqual(["Real App", "Alpha Shop", "Beta Desk"]);
+        expect(within(cards[0]).getByText("Real run")).toBeInTheDocument();
+        expect(within(cards[0]).queryByText("Off")).not.toBeInTheDocument();
+        expect(cards[2]).toHaveClass("is-off");
+        expect(within(cards[2]).getByText("Off")).toBeInTheDocument();
+        expect(within(cards[2]).getByRole("link", { name: "Open" })).toBeInTheDocument();
     });
 
     it("puts the state line and Open in one footer row", async () => {

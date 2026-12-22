@@ -1,3 +1,4 @@
+import { projectStanding } from "./project-standing.js";
 import { formatClock, formatDayClock, formatDuration, plural } from "./format.js";
 
 export const NOT_RECORDED = "Not recorded";
@@ -217,6 +218,19 @@ export function totalsTiles(data, oneProject = false) {
     ];
 }
 
+// The totals while nothing has run yet: all zero.
+export function emptyTiles() {
+    const totals = { played_ms: 0, unplugged_ms: 0, stops: 0, longest: null, merged: 0, needs_you: 0 };
+    return totalsTiles({ totals, timeline: [], started_at: null, now: null })
+        .map((tile) => ({ ...tile, value: tile.value === NOT_RECORDED ? formatDuration(0) : tile.value }));
+}
+
+// The same log with only its own cards counted as needing you, not cards left over from another period.
+export function ownNeedsYou(data) {
+    const waiting = data.tasks.filter((task) => task.outcome === "needs_you").length;
+    return { ...data, totals: { ...data.totals, needs_you: waiting } };
+}
+
 /* ---------- Projects and gates ---------- */
 
 function averageLine(p) {
@@ -251,6 +265,7 @@ export function projectRows(projects, nowIso = new Date().toISOString()) {
     return projects.map((p) => ({
         id: p.id,
         name: p.name,
+        isOff: projectStanding(p) === "off",
         played: durationOrNull(p.played_ms),
         merged: p.merged,
         lines: projectLines(p, nowIso),
