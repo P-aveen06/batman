@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createRunLog, RUN_EVENTS } from "../lib/run-log.js";
-import { AnalysisTimeoutError, waitForAnalysis } from "../lib/sonar-wait.js";
+import { AnalysisTimeoutError, isSettledGate, settledGate, waitForAnalysis } from "../lib/sonar-wait.js";
 
 const token = "fixture-sonar-private-value";
 const projectKey = "acme & project/main";
@@ -267,4 +267,148 @@ test("external abort stops injected sleep without another poll", { timeout: 5000
     await assert.rejects(result, { name: "AbortError" });
     assert.equal(sleepSignal.aborted, true);
     assert.deepEqual(calls.map(({ url }) => url.pathname), [list, ce]);
+});
+
+test("only OK, WARN and ERROR settle a Sonar gate", () => {
+    assert.deepEqual(["OK", "WARN", "ERROR", "NONE", "IN_PROGRESS", undefined].map((status) => isSettledGate({ status })),
+        [true, true, true, false, false, false]);
+    assert.equal(isSettledGate(undefined), false);
+});
+
+test("a settled gate is returned at once, without another read or sleep", async () => {
+    let reads = 0;
+    const gate = await settledGate({
+        read: async () => {
+            reads += 1;
+            return { status: "WARN" };
+        },
+        sleep: () => assert.fail("a settled gate must not wait"),
+        signal: new AbortController().signal,
+    });
+    assert.deepEqual([gate, reads], [{ status: "WARN" }, 1]);
+});
+
+test("the gate is read again every interval until Sonar computes it", async () => {
+    const { clock, sleep, delays } = fakeTime();
+    const gates = [{ status: "NONE" }, { status: "IN_PROGRESS" }, { status: "ERROR", conditions: [] }];
+    const gate = await settledGate({ read: async () => gates.shift(), sleep, clock, signal: new AbortController().signal });
+    assert.deepEqual(gate, { status: "ERROR", conditions: [] });
+    assert.deepEqual(delays, [15_000, 15_000]);
+});
+
+test("the gate wait stops at its limit with an injected clock and returns the last gate it read", async () => {
+    const { clock, sleep, delays } = fakeTime();
+    let reads = 0;
+    const read = async () => {
+        reads += 1;
+        return { status: "NONE" };
+    };
+    assert.deepEqual(await settledGate({ read, sleep, clock, signal: new AbortController().signal }), { status: "NONE" });
+    assert.equal(reads, 21);
+    assert.deepEqual(delays, Array(20).fill(15_000));
+});
+
+test("the last wait before the limit is cut short", async () => {
+    const { clock, sleep, delays } = fakeTime();
+    let reads = 0;
+    const read = async () => {
+        reads += 1;
+        return { status: "NONE" };
+    };
+    await settledGate({ read, sleep, clock, timeoutMs: 20_000, signal: new AbortController().signal });
+    assert.deepEqual([reads, delays], [3, [15_000, 5_000]]);
+});
+
+test("a failed read ends the gate wait with its error, without another read", async () => {
+    const { clock, sleep, delays } = fakeTime();
+    let reads = 0;
+    const read = async () => {
+        reads += 1;
+        throw new Error("Sonar project_status: HTTP 403");
+    };
+    await assert.rejects(settledGate({ read, sleep, clock, signal: new AbortController().signal }), { message: "Sonar project_status: HTTP 403" });
+    assert.deepEqual([reads, delays], [1, []]);
+});
+
+test("an abort during the gate wait stops at once with the abort reason, even if the sleep ignores the signal", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Run held");
+    const sleeping = Promise.withResolvers();
+    let reads = 0;
+    const result = settledGate({
+        read: async () => {
+            reads += 1;
+            return { status: "NONE" };
+        },
+        sleep: () => {
+            sleeping.resolve();
+            return new Promise(() => {});
+        },
+        signal: controller.signal,
+    });
+    await sleeping.promise;
+    controller.abort(reason);
+    await assert.rejects(result, (error) => error === reason);
+    assert.equal(reads, 1);
+});
+
+test("an abort during the default gate sleep stops at once with the abort reason", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Run held");
+    let reads = 0;
+    const read = async () => {
+        reads += 1;
+        setImmediate(() => controller.abort(reason));
+        return { status: "NONE" };
+    };
+    await assert.rejects(settledGate({ read, signal: controller.signal }), (error) => error === reason);
+    assert.equal(reads, 1);
+});
+
+test("an abort during an in-flight gate read stops at once with the abort reason", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Run stopped");
+    const reading = Promise.withResolvers();
+    const result = settledGate({
+        read: () => {
+            reading.resolve();
+            return new Promise(() => {});
+        },
+        signal: controller.signal,
+    });
+    await reading.promise;
+    controller.abort(reason);
+    await assert.rejects(result, (error) => error === reason);
+});
+
+test("an already aborted signal stops the gate wait before the first read", async () => {
+    const controller = new AbortController();
+    controller.abort("superseded");
+    let reads = 0;
+    const read = async () => {
+        reads += 1;
+    };
+    await assert.rejects(settledGate({ read, signal: controller.signal }), (error) => error === "superseded");
+    assert.equal(reads, 0);
+});
+
+test("invalid gate polling limits are refused before the first read", async () => {
+    let reads = 0;
+    const read = async () => {
+        reads += 1;
+        return { status: "NONE" };
+    };
+    await assert.rejects(settledGate({ read, timeoutMs: Number.NaN }), RangeError);
+    await assert.rejects(settledGate({ read, intervalMs: -1 }), RangeError);
+    assert.equal(reads, 0);
+});
+
+test("a gate wait without a signal polls the same way, with the real clock", async () => {
+    const delays = [];
+    const gates = [{ status: "NONE" }, { status: "OK" }];
+    const sleep = async (ms) => {
+        delays.push(ms);
+    };
+    assert.deepEqual(await settledGate({ read: async () => gates.shift(), sleep }), { status: "OK" });
+    assert.deepEqual(delays, [15_000]);
 });

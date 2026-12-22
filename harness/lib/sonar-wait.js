@@ -131,3 +131,39 @@ export async function waitForAnalysis({
         active.removeEventListener("abort", abort);
     }
 }
+
+const SETTLED_GATES = new Set(["OK", "WARN", "ERROR"]);
+
+// NONE, any other status and a missing gate are not a verdict yet: Sonar has not computed the gate.
+export function isSettledGate(gate) {
+    return SETTLED_GATES.has(gate?.status);
+}
+
+async function readUntilSettled({ read, signal, sleep, clock, intervalMs, deadline }) {
+    for (;;) {
+        signal?.throwIfAborted();
+        const gate = await read();
+        signal?.throwIfAborted();
+        if (isSettledGate(gate) || clock() >= deadline) return gate;
+        await sleep(Math.min(intervalMs, deadline - clock()), { signal });
+    }
+}
+
+// Reads the gate every intervalMs until Sonar computes it, for at most timeoutMs, and returns the last gate read.
+// An abort ends the wait at once with the abort reason, even while a read is still in flight.
+export async function settledGate({
+    read, signal, sleep = defaultSleep, clock = () => performance.now(), intervalMs = 15_000, timeoutMs = 300_000,
+}) {
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || !Number.isFinite(intervalMs) || intervalMs < 0) {
+        throw new RangeError("Invalid Sonar gate polling interval or timeout");
+    }
+    const deadline = clock() + timeoutMs;
+    const aborted = Promise.withResolvers();
+    const abort = () => aborted.reject(signal.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+        return await Promise.race([aborted.promise, readUntilSettled({ read, signal, sleep, clock, intervalMs, deadline })]);
+    } finally {
+        signal?.removeEventListener("abort", abort);
+    }
+}

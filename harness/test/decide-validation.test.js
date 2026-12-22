@@ -83,3 +83,26 @@ test("each blocked verdict names the code the card shows, and green and red name
         assert.deepEqual([decision.verdict, decision.code], [verdict, code]);
     }
 });
+
+const unsettled = { ...ok, gate: { status: "NONE" } };
+const sonarReason = "Sonar analyzed the pull request but has not computed its quality gate. Run the card again.";
+
+test("an unsettled Sonar gate is needs_you with no try, unless something else failed", async () => {
+    const cases = [
+        [unsettled, "needs_you", sonarReason, "sonar_timeout"],
+        [{ ...unsettled, gate: undefined }, "needs_you", sonarReason, "sonar_timeout"],
+        [{ ...unsettled, gate: { status: "IN_PROGRESS" } }, "needs_you", sonarReason, "sonar_timeout"],
+        [{ ...unsettled, testsPass: false }, "red"],
+        [{ ...unsettled, checks: failing.checks }, "red"],
+        [{ ...unsettled, checks: [{ result: "uncertain" }] }, "needs_you", "A review check was judged uncertain", "unsure_check"],
+        [{ ...unsettled, findingsResult: { findings: [], overflow: true } }, "needs_you", "more than 50 findings", "too_many_findings"],
+        [{ ...unsettled, findingsResult: hotspot }, "needs_you", "A security hotspot is waiting for review", "security_review"],
+        [{ ...ok, gate: { status: "WARN" } }, "red"],
+    ];
+    for (const [input, verdict, reason, code] of cases) {
+        const decision = await decideValidation(input);
+        assert.deepEqual([decision.verdict, decision.usesTry, decision.code], [verdict, verdict === "red", code]);
+        assert.equal(await needsFixBrief(input), verdict === "red");
+        if (reason) assert.deepEqual(decision.reasons, [reason]);
+    }
+});

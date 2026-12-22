@@ -12,7 +12,7 @@ import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, requireArtifact, tokenCount } from "../lib/job-step.js";
 import { truncateBytes } from "../lib/sanitize.js";
 import { createSonarClient } from "../lib/sonar-client.js";
-import { AnalysisTimeoutError, waitForAnalysis } from "../lib/sonar-wait.js";
+import { AnalysisTimeoutError, settledGate, waitForAnalysis } from "../lib/sonar-wait.js";
 
 export const VERSION = 2;
 export const STEPS = ["01-e2e-check", "02-push", "03-draft-pr", "04-wait-analysis", "05-read-gate", "06-findings", "07-fix-brief", "08-decide"];
@@ -168,13 +168,21 @@ function failureReason(run, reasons) {
     return chars.length > 300 ? `${chars.slice(0, 299).join("").trimEnd()}…` : text;
 }
 
+const GATE_VERDICTS = new Map([["OK", "passed"], ["ERROR", "failed"], ["WARN", "failed"]]);
+
+// Sonar's verdict on a red card. A gate that is not settled gave none, so the result has no gate field.
+function gateVerdict(gate) {
+    const verdict = GATE_VERDICTS.get(gate?.status);
+    return verdict === undefined ? {} : { gate: verdict };
+}
+
 async function decide(run, input, pr, remarks) {
     const { verdict, reasons, code } = await decideValidation(input);
     if (verdict === "green") {
         return { outcome: "done", branch: input.branch, pr_url: pr.url, pr_number: pr.number, remarks };
     }
     if (verdict === "red") {
-        return { outcome: "red", remarks: findingsChecklist(input.findingsResult) || reasons.join("; "), gate: input.gate?.status === "OK" ? "passed" : "failed" };
+        return { outcome: "red", remarks: findingsChecklist(input.findingsResult) || reasons.join("; "), ...gateVerdict(input.gate) };
     }
     return { outcome: "failed", remarks: failureReason(run, reasons), blocker: { code, step: STEPS[7], links: pullLinks(pr.url) } };
 }
@@ -193,7 +201,8 @@ export function create({ journal, agents = {}, config = readHarnessConfig(), pro
     const draftStep = step(2, (run, card, branch) => draft(run, config, github, card, branch));
     const waitStep = step(3, (run, pr, sha) => wait(run, config, github, pr, sha));
     const gateStep = step(4, async (run, pr, checks) => {
-        const gate = await sonar.gate(pr);
+        const signal = getWorkflowContext()?.signal ?? run.holdSignal;
+        const gate = await settledGate({ read: () => sonar.gate(pr), signal, ...config.gatePoll });
         run.save("checks", { ...checks, gate });
         return gate;
     });

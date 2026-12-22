@@ -1,13 +1,16 @@
 import { acceptanceFeedback, verifyAcceptance } from "@future-agi/omega-core";
 import { isFailedCheck } from "./check-status.js";
+import { isSettledGate } from "./sonar-wait.js";
 
 const command = (label, ok, detail) => ({ kind: "command", label, run: async () => ({ ok, detail }) });
+const UNSETTLED_GATE = "Sonar analyzed the pull request but has not computed its quality gate. Run the card again.";
+const checkPassed = (check) => !isFailedCheck(check) && check.result !== "uncertain";
 
 function checkConstraint(check) {
-    const { result, detail, error, actual, title, checkId, id } = check;
+    const { detail, error, actual, title, checkId, id } = check;
     const label = [checkId ?? id, title].filter(Boolean).join(": ") || "Acceptance check";
     const evidence = detail ?? error ?? actual;
-    return command(label, !isFailedCheck(check) && result !== "uncertain",
+    return command(label, checkPassed(check),
         typeof evidence === "string" ? evidence : JSON.stringify(evidence));
 }
 
@@ -30,6 +33,10 @@ export async function decideValidation({ checks = [], testsPass, gate, findingsR
     }
     if (acceptance.accepted) {
         return decision("green", false);
+    }
+    // Sonar has not computed the gate, and nothing else is wrong with the card: it is not red, so it uses no try.
+    if (!isSettledGate(gate) && checks.every(checkPassed) && testsPass === true && !hotspot && !findingsResult.overflow) {
+        return decision("needs_you", false, UNSETTLED_GATE, "sonar_timeout");
     }
     if (findingsResult?.overflow) {
         return decision("needs_you", false, "more than 50 findings", "too_many_findings");

@@ -262,9 +262,11 @@ function sonarReply(h, api, path) {
         const sha = git(h.dir, "--git-dir", h.remote, "rev-parse", ref);
         return { pullRequests: api.missing ? [] : [{ key: "7", commit: { sha }, status: { qualityGateStatus: api.gate } }] };
     }
+    // Each gate read takes the next status from gateReads, and the default status once they run out.
+    if (kind === "project_status") return { projectStatus: { status: api.gateReads.shift() ?? api.gate } };
     const responses = {
-        component: {}, project_status: { projectStatus: { status: api.gate } },
-        "component_tree": { components: [] }, search: path.includes("issues") ? { issues: api.issues } : { hotspots: api.hotspots },
+        component: {}, "component_tree": { components: [] },
+        search: path.includes("issues") ? { issues: api.issues } : { hotspots: api.hotspots },
     };
     return responses[kind] ?? {};
 }
@@ -293,7 +295,7 @@ async function apiRequest(h, api, req, res) {
 
 export async function attachApis(t, h, options = {}) {
     const api = { missing: false, gate: "OK", issues: [], hotspots: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], merges: [],
-        runs: [], jobs: [], logText: "", blobRequests: [], ...options };
+        runs: [], jobs: [], logText: "", blobRequests: [], gateReads: [], ...options };
     const server = createServer((req, res) => void apiRequest(h, api, req, res).catch((error) => {
         res.writeHead(error.status ?? 400, { "Content-Type": "application/json" }).end(JSON.stringify({ message: error.message }));
     }));

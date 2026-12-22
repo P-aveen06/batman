@@ -462,3 +462,60 @@ test("a red verdict under a failed Sonar gate posts gate failed", async (t) => {
     await h.dispatch("validation");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).gate, h.results.at(-1).blocker], ["red", "failed", undefined]);
 });
+
+const unsettledRemarks = "Sonar analyzed the pull request but has not computed its quality gate. Run the card again.";
+const gateReads = (api) => api.requests.filter(({ path }) => path.endsWith("project_status")).length;
+
+test("an unsettled Sonar gate is read again, and a later OK ends the card green without a try", { timeout: 10_000 }, async (t) => {
+    const { h, api } = await setup(t, {}, { gateReads: ["NONE", "NONE"] });
+    h.config.gatePoll = { intervalMs: 10, timeoutMs: 5_000 };
+    h.agents.runFixBrief = () => assert.fail("a green card asks Gatekeeper for nothing");
+    await h.dispatch("validation");
+    assert.deepEqual(h.results.map(({ outcome }) => outcome), ["done", "done"]);
+    assert.equal(gateReads(api), 3);
+    assert.equal(h.get("validation", "checks").gate.status, "OK");
+    assert.equal(h.get("validation", "fix-brief"), null);
+});
+
+test("a Sonar gate that never settles fails the card as sonar_timeout, with no fix brief", { timeout: 10_000 }, async (t) => {
+    const { h, api } = await setup(t, {}, { gate: "NONE" });
+    h.config.gatePoll = { intervalMs: 10, timeoutMs: 50 };
+    h.agents.runFixBrief = () => assert.fail("an unsettled gate must not call Gatekeeper");
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["failed", unsettledRemarks]);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "sonar_timeout", detail: unsettledRemarks, step: STEPS[7], links: [{ label: "Pull request", url: api.pull.html_url }] });
+    assert.ok(!("gate" in h.results.at(-1)));
+    assert.equal(h.get("validation", "fix-brief"), null);
+    assert.ok(gateReads(api) > 1);
+});
+
+test("a failed test suite under an unsettled Sonar gate is red, with no gate verdict", { timeout: 10_000 }, async (t) => {
+    const { h } = await setup(t, {}, { gate: "NONE" });
+    h.config.gatePoll = { intervalMs: 10, timeoutMs: 50 };
+    h.config.app = { ...h.config.app, testCmd: "exit 1" };
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "red");
+    assert.ok(!("gate" in h.results.at(-1)));
+    assert.ok(h.get("validation", "fix-brief"));
+});
+
+test("a WARN Sonar gate is a failed gate: the card is red with gate failed", async (t) => {
+    const { h } = await setup(t, {}, { gate: "WARN" });
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).gate, h.results.at(-1).blocker], ["red", "failed", undefined]);
+});
+
+test("a hold during the Sonar gate wait pauses validation, and a resumed claim reads the gate again", { timeout: 10_000 }, async (t) => {
+    const { h, api } = await setup(t, {}, { gate: "NONE" });
+    h.config.gatePoll = { intervalMs: 60_000, timeoutMs: 300_000 };
+    const running = h.dispatch("validation");
+    await until(() => gateReads(api) > 0);
+    h.hold = true;
+    await running;
+    assert.equal(h.results.at(-1).outcome, "paused");
+    assert.ok(h.entries().some(({ step, event }) => step === STEPS[4] && event === "step_failed"));
+    h.hold = false;
+    api.gate = "OK";
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "done");
+});
