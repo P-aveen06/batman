@@ -424,7 +424,7 @@ const stderrCounts = (result) => !result || !TRUSTED_CLASSIFICATIONS.has(result.
 // A limit outranks an outage. recovery_exhausted names no outage by itself: the check failed after one more request.
 export function tirionFailure({ exit, result, stderr = "", events = [], aborted = false }) {
     if (aborted || (exit?.code === 0 && result?.exit_classification === "success")) return null;
-    const { retry, other } = events.reduce(keepFailure, {});
+    const { retry, other } = events.reduce((kept, event) => keepFailure(kept, event), {});
     const runError = readRecord(result?.error);
     const lastRecord = other ? readRecord(eventBody(other)) : null;
     const stderrRecord = stderrCounts(result) ? readRecord({ message: stderr }) : null;
