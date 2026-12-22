@@ -12,10 +12,11 @@
 
 :where(.run-log) .run-title {
     margin: 0;
-    font-family: "Space Grotesk", Inter, ui-sans-serif, sans-serif;
-    font-size: 28px;
-    line-height: 1.2;
-    font-weight: 700;
+    font-family: var(--font-display);
+    font-size: 34px;
+    line-height: 1.15;
+    font-weight: 600;
+    letter-spacing: -0.03em;
 }
 
 :where(.run-log) .run-filters {
@@ -31,19 +32,34 @@
 }
 
 :where(.run-log) .run-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     min-height: 40px;
     padding: 0 14px;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     border: 1px solid var(--line-strong);
     background: var(--card);
     color: var(--ink);
-    font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif;
+    font: 500 13px var(--font-body);
     cursor: pointer;
     white-space: nowrap;
 }
 
-:where(.run-log) .run-filter.is-main-project { border-color: var(--orange); color: var(--link); background: var(--chip-run-bg); }
-:where(.run-log) .run-filter.is-off-project { border-color: var(--line); color: var(--muted); background: var(--chip-wait-bg); }
+:where(.run-log) .run-filter.is-main-project::before {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    background: var(--orange);
+}
+
+:where(.run-log) .run-filter.is-off-project {
+    border-style: dashed;
+    border-color: var(--line-strong);
+    background: transparent;
+    color: var(--muted);
+}
 
 :where(.run-log) .run-download {
     display: flex;
@@ -56,14 +72,19 @@
 :where(.run-log) .run-filter.is-on {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fff;
+    color: var(--card);
+}
+
+:where(.run-log) .run-filter.is-on .off-label {
+    color: var(--card);
 }
 
 :where(.run-log) .run-section-title {
     margin: 0 0 4px;
-    font-family: "Space Grotesk", Inter, ui-sans-serif, sans-serif;
+    font-family: var(--font-display);
     font-size: 18px;
-    font-weight: 700;
+    font-weight: 600;
+    letter-spacing: -0.03em;
 }
 
 :where(.run-log) .run-subtitle {
@@ -82,11 +103,22 @@
 }
 
 :where(.run-log) .run-totals {
-    padding: 22px 24px;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-    gap: 18px 32px;
-    align-items: end;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    align-items: stretch;
+    overflow: hidden;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+:where(.run-log) .run-totals .run-tile {
+    flex: 1 1 170px;
+}
+
+:where(.run-log) .run-totals .run-tile-main {
+    flex: 1.6 1 240px;
 }
 
 :where(.run-log) .run-tile {
@@ -94,6 +126,8 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+    padding: 18px 20px;
+    background: var(--card);
 }
 
 :where(.run-log) .run-tile-label,
@@ -103,9 +137,11 @@
 }
 
 :where(.run-log) .run-tile-value {
-    font-size: 24px;
-    line-height: 1.25;
-    font-weight: 700;
+    font-size: 28px;
+    line-height: 1.1;
+    font-weight: 500;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
 }
 
 :where(.run-log) .run-tile-main .run-tile-value {
@@ -157,10 +193,10 @@
 :where(.run-log) .run-flow-item:not(:last-child)::after {
     content: "";
     position: absolute;
-    left: 90px;
-    top: 18px;
+    left: 90.5px;
+    top: 17px;
     bottom: 0;
-    width: 2px;
+    width: 1px;
     background: var(--line-strong);
 }
 
@@ -176,21 +212,21 @@
 }
 
 :where(.run-log) .run-flow-marker {
-    width: 14px;
-    height: 14px;
-    margin-top: 3px;
-    border-radius: 50%;
+    width: 12px;
+    height: 12px;
+    margin: 4px 1px 0;
+    border-radius: 0;
     box-sizing: border-box;
 }
 
 :where(.run-log) .run-flow-work .run-flow-marker {
     background: var(--orange);
-    border: 2px solid var(--orange);
+    border: 0;
 }
 
 :where(.run-log) .run-flow-pause .run-flow-marker {
     background: var(--card);
-    border: 2px solid var(--muted);
+    border: 2px solid var(--ink);
 }
 
 :where(.run-log) .run-flow-now .run-flow-marker {
@@ -198,6 +234,7 @@
     width: 8px;
     height: 8px;
     margin: 6px 3px 0;
+    border-radius: 50%;
 }
 
 :where(.run-log) .run-flow-title {
@@ -243,7 +280,7 @@
     padding: 10px 8px;
 }
 
-:where(.run-log) .num {
+.run-log .num {
     text-align: right;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
@@ -318,7 +355,7 @@
 }
 
 :where(.run-log) .run-tirion-tiles .run-tile-value {
-    font-size: 24px;
+    font-size: 28px;
 }
 
 :where(.run-log) .run-bars {
@@ -340,7 +377,7 @@
 :where(.run-log) .run-bar {
     height: 8px;
     margin-top: 4px;
-    border-radius: 4px;
+    border-radius: 0;
     background: var(--line);
     overflow: hidden;
 }
@@ -396,11 +433,11 @@
 
 @media (max-width: 480px) {
     :where(.run-log) .run-title {
-        font-size: 24px;
+        font-size: 26px;
     }
 
-    :where(.run-log) .run-totals {
-        padding: 18px 16px;
+    :where(.run-log) .run-tile {
+        padding: 14px 16px;
     }
 
     :where(.run-log) .run-tile-main .run-tile-value {
@@ -416,7 +453,7 @@
     }
 
     :where(.run-log) .run-flow-item:not(:last-child)::after {
-        left: 70px;
+        left: 70.5px;
     }
 
     :where(.run-log) .run-flow-time {
@@ -440,9 +477,19 @@
 :where(.run-log) .run-start-input {
     min-height: 40px;
     padding: 0 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     border: 1px solid var(--line-strong);
     background: var(--card);
     color: var(--ink);
-    font: 500 14px Inter, ui-sans-serif, system-ui, sans-serif;
+    font: 500 14px var(--font-body);
+}
+
+/* Totals panel: the cells keep their own padding, so the panel itself is flush. */
+.run-log .run-totals {
+    padding: 0;
+}
+
+:where(.run-log) .table th {
+    font-size: 12.5px;
+    color: var(--muted);
 }

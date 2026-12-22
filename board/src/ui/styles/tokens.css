@@ -1,25 +1,35 @@
 :root {
-    --ink: #1c1917;
-    --muted: #5f574f;
-    --line: #e7e0d8;
-    --line-strong: #d1c7bc;
-    --paper: #faf7f3;
+    --ink: #161614;
+    --ink-soft: #3d3d39;
+    --muted: #62625c;
+    --line: #dfddd7;
+    --line-strong: #b6b3ab;
+    --paper: #f7f6f3;
     --card: #fff;
-    --orange: #f97316;
-    --orange-dark: #ea580c;
-    --link: #c2410c;
-    --chip-run-bg: #ffe8d1;
-    --chip-run-fg: #9a3412;
-    --chip-wait-bg: #f3eee8;
-    --chip-wait-fg: #57504a;
-    --chip-ok-bg: #e7f6ec;
-    --chip-ok-fg: #166534;
-    --chip-you-bg: #fde4e8;
-    --chip-you-fg: #9f1239;
-    --chip-pr-bg: #f1ebfe;
-    --chip-pr-fg: #6d28d9;
-    --font-body: Inter, ui-sans-serif, system-ui, sans-serif;
-    --font-display: "Space Grotesk", Inter, ui-sans-serif, sans-serif;
-    --radius: 12px;
+    --orange: #ff5a1f;
+    --orange-dark: #e64a12;
+    --orange-soft: #ffede4;
+    --link: #b53a08;
+    --chip-run-bg: #ffede4;
+    --chip-run-fg: #a33407;
+    --chip-wait-bg: #eceae5;
+    --chip-wait-fg: #55554f;
+    --chip-ok-bg: #161614;
+    --chip-ok-fg: #fff;
+    --chip-you-bg: #ff5a1f;
+    --chip-you-fg: #161614;
+    --chip-pr-bg: #fff;
+    --chip-pr-fg: #161614;
+    --font-body: system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+    --font-display: system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --radius: 4px;
+    --radius-small: 3px;
     --target: 40px;
+    --page-max: 1360px;
+    --page-pad: 32px;
+}
+
+@media (max-width: 640px) {
+    :root { --page-pad: 16px; }
 }

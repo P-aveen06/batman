@@ -29,7 +29,8 @@ describe("ProjectsPage", () => {
         render(<ProjectsPage params={{}} />);
         expect(screen.getByText("Loading…")).toBeInTheDocument();
         const shelf = await screen.findByRole("article", { name: "Alpha Shop" });
-        expect(within(shelf).getByText("2 of 8 modules done")).toBeInTheDocument();
+        expect(within(shelf).getByText((_, element) => element.classList.contains("project-count-main") && element.textContent === "2 of 8 modules done")).toBeInTheDocument();
+        expect(within(shelf).getByText("2", { selector: ".project-count-number" })).toBeInTheDocument();
         expect(within(shelf).getByText("5 of 20 subtasks merged")).toBeInTheDocument();
         expect(within(shelf).getByText("1 in progress, 1 subtask needs you")).toBeInTheDocument();
         expect(within(shelf).getByRole("link", { name: /owner\/shelf/ })).toHaveAttribute("href", "https://github.com/owner/shelf");

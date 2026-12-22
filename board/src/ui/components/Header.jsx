@@ -1,25 +1,24 @@
-import { projectStanding, sortProjects } from "../project-standing.js";
 import { href } from "../router.js";
-import { ProjectName } from "./ProjectName.jsx";
+import { ProjectMenu } from "./ProjectMenu.jsx";
 
 function Logo() {
     return (
         <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false">
-            <rect width="28" height="28" rx="7" fill="#f97316" />
+            <rect width="28" height="28" rx="4" fill="#ff5a1f" />
             <path d="M10 7.5h4.6a3.1 3.1 0 0 1 0 6.2H10zM10 13.7h5.2a3.4 3.4 0 0 1 0 6.8H10z"
-                fill="none" stroke="#1c1917" strokeWidth="2.4" strokeLinejoin="round" />
+                fill="none" stroke="#161614" strokeWidth="2.4" strokeLinejoin="round" />
         </svg>
     );
 }
 
-function isCurrent(route, name, params = {}) {
-    return route.name === name && (params.project === undefined || route.params.project === params.project);
+function isCurrent(route, name) {
+    return route.name === name;
 }
 
-function NavLink({ route, name, params, className, children }) {
-    const current = isCurrent(route, name, params);
+function NavLink({ route, name, children }) {
+    const current = isCurrent(route, name);
     return (
-        <a href={href(name, params)} className={className} aria-current={current ? "page" : undefined}>{children}</a>
+        <a href={href(name)} aria-current={current ? "page" : undefined}>{children}</a>
     );
 }
 
@@ -42,15 +41,7 @@ export function Header({ projects, route, usage }) {
                 </a>
             </div>
             <nav className="header-nav" aria-label="Main">
-                <NavLink route={route} name="projects">All projects</NavLink>
-                {sortProjects(projects).map((project) => (
-                    <NavLink
-                        key={project.id} route={route} name="modules" params={{ project: project.id }}
-                        className={`nav-project is-${projectStanding(project)}`}
-                    >
-                        <ProjectName project={project} />
-                    </NavLink>
-                ))}
+                <ProjectMenu projects={projects} route={route} />
                 <NavLink route={route} name="runLog">Run log</NavLink>
             </nav>
             <div className="header-actions">

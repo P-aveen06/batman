@@ -22,7 +22,9 @@
 }
 
 :where(.new-module) .page-title {
-    font-size: 28px;
+    font-size: 34px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
 }
 
 :where(.new-module) .module-head {
@@ -46,7 +48,8 @@
 :where(.new-module) .module-title-input {
     font-family: var(--font-display);
     font-size: 30px;
-    font-weight: 700;
+    font-weight: 600;
+    letter-spacing: -0.03em;
     line-height: 1.3;
 }
 
@@ -70,20 +73,20 @@
 :where(.new-module) .pill {
     min-height: var(--target);
     padding: 0 14px;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     border: 1px solid var(--line-strong);
     background: var(--card);
-    color: #44403c;
+    color: var(--ink);
     font: inherit;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
 }
 
 :where(.new-module) .pill[aria-pressed="true"] {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fff;
+    color: var(--card);
 }
 
 :where(.new-module) .module-options {
@@ -132,7 +135,7 @@
 
 :where(.new-module) .subtask-detail-pane {
     border-left: 1px solid var(--line);
-    background: #fffdfa;
+    background: var(--paper);
 }
 
 :where(.new-module) .pane-head {
@@ -163,20 +166,20 @@
     gap: 4px;
     min-height: 52px;
     padding: 4px 6px 4px 12px;
-    border-radius: 10px;
+    border-radius: var(--radius-small);
     border: 1px solid var(--line);
     background: var(--card);
     min-width: 0;
 }
 
 :where(.new-module) .subtask-row.is-selected {
-    background: #fff3e6;
-    border-color: #fdba74;
+    background: var(--orange-soft);
+    border-color: var(--orange);
 }
 
 :where(.new-module) .subtask-add {
     border-style: dashed;
-    border-color: #bfb3a6;
+    border-color: var(--line-strong);
 }
 
 :where(.new-module) .subtask-number {
@@ -217,7 +220,7 @@
     align-items: center;
     justify-content: center;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     background: transparent;
     color: var(--muted);
     font: inherit;
@@ -278,20 +281,20 @@
 :where(.new-module, .task-page) .type-choice {
     min-height: var(--target);
     padding: 0 14px;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     border: 1px solid var(--line-strong);
     background: var(--card);
-    color: #44403c;
+    color: var(--ink);
     font: inherit;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
 }
 
 :where(.new-module, .task-page) .type-choice[aria-pressed="true"] {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fff;
+    color: var(--card);
 }
 
 :where(.new-module) .subtask-detail {
@@ -394,10 +397,10 @@
     max-height: 360px;
     overflow: auto;
     padding: 16px;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     background: var(--ink);
-    color: #e7e0d8;
-    font: 400 13px/1.55 ui-monospace, Menlo, monospace;
+    color: var(--chip-wait-bg);
+    font: 400 13px/1.55 var(--font-mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
@@ -414,6 +417,10 @@
 
     :where(.new-module) .module-title-input {
         font-size: 24px;
+    }
+
+    :where(.new-module) .page-title {
+        font-size: 26px;
     }
 
     :where(.new-module) .submit-buttons {

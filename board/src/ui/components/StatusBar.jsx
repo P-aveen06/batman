@@ -82,7 +82,7 @@ export function StatusBar({ status, projects, error, isLoading }) {
         body = <p className="status-text">Loading…</p>;
     }
     return (
-        <section className="status-bar" aria-label="Harness status">
+        <section className="status-bar crop-marks" aria-label="Harness status">
             <div className="status-main">{body}</div>
             <PlugAndPlay runLog={runLog.data} start={start} />
             <NextInLine status={status} />

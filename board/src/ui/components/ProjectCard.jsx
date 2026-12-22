@@ -14,7 +14,9 @@ function ModuleSummary({ counts }) {
     return (
         <>
             <div className="project-counts">
-                <span className="project-count-main">{counts.modules_done} of {counts.modules} modules done</span>
+                <span className="project-count-main">
+                    <span className="project-count-number">{counts.modules_done}</span> of {counts.modules} modules done
+                </span>
                 <span className="muted">{counts.merged} of {counts.tasks} subtasks merged</span>
             </div>
             <ProgressBar segments={moduleSegments({ counts })} />
@@ -46,9 +48,10 @@ export function ProjectCard({ project, onChanged }) {
         }
     };
 
+    const marks = standing === "main" ? " crop-marks" : "";
     return (
-        <article className={`card project-card is-${standing}`} aria-labelledby={`project-${project.id}`}>
-            <div className="project-card-title">
+        <article className={`card project-card is-${standing}${marks}`} aria-labelledby={`project-${project.id}`}>
+            <div className="project-card-top">
                 <div className="project-card-name">
                     <h2 id={`project-${project.id}`}>{project.name}</h2>
                     <StandingLabel standing={standing} />
@@ -57,8 +60,11 @@ export function ProjectCard({ project, onChanged }) {
                     {project.repo}
                     <span className="sr-only"> (opens in a new tab)</span>
                 </a>
+                {project.description && <p className="muted project-description">{project.description}</p>}
             </div>
-            {project.description && <p className="muted project-description">{project.description}</p>}
+            <div className="project-progress">
+                <ModuleSummary counts={project.counts} />
+            </div>
             <div className="project-card-controls">
                 <Switch
                     checked={on}
@@ -68,12 +74,16 @@ export function ProjectCard({ project, onChanged }) {
                     disabled={isSaving}
                 />
                 <ProjectAutopilot project={project} onChanged={onChanged} />
+                <ErrorNote message={error} />
             </div>
-            <ModuleSummary counts={project.counts} />
-            <ErrorNote message={error} />
             <div className="project-card-foot">
                 <span>{projectStateLine(project)}</span>
-                <a className="project-open" href={href("modules", { project: project.id })}>Open</a>
+                <a className="project-open" href={href("modules", { project: project.id })}>
+                    Open
+                    <svg className="project-open-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                        <path d="M2 6h7M6.5 2.5 10 6 6.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                    </svg>
+                </a>
             </div>
         </article>
     );

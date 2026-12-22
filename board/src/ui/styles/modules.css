@@ -18,16 +18,23 @@
     gap: 8px 20px;
 }
 
+@media (min-width: 641px) {
+    :where(.modules-page, .board-page) .project-title-row .project-autopilot-line { padding-left: 0; }
+}
+
 :where(.modules-page, .board-page) .project-name {
     font-family: var(--font-display);
-    font-size: 28px;
-    font-weight: 700;
-    line-height: 1.2;
+    font-size: 34px;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.03em;
     overflow-wrap: anywhere;
 }
 
 :where(.modules-page, .board-page) .project-repo {
-    font-size: 14px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--muted);
     overflow-wrap: anywhere;
 }
 
@@ -113,6 +120,10 @@
     min-width: 0;
 }
 
+:where(.modules-page) .module-item:hover {
+    border-color: var(--ink);
+}
+
 :where(.modules-page) .module-head {
     display: flex;
     flex-wrap: wrap;
@@ -138,8 +149,10 @@
 :where(.modules-page) .module-number {
     min-width: 1.2em;
     font-family: var(--font-display);
-    font-size: 18px;
-    font-weight: 700;
+    font-size: 22px;
+    font-weight: 300;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
     color: var(--muted);
 }
 
@@ -153,7 +166,8 @@
 :where(.modules-page) .module-name {
     font-family: var(--font-display);
     font-size: 17px;
-    font-weight: 700;
+    font-weight: 600;
+    letter-spacing: -0.03em;
     overflow-wrap: anywhere;
 }
 
@@ -296,6 +310,6 @@
     }
 
     :where(.modules-page, .board-page) .project-name {
-        font-size: 24px;
+        font-size: 26px;
     }
 }

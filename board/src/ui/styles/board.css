@@ -26,7 +26,6 @@
 }
 
 :where(.board-page) .board-scroll {
-    --column-bg: #f0ebe5;
     position: relative;
     max-width: 100%;
     overflow-x: auto;
@@ -61,8 +60,8 @@
     height: auto;
     margin: 0;
     padding: 14px 12px;
-    background: var(--column-bg);
-    border: 0;
+    background: transparent;
+    border: 1px solid var(--line);
     border-radius: var(--radius);
     box-shadow: none;
     overflow: visible;
@@ -98,7 +97,9 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 0 2px;
+    margin: -14px -12px 0;
+    padding: 12px 14px 0;
+    border-top: 2px solid var(--ink);
 }
 
 :where(.board-page) .board-column-title-row {
@@ -110,12 +111,13 @@
 
 :where(.board-page) .board-column-title {
     font-size: 15px;
-    font-weight: 700;
+    font-weight: 600;
+    letter-spacing: -0.03em;
     color: var(--ink);
 }
 
 :where(.board-page) .board-column-count {
-    font-weight: 600;
+    font-weight: 500;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
@@ -140,14 +142,23 @@
     padding: 13px 14px;
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--radius-small);
     color: var(--ink);
     cursor: grab;
 }
 
+:where(.board-page) .board-card:hover {
+    border-color: var(--ink);
+}
+
 :where(.board-page) .board-card-needs-you {
-    background: #fff7f8;
-    border-color: #f0a8b5;
+    background: var(--card);
+    border-color: var(--orange);
+    border-left: 3px solid var(--orange);
+}
+
+:where(.board-page) .board-card-needs-you:hover {
+    border-color: var(--orange);
 }
 
 :where(.board-page) .board-card-top {
@@ -162,7 +173,8 @@
     flex: 1 1 auto;
     min-width: 0;
     margin: 0;
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     color: var(--muted);
     overflow-wrap: anywhere;
 }
@@ -186,7 +198,7 @@
     margin: 0;
     font-size: 13px;
     line-height: 1.45;
-    color: #57534e;
+    color: var(--ink-soft);
 }
 
 :where(.board-page) .board-card-foot {
@@ -218,11 +230,12 @@
     max-width: 560px;
     margin: 0 auto;
     padding: 14px 16px;
-    border: 1px solid #f0a8b5;
+    border: 1px solid var(--ink);
+    border-left: 4px solid var(--orange);
     border-radius: var(--radius);
-    background: var(--chip-you-bg);
-    color: var(--chip-you-fg);
-    box-shadow: 0 12px 28px rgb(28 25 23 / 0.18);
+    background: var(--ink);
+    color: var(--card);
+    box-shadow: 0 12px 28px rgb(22 22 20 / 0.18);
 }
 
 :where(.board-page) .board-toast-body {
@@ -243,6 +256,9 @@
 
 :where(.board-page) .board-toast .btn-secondary {
     flex: none;
+    background: var(--card);
+    border-color: var(--card);
+    color: var(--ink);
 }
 
 :where(.board-page) .board-select-toggle { align-self: flex-end; }
@@ -282,8 +298,8 @@
     width: 22px;
     height: 22px;
     border: 2px solid var(--line-strong);
-    border-radius: 6px;
-    background: #fff;
+    border-radius: var(--radius-small);
+    background: var(--card);
     pointer-events: none;
 }
 
@@ -303,7 +319,7 @@
 }
 
 :where(.board-page) .board-card-select input:checked + .board-card-select-box::after {
-    border-color: #fff;
+    border-color: var(--ink);
 }
 
 :where(.board-page) .board-card-select input:focus-visible + .board-card-select-box {
@@ -340,9 +356,9 @@
     gap: 10px 16px;
     padding: 12px 16px;
     background: var(--card);
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--ink);
     border-radius: var(--radius);
-    box-shadow: 0 -6px 18px rgb(28 25 23 / 0.12);
+    box-shadow: 0 -6px 18px rgb(22 22 20 / 0.08);
 }
 
 :where(.board-page) .board-selection-info {

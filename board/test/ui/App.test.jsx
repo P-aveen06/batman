@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/ui/App.jsx";
@@ -61,10 +61,12 @@ describe("App shell", () => {
     });
 
     it("shows the header with the projects, the run log and the runs used", async () => {
+        const user = userEvent.setup();
         stubApi(routes());
         render(<App />);
         const nav = screen.getByRole("navigation", { name: "Main" });
         expect(within(nav).getByRole("link", { name: "All projects" })).toHaveAttribute("aria-current", "page");
+        await user.click(await within(nav).findByRole("button", { name: "Projects" }));
         expect(await within(nav).findByRole("link", { name: "Alpha Shop" })).toHaveAttribute("href", "#/projects/shelf");
         expect(await within(nav).findByRole("link", { name: "Beta Desk Off" })).toHaveAttribute("href", "#/projects/desk");
         expect(within(nav).getByRole("link", { name: "Run log" })).toHaveAttribute("href", "#/run-log");
@@ -122,11 +124,13 @@ describe("App shell", () => {
     });
 
     it("puts the real run's projects first and labels a project that is off, which stays a link", async () => {
+        const user = userEvent.setup();
         config.start = null;
         const [shelf, desk] = fixtures.projects;
         stubApi(routes({ "GET /projects": [{ ...shelf, state: "paused" }, { ...shelf, id: "extra", name: "Extra" }, desk] }));
         render(<App />);
         const nav = screen.getByRole("navigation", { name: "Main" });
+        await user.click(await within(nav).findByRole("button", { name: "Projects" }));
         await within(nav).findByRole("link", { name: "Beta Desk" });
         const names = within(nav).getAllByRole("link").map((link) => link.textContent);
         expect(names).toEqual(["All projects", "Beta Desk", "Extra", "Alpha Shop Off", "Run log"]);
@@ -209,10 +213,105 @@ describe("App shell", () => {
     });
 
     it("marks the project page as current when a project is open", async () => {
+        const user = userEvent.setup();
         window.location.hash = "#/projects/shelf";
         stubApi(routes());
         render(<App />);
-        await waitFor(() => expect(screen.getByRole("link", { name: "Alpha Shop" })).toHaveAttribute("aria-current", "page"));
+        const nav = screen.getByRole("navigation", { name: "Main" });
+        await user.click(await within(nav).findByRole("button", { name: "Projects" }));
+        await waitFor(() => expect(within(nav).getByRole("link", { name: "Alpha Shop" })).toHaveAttribute("aria-current", "page"));
         expect(screen.getByRole("link", { name: "All projects" })).not.toHaveAttribute("aria-current");
+        expect(screen.getByRole("button", { name: "Projects" })).toHaveClass("is-current");
+    });
+
+    describe("project menu", () => {
+        async function openMenu(user) {
+            const nav = screen.getByRole("navigation", { name: "Main" });
+            const toggle = await within(nav).findByRole("button", { name: "Projects" });
+            await waitFor(() => expect(toggle).toBeEnabled());
+            return { nav, toggle };
+        }
+
+        it("keeps the projects closed by default and opens them from the button", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            expect(toggle).toHaveAttribute("aria-expanded", "false");
+            expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument();
+            await user.click(toggle);
+            expect(toggle).toHaveAttribute("aria-expanded", "true");
+            expect(await within(nav).findByRole("link", { name: "Alpha Shop" })).toBeInTheDocument();
+        });
+
+        it("disables the button when there are no projects", async () => {
+            stubApi(routes({ "GET /projects": [] }));
+            render(<App />);
+            const nav = screen.getByRole("navigation", { name: "Main" });
+            await waitFor(() => expect(within(nav).getByRole("button", { name: "Projects" })).toBeDisabled());
+        });
+
+        it("closes on Escape and returns focus to the button", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            const alpha = await within(nav).findByRole("link", { name: "Alpha Shop" });
+            alpha.focus();
+            await user.keyboard("{Escape}");
+            expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument();
+            expect(toggle).toHaveFocus();
+        });
+
+        it("closes when the user clicks outside it", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            await within(nav).findByRole("link", { name: "Alpha Shop" });
+            await user.click(document.body);
+            expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument();
+            expect(toggle).toHaveAttribute("aria-expanded", "false");
+        });
+
+        it("closes when focus leaves the menu", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            await within(nav).findByRole("link", { name: "Alpha Shop" });
+            act(() => within(nav).getByRole("link", { name: "Run log" }).focus());
+            await waitFor(() => expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument());
+        });
+
+        it("stays open when focus is cleared without a new target (Safari click on a link)", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            const alpha = await within(nav).findByRole("link", { name: "Alpha Shop" });
+            alpha.focus();
+            fireEvent.blur(alpha, { relatedTarget: null });
+            expect(within(nav).getByRole("link", { name: "Alpha Shop" })).toBeInTheDocument();
+            expect(toggle).toHaveAttribute("aria-expanded", "true");
+            act(() => within(nav).getByRole("link", { name: "Run log" }).focus());
+            await waitFor(() => expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument());
+        });
+
+        it("closes when a project is chosen and the page changes", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            await user.click(await within(nav).findByRole("link", { name: "Alpha Shop" }));
+            await waitFor(() => expect(window.location.hash).toBe("#/projects/shelf"));
+            expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument();
+            expect(toggle).toHaveAttribute("aria-expanded", "false");
+        });
     });
 });
