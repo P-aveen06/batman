@@ -30,7 +30,7 @@ function UsageText({ usage }) {
     );
 }
 
-export function Header({ projects, route, usage, onKeyClick }) {
+export function Header({ projects, route, usage }) {
     return (
         <header className="app-header">
             <div className="header-brand">
@@ -50,7 +50,6 @@ export function Header({ projects, route, usage, onKeyClick }) {
             </nav>
             <div className="header-actions">
                 <UsageText usage={usage} />
-                <button type="button" className="btn-secondary header-key" onClick={onKeyClick}>Board key</button>
                 <a className="btn-primary header-new" href={href("newModule")}>New module</a>
             </div>
         </header>

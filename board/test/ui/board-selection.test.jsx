@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BoardPage from "../../src/ui/pages/BoardPage.jsx";
@@ -168,5 +168,38 @@ describe("board autopilot", () => {
         await user.click(screen.getByRole("checkbox", { name: "Select Plain task" }));
         expect(screen.getByRole("checkbox", { name: "Select Plain task" })).not.toBeChecked();
         expect(screen.getByText("0 selected")).toBeInTheDocument();
+    });
+});
+
+describe("card checkbox", () => {
+    it("keeps presses on the checkbox from reaching a parent handler", async () => {
+        const user = userEvent.setup();
+        renderPage();
+        await screen.findByRole("link", { name: "Plain task" });
+        await user.click(selectButton());
+        const checkbox = screen.getByRole("checkbox", { name: "Select Plain task" });
+        const reached = vi.fn();
+        const events = ["pointerdown", "mousedown", "touchstart", "keydown"];
+        for (const type of events) document.addEventListener(type, reached);
+        try {
+            fireEvent.pointerDown(checkbox);
+            fireEvent.mouseDown(checkbox);
+            fireEvent.touchStart(checkbox);
+            fireEvent.keyDown(checkbox, { key: "a" });
+            expect(reached).not.toHaveBeenCalled();
+        } finally {
+            for (const type of events) document.removeEventListener(type, reached);
+        }
+    });
+
+    it("leaves the wrapper as a plain element with no role or tab stop", async () => {
+        const user = userEvent.setup();
+        renderPage();
+        await screen.findByRole("link", { name: "Plain task" });
+        await user.click(selectButton());
+        const wrapper = screen.getByRole("checkbox", { name: "Select Plain task" }).parentElement;
+        expect(wrapper).toHaveClass("board-card-select");
+        expect(wrapper).not.toHaveAttribute("role");
+        expect(wrapper).not.toHaveAttribute("tabindex");
     });
 });

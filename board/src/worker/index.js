@@ -5,9 +5,10 @@ import { insightRoutes } from "./routes/insights.js";
 import { projectRoutes } from "./routes/projects.js";
 import { taskRoutes } from "./routes/tasks.js";
 
-// Every write other than the harness's calls needs the board key. Reads stay open.
+// Every write other than the harness's calls needs the board key when BOARD_API_KEY is set.
+// When it is unset or empty, board writes are open. Reads stay open either way.
 function authorizeBoard(request, key) {
-    if (!key) throw new HttpError(503, "BOARD_API_KEY is not set");
+    if (!key) return;
     if (request.headers.get("Authorization") !== `Bearer ${key}`) {
         throw new HttpError(401, "A board key is needed to make changes");
     }

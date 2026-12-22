@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
-import { call, create, expectJson, harness, project, useBoard } from "./support.js";
+import { call, create, expectJson, harness, project, subtask, useBoard } from "./support.js";
 
 useBoard();
 
@@ -22,17 +22,46 @@ test("migration 0004 seeds the existing todo app as paused and gives cards its p
     expect(results).toHaveLength(1);
 });
 
-test("writes need the board key: missing is 401, unset is 503, reads stay open, harness token is refused", async () => {
+test("with BOARD_API_KEY set, writes need it: missing or wrong is 401, the right key works, reads stay open", async () => {
     const body = { title: "Keyed" };
     expect(await expectJson(call("/tasks", { method: "POST", body, auth: false }), 401))
         .toEqual({ error: "A board key is needed to make changes" });
     await expectJson(call("/tasks", { method: "POST", body, auth: "wrong" }), 401);
     await expectJson(call("/tasks", { method: "POST", body, auth: true }), 401);
-    expect(await expectJson(call("/tasks", { method: "POST", body, overrides: { BOARD_API_KEY: undefined } }), 503))
-        .toEqual({ error: "BOARD_API_KEY is not set" });
     await expectJson(call("/tasks"), 200);
     await expectJson(call("/projects"), 200);
     await expectJson(call("/tasks", { method: "POST", body, auth: "test-only-board-key" }), 201);
+});
+
+test("with BOARD_API_KEY unset or empty, writes are open without an Authorization header", async () => {
+    for (const overrides of [{ BOARD_API_KEY: undefined }, { BOARD_API_KEY: "" }]) {
+        const created = await expectJson(call("/tasks", { method: "POST", body: { title: "Open" }, auth: false, overrides }), 201);
+        expect(created).toMatchObject({ title: "Open" });
+    }
+    await expectJson(call("/tasks"), 200);
+});
+
+test("with BOARD_API_KEY unset, a harness route still needs the harness token", async () => {
+    const overrides = { BOARD_API_KEY: undefined };
+    expect(await expectJson(harness("/claim", { auth: false, overrides }), 401)).toEqual({ error: "Unauthorized" });
+    await expectJson(harness("/claim", { auth: "wrong", overrides }), 401);
+    await expectJson(harness("/claim", { auth: "test-only-board-key", overrides }), 401);
+    expect((await harness("/claim", { body: { holder: "runner" }, overrides })).status).toBe(204);
+});
+
+test("with BOARD_API_KEY unset, create a task, patch a project, add a module and turn autopilot on all work without a key", async () => {
+    const open = { auth: false, overrides: { BOARD_API_KEY: undefined } };
+    const task = await expectJson(call("/tasks", { method: "POST", body: { title: "Open card" }, ...open }), 201);
+    expect(task.title).toBe("Open card");
+    await expectJson(call("/projects", { method: "POST", body: { id: "openproj", name: "Open", repo: "acme/open" }, ...open }), 201);
+    const patched = await expectJson(call("/projects/openproj", { method: "PATCH", body: { state: "running" }, ...open }), 200);
+    expect(patched.state).toBe("running");
+    const module = await expectJson(call("/projects/openproj/modules", {
+        method: "POST", body: { key: "open", title: "Open", autopilot: false, tasks: [subtask("o1"), subtask("o2")] }, ...open,
+    }), 201);
+    expect(module).toBeDefined();
+    const autopilot = await expectJson(call("/projects/openproj/autopilot", { method: "POST", body: { autopilot: true }, ...open }), 200);
+    expect(autopilot).toEqual({ changed: 2 });
 });
 
 test("creates a project once, repeats return it, and PATCH switches its state with a timestamp", async () => {

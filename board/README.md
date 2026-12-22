@@ -13,13 +13,13 @@ Run the Workers and UI tests with `npm test -w board`, or generate combined cove
 
 ## Secrets and deployment
 
-- `HARNESS_TOKEN` (harness calls) and `BOARD_API_KEY` (every other write) are Worker secrets. For local runs put them in `board/.dev.vars`, which is git-ignored. Never commit a token.
-- `BOARD_API_KEY` unset: writes answer 503 `BOARD_API_KEY is not set`. Wrong or missing key: 401. Reads (`GET`) are open.
+- `HARNESS_TOKEN` (harness calls) is a Worker secret. `BOARD_API_KEY` is optional. For local runs put secrets in `board/.dev.vars`, which is git-ignored. Never commit a token.
+- `BOARD_API_KEY` unset or empty: anyone who can open the board's address can make changes. Set it with `npx wrangler secret put BOARD_API_KEY` to require it on every write: missing or wrong key gets 401. Reads (`GET`) are always open. Harness routes always need `HARNESS_TOKEN`.
 - Before rolling out this Worker, apply to the deployed D1 database, in order, every migration it has not seen yet: `0002_harness_health.sql`, `0003_needs_you_reason.sql`, then `0004_projects_modules.sql`. `0004` adds projects, modules, run spans, the harness status and Tirion sessions, and seeds the existing todo app as a paused project. Its indexes make the claim and the status read only the rows they need. Do not deploy the Worker before `0004`: the Worker reads its columns.
 - `RUN_LIMIT_PER_DAY` is 400 in `wrangler.jsonc`. It counts only first starts of cards. The day resets at midnight in Asia/Kolkata.
 - The D1 ID in `wrangler.jsonc` is a local placeholder. Remote database creation, the secrets, and deployment are separate steps.
 
-## Public calls (board key)
+## Public calls (board key optional)
 
 - Projects: `GET /api/projects`; `POST /api/projects` (`id` slug, `repo` `owner/name`; a repeated id returns the project); `PATCH /api/projects/:id` (`state` `running|paused`, name, description, sonar key).
 - Autopilot: `POST /api/projects/:id/autopilot` `{ autopilot, task_ids? }` turns autopilot on or off for every open card of the project (and its modules), or only for the listed cards (1 to 500 unique ids; an id from another project returns 400 `Unknown subtask` and changes nothing). Answers `{ changed }`, the open cards that really changed. Turning it on also moves a card that finished Build or Code Validation while autopilot was off. `PATCH /api/tasks/:id` with `autopilot` does the same for one card.

@@ -247,7 +247,7 @@ describe("NewModulePage", () => {
         await user.clear(key);
         await user.type(key, "prices");
         expect(screen.getByText(/"key": "prices"/)).toBeInTheDocument();
-        expect(screen.getByText(/Authorization: Bearer <your key>/)).toBeInTheDocument();
+        expect(screen.queryByText(/Authorization/)).not.toBeInTheDocument();
     });
 
     it("copies the request to the clipboard", async () => {

@@ -109,9 +109,8 @@ describe("module body", () => {
     it("the request preview carries exactly the body that will be sent", () => {
         const draft = filledDraft();
         const preview = requestPreview({ ...draft, project: "shelfwise" });
-        const [line, auth] = preview.split("\n");
-        expect(line).toBe("POST /api/projects/shelfwise/modules");
-        expect(auth).toBe("Authorization: Bearer <your key>");
+        expect(preview.split("\n")[0]).toBe("POST /api/projects/shelfwise/modules");
+        expect(preview).not.toContain("Authorization");
         expect(JSON.parse(preview.slice(preview.indexOf("{")))).toEqual(buildModuleBody(draft));
     });
 

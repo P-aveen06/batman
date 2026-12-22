@@ -124,7 +124,7 @@ export function subtaskButtonLabel(count) {
 export function requestPreview(draft) {
     const body = buildModuleBody(draft);
     const project = encodeURIComponent(draft.project ?? "project-id");
-    return `POST /api/projects/${project}/modules\nAuthorization: Bearer <your key>\n\n${JSON.stringify(body, null, 2)}`;
+    return `POST /api/projects/${project}/modules\n\n${JSON.stringify(body, null, 2)}`;
 }
 
 // Immutable list edits. Subtasks and criteria both use these.

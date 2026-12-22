@@ -259,12 +259,68 @@
     cursor: default;
 }
 
+:where(.board-page) .board-card-select {
+    position: relative;
+}
+
+/* The input is the whole 40x40 hit area; it is transparent and sits over the drawn box. */
 :where(.board-page) .board-card-select input {
+    position: absolute;
+    inset: 0;
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+    z-index: 1;
+}
+
+:where(.board-page) .board-card-select-box {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
     width: 22px;
     height: 22px;
-    margin: 0;
-    accent-color: var(--orange);
-    cursor: pointer;
+    border: 2px solid var(--line-strong);
+    border-radius: 6px;
+    background: #fff;
+    pointer-events: none;
+}
+
+:where(.board-page) .board-card-select-box::after {
+    content: "";
+    width: 5px;
+    height: 10px;
+    margin-top: -2px;
+    border: solid transparent;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+:where(.board-page) .board-card-select input:checked + .board-card-select-box {
+    background: var(--orange);
+    border-color: var(--orange);
+}
+
+:where(.board-page) .board-card-select input:checked + .board-card-select-box::after {
+    border-color: #fff;
+}
+
+:where(.board-page) .board-card-select input:focus-visible + .board-card-select-box {
+    outline: 3px solid var(--orange);
+    outline-offset: 2px;
+}
+
+/* Forced colors drop the orange fill, so the checked state is shown by the border and check mark instead. */
+@media (forced-colors: active) {
+    :where(.board-page) .board-card-select-box {
+        border-color: CanvasText;
+        background: Canvas;
+    }
+
+    :where(.board-page) .board-card-select input:checked + .board-card-select-box::after {
+        border-color: CanvasText;
+    }
 }
 
 :where(.board-page) .board-card-autopilot {

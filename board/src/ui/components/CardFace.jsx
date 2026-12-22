@@ -14,20 +14,20 @@ function keepOwnPresses(event) {
 }
 
 function SelectBox({ title, checked, onToggle }) {
+    // The input carries the handlers and covers the whole 40x40 wrapper, so a press here never starts a card drag.
     return (
-        <div
-            className="board-card-select"
-            onPointerDown={keepOwnPresses}
-            onMouseDown={keepOwnPresses}
-            onTouchStart={keepOwnPresses}
-            onKeyDown={keepOwnPresses}
-        >
+        <div className="board-card-select">
             <input
                 type="checkbox"
                 aria-label={`Select ${title}`}
                 checked={checked}
                 onChange={onToggle}
+                onPointerDown={keepOwnPresses}
+                onMouseDown={keepOwnPresses}
+                onTouchStart={keepOwnPresses}
+                onKeyDown={keepOwnPresses}
             />
+            <span className="board-card-select-box" aria-hidden="true" />
         </div>
     );
 }

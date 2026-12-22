@@ -141,12 +141,21 @@ describe("App shell", () => {
         expect(await screen.findByText("ghost isn't getting new cards: GitHub (HTTP 500).")).toBeInTheDocument();
     });
 
-    it("opens the board key dialog from the header and saves a key", async () => {
+    it("has no board key button in the header, and the key dialog stays closed until a write is refused", async () => {
+        stubApi(routes());
+        render(<App />);
+        await screen.findByRole("heading", { name: "All projects", level: 1 });
+        expect(screen.queryByRole("button", { name: "Board key" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("dialog", { name: "Board key" })).not.toBeInTheDocument();
+    });
+
+    it("saves a key entered in the dialog that opens after a refused write", async () => {
         const user = userEvent.setup();
         stubApi(routes());
         render(<App />);
-        await user.click(screen.getByRole("button", { name: "Board key" }));
-        const dialog = screen.getByRole("dialog", { name: "Board key" });
+        await screen.findByRole("heading", { name: "All projects", level: 1 });
+        window.dispatchEvent(new Event("batman:key-needed"));
+        const dialog = await screen.findByRole("dialog", { name: "Board key" });
         expect(within(dialog).getByText("Changes need the board key. It stays in this browser.")).toBeInTheDocument();
         await user.type(within(dialog).getByLabelText("Board key", { selector: "input" }), "abc");
         await user.click(within(dialog).getByRole("button", { name: "Save" }));

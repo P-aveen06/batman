@@ -47,7 +47,7 @@ export function App() {
     return (
         <div className="app">
             <a className="skip-link" href="#main">Skip to content</a>
-            <Header projects={projects.data} route={route} onKeyClick={() => setKeyOpen(true)} usage={status.data?.usage} />
+            <Header projects={projects.data} route={route} usage={status.data?.usage} />
             <StatusBar status={status.data} projects={projects.data} error={status.error} isLoading={status.isLoading} />
             <main id="main" className="page-frame" tabIndex={-1}>
                 <HealthBanner health={health.data} projects={projects.data} />
