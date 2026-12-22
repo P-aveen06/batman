@@ -174,7 +174,8 @@ test("judge makes one bounded, tool-free model call and maps Omega's three verdi
     ];
     for (const [content, expected] of cases) {
         const { events, onEvent, evidence } = captureEvents();
-        const actual = await judgeReviewCheck({ ...review, onEvent, provider: script(async ({ messages, tools, reasoningEffort }) => {
+        const actual = await judgeReviewCheck({ ...review, onEvent, provider: script(async ({ messages, tools, reasoningEffort, maxOutputTokens }) => {
+            assert.ok(maxOutputTokens > 1_024);
             assert.deepEqual(tools, []);
             assert.equal(reasoningEffort, "medium");
             const prompt = messages[1].content;

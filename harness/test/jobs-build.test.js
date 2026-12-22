@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ModelProviderHttpError, OmegaSpendBudgetExceededError } from "@future-agi/omega-core";
+import { ModelProviderHttpError, OmegaSpendBudgetExceededError, OmegaStructuredOutputError } from "@future-agi/omega-core";
 import { runLoggedInstall, STEPS } from "../jobs/build.js";
 import { LeaseLostError } from "../lib/board-client.js";
 import { STEP_RETRY } from "../lib/job-step.js";
@@ -513,6 +513,42 @@ test("a Planner outage is tried again by its step, and the build then finishes",
     assert.equal(calls, 2);
     const failed = h.entries().filter(({ event }) => event === "step_failed");
     assert.deepEqual(failed.map(({ step, details }) => [step, details.retry]), [["02-plan", true]]);
+});
+
+const invalidPlan = () => new OmegaStructuredOutputError({ message: "Structured output failed validation: $ must be object, received array", kind: "validation",
+    errors: ["$ must be object, received array"], usage: { inputTokens: 100, outputTokens: 10 } });
+
+test("an invalid plan is planned again from scratch, up to three plans, and every plan's tokens count", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
+    const planner = h.agents.runPlanner;
+    let calls = 0;
+    h.agents.runPlanner = (input) => {
+        calls += 1;
+        if (calls < 3) {
+            input.onEvent({ type: "model_call", agent: "planner", inputTokens: 100, outputTokens: 10 });
+            throw invalidPlan();
+        }
+        return planner(input);
+    };
+    await h.dispatch("build");
+    assert.deepEqual([h.results[0].outcome, calls], ["done", 3]);
+    assert.equal(h.get("build", "tokens").planner, 232);
+    const retries = h.entries().filter(({ event, details }) => event === "recovery" && details?.reason === "invalid_plan");
+    assert.deepEqual(retries.map(({ step, details }) => [step, details.plan]), [["02-plan", 1], ["02-plan", 2]]);
+});
+
+test("three invalid plans in a row stop the card with the last error", async (t) => {
+    const h = await setupInstalledBuild(t);
+    let calls = 0;
+    h.agents.runPlanner = () => {
+        calls += 1;
+        throw invalidPlan();
+    };
+    await h.dispatch("build");
+    assert.deepEqual([h.results[0].outcome, calls], ["failed", 3]);
+    assert.match(h.results[0].remarks, /must be object, received array/u);
+    assert.equal(h.get("build", "plan"), null);
 });
 
 // Sets an environment variable that the fake Tirion reads, for one test.

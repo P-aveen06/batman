@@ -19,6 +19,14 @@ export function agentTrace(observeTrace) {
     return sinks.length === 1 ? observeTrace : new CompositeTraceSink(sinks);
 }
 
+// The most one model reply may be, thinking included. Without it Omega caps every reply of a model it does not know
+// at 1,024 tokens, which cuts a longer plan in half. Omega lowers it by itself when fewer tokens are left in the run.
+export const MAX_REPLY_TOKENS = 16_384;
+
+export function tokenBudget(maxRunTokens) {
+    return { maxRunTokens, reserveOutputTokens: MAX_REPLY_TOKENS, mode: "block" };
+}
+
 export const cacheHitRatio = (usage) => usage?.inputTokens ? (usage.cacheReadInputTokens ?? 0) / usage.inputTokens : null;
 
 export function telemetry(onEvent, limits, { agent: id, version }) {
@@ -143,7 +151,7 @@ export function reportLimits(maxRunTokens, overrides, toolCalls = 0) {
 export async function runReport({ identity, instructions, input, output, tools, limits, observe, provider }) {
     try {
         provider ??= createOpenCodeProvider(readModelConfig());
-        const spendBudget = { maxRunTokens: limits.maxRunTokens, mode: "block" };
+        const spendBudget = tokenBudget(limits.maxRunTokens);
         // The provider ledger also bounds JSON repair, which can be a separate invocation.
         const bounded = createSpendBudgetedModelProvider(provider, createSpendBudgetLedger({ policy: spendBudget }));
         const spec = agent({

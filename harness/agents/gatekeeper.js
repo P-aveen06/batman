@@ -1,5 +1,5 @@
 import { agent, createModelAdversarialVerifier, createOmega, jsonParser, validateAgainstSchema } from "@future-agi/omega-core";
-import { agentTrace, data, failureReason, reportLimits, runReport, telemetry } from "../lib/agent-run.js";
+import { agentTrace, data, failureReason, reportLimits, runReport, telemetry, tokenBudget } from "../lib/agent-run.js";
 import { failureKind } from "../lib/failures.js";
 import { cleanBrief, fixBriefOutputSchema, renderFixBrief, validateFixBrief } from "../lib/fix-brief.js";
 import { createOpenCodeProvider, readModelConfig } from "../lib/model.js";
@@ -146,7 +146,7 @@ export async function judgeReviewCheck({ check, card, remarks = "", diff = "", p
             const model = provider ?? createOpenCodeProvider(readModelConfig());
             const judge = agent({ ...identity, model: model.id, instructions: judgeInstructions, reasoningEffort: settings.reasoningEffort });
             const app = createOmega({ agents: [judge], providers: [model], trace: agentTrace(observe.trace),
-                maxTurns: 1, maxModelCalls: 1, spendBudget: { maxRunTokens: settings.maxRunTokens, mode: "block" } });
+                maxTurns: 1, maxModelCalls: 1, spendBudget: tokenBudget(settings.maxRunTokens) });
             run = await app.run(prompt, { onModelResponse: observe.onModelResponse });
             return run.content;
         } catch (error) {

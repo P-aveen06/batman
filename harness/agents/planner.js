@@ -1,7 +1,7 @@
 import {
     agent, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaStructuredOutputError,
 } from "@future-agi/omega-core";
-import { agentTrace, data, failureReason, sharedToolBudget, telemetry } from "../lib/agent-run.js";
+import { agentTrace, data, failureReason, sharedToolBudget, telemetry, tokenBudget } from "../lib/agent-run.js";
 import { renderBrief } from "../lib/brief.js";
 import { acceptanceChecksSchema, arraySchema, objectSchema, text, validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
 import { runSelfCheck } from "../lib/checks/self-check.js";
@@ -126,7 +126,7 @@ function freezeAcceptance(attempt, previous) {
 
 function setupPlanner({ provider, repoDir, limits, observe }) {
     const budget = createToolBudget(limits.maxToolBytes, observe.limit);
-    const spendBudget = { maxRunTokens: limits.maxRunTokens, mode: "block" };
+    const spendBudget = tokenBudget(limits.maxRunTokens);
     // The outer ledger keeps the same token envelope across Omega's JSON repair invocation.
     const boundedProvider = createSpendBudgetedModelProvider(provider, createSpendBudgetLedger({ policy: spendBudget }));
     const planner = agent({

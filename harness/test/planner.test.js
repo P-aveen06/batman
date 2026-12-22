@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { ModelProviderHttpError, validateAgainstSchema } from "@future-agi/omega-core";
 import { errors } from "playwright";
 import { PLANNER_INSTRUCTIONS, PLANNER_VERSION, plannerOutputSchema, runPlanner } from "../agents/planner.js";
+import { MAX_REPLY_TOKENS } from "../lib/agent-run.js";
 import { renderBrief } from "../lib/brief.js";
 import { evalRepeat } from "../../evals/planner/run.js";
 import { scorePlan, scoreTrace } from "../../evals/planner/scoring.js";
@@ -514,6 +515,16 @@ test("freezes retry checks and preserves needsHuman when repaired JSON succeeds"
     assert.ok(events.every(({ type }) => type !== "self_check"));
     await assert.rejects(readFile(pidLog), { code: "ENOENT" });
     assert.equal(events.at(-1).repairs, 1);
+});
+
+test("a Planner reply may use the harness's own token cap, not Omega's 1,024 default", async (t) => {
+    const { run } = await fixture(t, { limits: { maxRunTokens: 240_000 } });
+    const caps = [];
+    await run(script(async (request) => {
+        caps.push(request.maxOutputTokens);
+        return caps.length === 1 ? { content: "not JSON", usage } : answer();
+    }));
+    assert.deepEqual(caps, [MAX_REPLY_TOKENS, MAX_REPLY_TOKENS]);
 });
 
 test("threads explicit tool, byte, and token limits through the structured run", async (t) => {

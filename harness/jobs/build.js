@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { entrypoint, getWorkflowContext } from "@future-agi/omega-core";
+import { entrypoint, getWorkflowContext, OmegaStructuredOutputError } from "@future-agi/omega-core";
 import { runBuilder } from "../agents/builder.js";
 import { runPlanner } from "../agents/planner.js";
 import { addTokens, emptyTokens } from "../lib/agent-events.js";
@@ -81,17 +81,32 @@ function previousAttempt(run, card) {
     };
 }
 
+const MAX_PLANS = 3;
+
+// A reply that is still not a valid plan after its repair is planned again from scratch, so one bad answer does not stop
+// the card. Every other error is thrown at once. run.usage counts the tokens of every plan.
+async function planCard(run, planner, input) {
+    for (let count = 1; ; count++) {
+        try {
+            return await run.callAgent("planner", planner, input);
+        } catch (error) {
+            if (count === MAX_PLANS || !(error instanceof OmegaStructuredOutputError)) throw error;
+            run.log.warn("recovery", { details: { reason: "invalid_plan", plan: count, error: run.errorText(error) } });
+        }
+    }
+}
+
 async function planStep(run, card, planner, options) {
     let planned = run.readOwn("plan");
     if (planned === null) {
         const previous = previousAttempt(run, card);
         try {
-            const { result, tokens } = await run.callAgent("planner", planner, {
+            const { result } = await planCard(run, planner, {
                 card, repoDir: run.workspace, attempt: card.attempt, previous, ...options,
             });
             if (result.plan.needsHuman.value) return { failure: result.plan.needsHuman.reason || "Planner needs human input", code: "question" };
             const acceptanceChecks = previous?.acceptanceChecks ?? result.acceptanceChecks;
-            planned = { ...result, acceptanceChecks, plan: { ...result.plan, acceptanceChecks }, tokens };
+            planned = { ...result, acceptanceChecks, plan: { ...result.plan, acceptanceChecks }, tokens: { ...run.usage } };
         } catch (error) {
             // A provider outage or usage limit is for the step to wait out or retry, not a failed plan.
             if (failureKind(error) !== null) throw error;
