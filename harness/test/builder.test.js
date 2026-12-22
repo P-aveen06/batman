@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ModelProviderHttpError } from "@future-agi/omega-core";
 import { BUILDER_INSTRUCTIONS, BUILDER_VERSION, runBuilder } from "../agents/builder.js";
 import { runBuilderEval, scoreBuilderEval } from "../../evals/builder/run.js";
 import { scoreBuilder } from "../../evals/builder/scoring.js";
@@ -190,4 +191,14 @@ test("Builder's git_diff budget is 48 KB by default and a caller's limit replace
             provider: script(async () => (++calls === 1 ? { content: "", usage, toolCalls: pages } : answer(good))) });
         assert.equal(capture.events.find(({ type, limit }) => type === "limit_hit" && limit === "bytes")?.max, max);
     }
+});
+
+test("Builder passes a usage limit up to its step, after finishing its telemetry, and still falls back on bad output", async (t) => {
+    const { run, events } = await fixture(t);
+    await assert.rejects(run(script(async () => {
+        throw new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402);
+    })), { status: 402 });
+    assert.equal(events.at(-1).type, "builder_done");
+    const result = await run(script(async () => ({ content: "invalid", usage })));
+    assert.equal(result.fallback, true);
 });

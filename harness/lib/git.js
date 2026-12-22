@@ -5,12 +5,17 @@ import { environmentSecrets, subprocessEnv } from "./config.js";
 import { COMMAND_LIMITS_MS, CommandTimeoutError, runProcess } from "./run-shell.js";
 
 const MAX_STDOUT = 16 * 1024 * 1024;
+const MAX_STDERR = 16 * 1024;
 const LOCK_FILES = ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "shallow.lock", "ORIG_HEAD.lock"];
 const LOCK_TREES = ["refs", "logs"];
 const TRAILER = "Nightshift-Step";
 const CARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const INSPECTION_COMMANDS = new Set(["diff", "log", "ls-files", "merge-base", "rev-list", "rev-parse", "show", "status"]);
+// Git's words for failures that another try cannot fix: a refused login, a missing repository, a rejected push.
+const NOT_TRANSIENT = /authentication failed|could not read (?:username|password)|not found|does not appear to be a git repository|rejected|non-fast-forward|returned error: 4\d\d|HTTP 4\d\d/iu;
+// Git's words for a network problem while cloning, fetching or pushing over HTTPS.
+const NETWORK = /could not resolve host|failed to connect|connection|timed out|early eof|rpc failed|returned error: 5\d\d|\btls\b|\bssl\b|remote end hung up/iu;
 const ASKPASS_SCRIPT = `#!/bin/sh
 case "$1" in
     [Uu]sername*) printf '%s\\n' 'x-access-token' ;;
@@ -48,19 +53,37 @@ function gitEnv(askpass) {
     return env;
 }
 
-async function run(workspace, args, { askpass, allowMissing = false, operation = args[0], timeoutMs = COMMAND_LIMITS_MS.git } = {}) {
+class GitCommandError extends Error {
+    constructor(message, failureKind) {
+        super(message);
+        this.name = "GitCommandError";
+        this.failureKind = failureKind;
+        this.source = "git";
+    }
+}
+
+// Git exits 128 on a fatal error. A network operation is worth another try only when git's words name a network problem.
+function gitFailureKind({ network, code, stderr }) {
+    if (!network || code !== 128 || NOT_TRANSIENT.test(stderr)) return null;
+    return NETWORK.test(stderr) ? "transient" : null;
+}
+
+// `network` marks an operation that talks to the remote. Its stderr is read only to classify a failure, and never kept.
+async function run(workspace, args, { askpass, allowMissing = false, operation = args[0], timeoutMs = COMMAND_LIMITS_MS.git, network = false } = {}) {
     let stdout = "";
+    let stderr = "";
     const { code, timedOut, overflow, incomplete } = await runProcess("git", [...GIT_OPTIONS, ...args], {
         cwd: workspace, env: gitEnv(askpass), timeoutMs, maxBuffer: MAX_STDOUT, onStdout: (chunk) => { stdout += chunk; },
+        onStderr: network ? (chunk) => { stderr = (stderr + chunk).slice(0, MAX_STDERR); } : undefined,
     });
-    if (timedOut) throw new CommandTimeoutError(`Git ${operation}`, timeoutMs);
+    if (timedOut) throw new CommandTimeoutError(`Git ${operation}`, timeoutMs, { failureKind: network ? "transient" : null, source: "git" });
     // Output cut short by the size cap, or still arriving when the command ended, is never a result.
     const cut = overflow || incomplete;
     if (!cut && code === 0) return stdout;
     if (!cut && allowMissing && code === 1) return null;
     // Child errors can include argv, stderr, and credentials. Do not retain them as a cause.
     const exit = Number.isInteger(code) && !incomplete ? ` (exit ${code})` : "";
-    throw new Error(`Git ${operation} failed${exit}`);
+    throw new GitCommandError(`Git ${operation} failed${exit}`, cut ? null : gitFailureKind({ network, code, stderr }));
 }
 
 function assertRepoUrl(url, askpass) {
@@ -106,14 +129,14 @@ export async function ensureClone({ repoUrl, workspace, askpass }) {
     if (existsSync(join(target, ".git"))) {
         await assertOrigin(target, source);
         await run(target, ["config", "core.sharedRepository", "group"]);
-        await run(target, ["fetch", "--prune", "--no-recurse-submodules", "--upload-pack=git-upload-pack", "origin"], { askpass });
+        await run(target, ["fetch", "--prune", "--no-recurse-submodules", "--upload-pack=git-upload-pack", "origin"], { askpass, network: true });
         return workspace;
     }
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
     const effective = await run(parent, ["ls-remote", "--get-url", "--", source]);
     if (effective !== `${source}\n`) throw new Error("Git effective clone repository does not match the requested repository");
-    await run(parent, ["clone", "-c", "core.sharedRepository=group", "--no-recurse-submodules", "--", source, target], { askpass });
+    await run(parent, ["clone", "-c", "core.sharedRepository=group", "--no-recurse-submodules", "--", source, target], { askpass, network: true });
     return workspace;
 }
 
@@ -211,12 +234,12 @@ export async function pushBranch({ workspace, branch, expectedRemoteSha, askpass
     await assertOrigin(workspace, localPath(url));
     const head = await headSha(workspace);
     if (expectedHead !== undefined && head !== expectedHead) throw new Error("Git HEAD changed after validation checks");
-    const output = await run(workspace, ["ls-remote", "--refs", "--upload-pack=git-upload-pack", "--", "origin", ref], { askpass });
+    const output = await run(workspace, ["ls-remote", "--refs", "--upload-pack=git-upload-pack", "--", "origin", ref], { askpass, network: true });
     const remote = readRemoteSha(output, ref);
     if (remote === head) return head;
     if (remote !== expected) throw new Error("Git remote branch changed (force-with-lease expectation failed)");
     await run(workspace, ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no", "--receive-pack=git-receive-pack",
-        `--force-with-lease=${ref}:${expected}`, "--", "origin", `HEAD:${ref}`], { askpass });
+        `--force-with-lease=${ref}:${expected}`, "--", "origin", `HEAD:${ref}`], { askpass, network: true });
     return head;
 }
 

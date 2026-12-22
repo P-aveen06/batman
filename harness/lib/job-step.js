@@ -1,9 +1,20 @@
 import { performance } from "node:perf_hooks";
-import { task } from "@future-agi/omega-core";
+import { getWorkflowContext, task } from "@future-agi/omega-core";
 import { createArtifacts } from "./artifacts.js";
 import { addTokens, agentEventLogger, emptyTokens } from "./agent-events.js";
 import { environmentSecrets, safeError, safeText } from "./config.js";
+import { failureInfo, failureKind } from "./failures.js";
 import { runContext } from "./run-context.js";
+
+// A step tries again after a transient failure: four tries in all, waiting about 5, 15 and 45 seconds.
+export const STEP_RETRY = Object.freeze({
+    maxAttempts: 4,
+    initialIntervalMs: 5_000,
+    backoffFactor: 3,
+    maxIntervalMs: 45_000,
+    jitter: false,
+    retryOn: (error) => failureKind(error) === "transient",
+});
 
 function scrub(value, secrets) {
     if (typeof value === "string") return safeText(value, secrets);
@@ -59,8 +70,21 @@ function stepRuntime(ctx, config, step) {
     };
 }
 
+// Omega tries again only while attempts remain, the policy agrees and the run is still going.
+function retryFollows(retry, error, stepAttempt) {
+    return stepAttempt < retry.maxAttempts && retry.retryOn(error) && !getWorkflowContext()?.signal?.aborted;
+}
+
+// The replacement has no cause to walk, so it carries what the original error said about retrying.
+function carryFailure(replacement, error) {
+    const { kind, source, retryAfterMs } = failureInfo(error);
+    return Object.assign(replacement, { failureKind: kind, source, retryAfterMs });
+}
+
 // H1 uses the same activity names and stepAttempt counter for journal replay logging.
+// config.stepRetry replaces STEP_RETRY, so tests can run the retries without waiting.
 export function jobStep(name, config, execute) {
+    const retry = config.stepRetry ?? STEP_RETRY;
     return task(name, async (...args) => {
         const ctx = runContext();
         const run = stepRuntime(ctx, config, name);
@@ -76,12 +100,13 @@ export function jobStep(name, config, execute) {
             return result;
         } catch (error) {
             const message = run.errorText(error);
-            run.log.error("step_failed", { ...fields(), details: { stepAttempt, error: message } });
+            const retrying = retryFollows(retry, error, stepAttempt);
+            run.log.error("step_failed", { ...fields(), details: { stepAttempt, error: message, ...(retrying ? { retry: true } : {}) } });
             // Preserve typed errors (e.g. lease loss) when safe, but never journal a credential.
             if (error instanceof Error && run.clean(error.message) === error.message) throw error;
-            throw new Error(message);
+            throw carryFailure(new Error(message), error);
         }
-    });
+    }, { retry });
 }
 
 export function requireArtifact(value, name) {

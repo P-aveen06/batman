@@ -198,3 +198,12 @@ test("a caller's abort stops a health check at once, and the attempt is not retr
     assert.equal(requests.length, 1);
     assert.deepEqual(delays, []);
 });
+
+test("a board server error or failed request is transient after the retries, and a refusal or a lost lease is not", async () => {
+    await assert.rejects(mock([json(503), json(503), json(503), json(503)]).board.claim("holder"),
+        { name: "BoardError", status: 503, failureKind: "transient" });
+    await assert.rejects(mock([new Error(token), new Error(token), new Error(token), new Error(token)]).board.claim("holder"),
+        { name: "BoardError", failureKind: "transient" });
+    await assert.rejects(mock([json(404, { error: "Not found" })]).board.claim("holder"), { name: "BoardError", status: 404, failureKind: null });
+    await assert.rejects(mock([json(409, {})]).board.claim("holder"), { name: "LeaseLostError", failureKind: null });
+});

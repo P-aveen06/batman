@@ -328,3 +328,14 @@ test("a response whose body stalls is abandoned at the request timeout as a fail
         (error) => error instanceof GitHubError && error.status === undefined && error.message === "GitHub: Request failed");
     assert.equal(calls[0].signal.aborted, true);
 });
+
+test("a GitHub server error or failed request is transient, a rate limit is an outage, and other refusals are not", async () => {
+    const findPull = (fetch) => createGitHub({ token, repo: "acme/demo", fetch }).findPull({ branch: "agent/task-42", base: "main" });
+    await assert.rejects(findPull(stubFetch(() => ({ status: 503 })).fetch), { status: 503, failureKind: "transient" });
+    await assert.rejects(findPull(stubFetch(() => ({ status: 429 })).fetch), { status: 429, failureKind: "outage" });
+    await assert.rejects(findPull(stubFetch(() => ({ status: 403, json: { message: "API rate limit exceeded" } })).fetch),
+        { status: 403, failureKind: "outage" });
+    await assert.rejects(findPull(stubFetch(() => ({ status: 403, json: { message: "Resource not accessible" } })).fetch),
+        { status: 403, failureKind: null });
+    await assert.rejects(findPull(async () => { throw new TypeError("fetch failed"); }), { failureKind: "transient", source: "github" });
+});

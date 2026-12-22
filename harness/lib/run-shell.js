@@ -21,9 +21,11 @@ export function stoppedLine(timeoutMs) {
 }
 
 export class CommandTimeoutError extends Error {
-    constructor(label, timeoutMs) {
+    constructor(label, timeoutMs, { failureKind = null, source = null } = {}) {
         super(`${label} was stopped after ${limitText(timeoutMs)}`);
         this.name = "CommandTimeoutError";
+        this.failureKind = failureKind;
+        this.source = source;
     }
 }
 

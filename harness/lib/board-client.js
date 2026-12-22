@@ -2,10 +2,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DEFAULT_RETRY_DELAYS_MS, environmentSecrets, safeText, trimBoardUrl } from "./config.js";
 
 export class BoardError extends Error {
-    constructor(status, message) {
+    constructor(status, message, failureKind = null) {
         super(status === undefined ? message : `Board HTTP ${status}: ${message}`);
         this.name = "BoardError";
         this.status = status;
+        this.failureKind = failureKind;
+        this.source = "board";
     }
 }
 
@@ -23,7 +25,7 @@ export function idempotencyKey({ card, threadId, step, kind }) {
 async function readResponse(response, secrets) {
     if (response.status === 204) return null;
     if (response.status === 409) throw new LeaseLostError();
-    if (response.status >= 500) throw new BoardError(response.status, "Server error");
+    if (response.status >= 500) throw new BoardError(response.status, "Server error", "transient");
     if (!response.ok) {
         const body = await response.json().catch(() => null);
         const message = typeof body?.error === "string" ? safeText(body.error, secrets) : "Request rejected";
@@ -64,7 +66,7 @@ export function createBoardClient({
             return await readResponse(response, secrets);
         } catch (error) {
             if (error instanceof BoardError) throw error;
-            throw new BoardError(undefined, "Board request failed");
+            throw new BoardError(undefined, "Board request failed", "transient");
         }
     }
 

@@ -4,8 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { ModelProviderHttpError } from "@future-agi/omega-core";
 import { runLoggedInstall, STEPS } from "../jobs/build.js";
 import { LeaseLostError } from "../lib/board-client.js";
+import { STEP_RETRY } from "../lib/job-step.js";
 import { attachApis, fakeToken, git, markTestsFail, setupJobs, until } from "./fixtures/jobs-support.js";
 
 const branch = "agent/task-42";
@@ -484,4 +486,60 @@ test("a failed dependency install fails with a pointer to its log and keeps the 
     await assert.rejects(runLoggedInstall("echo registry refused; exit 4", workspace, dataDir),
         { message: "Dependency install failed; see .nightshift/install.log" });
     assert.equal(readFileSync(log, "utf8"), "registry refused\n");
+});
+
+test("a dependency install stopped at its limit is a transient failure", async (t) => {
+    const { workspace, dataDir } = installWorkspace(t);
+    const error = await runLoggedInstall("exec sleep 300", workspace, dataDir, 200).catch((failure) => failure);
+    assert.deepEqual({ name: error.name, failureKind: error.failureKind, source: error.source },
+        { name: "CommandTimeoutError", failureKind: "transient", source: "npm" });
+});
+
+test("a Planner outage is tried again by its step, and the build then finishes", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 }, stepRetry: { ...STEP_RETRY, initialIntervalMs: 0, maxIntervalMs: 0 } };
+    const planner = h.agents.runPlanner;
+    let calls = 0;
+    h.agents.runPlanner = (input) => {
+        calls += 1;
+        if (calls === 1) throw new ModelProviderHttpError("Model provider opencode failed: 503", 503);
+        return planner(input);
+    };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    assert.equal(calls, 2);
+    const failed = h.entries().filter(({ event }) => event === "step_failed");
+    assert.deepEqual(failed.map(({ step, details }) => [step, details.retry]), [["02-plan", true]]);
+});
+
+test("a Planner usage limit fails its step at once, with no retry and no Tirion run", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.config = { ...h.config, stepRetry: { ...STEP_RETRY, initialIntervalMs: 0, maxIntervalMs: 0 } };
+    h.agents.runPlanner = async () => { throw new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402); };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "failed");
+    const failed = h.entries().filter(({ event }) => event === "step_failed");
+    assert.deepEqual(failed.map(({ details }) => details.retry), [undefined]);
+    assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));
+});
+
+test("a Tirion run that stops incomplete is run once more from a clean reset, and both runs count", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, "[ -f .nightshift/first-run ] || { touch .nightshift/first-run; FAKE_TIRION_MODE=fail; }");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    const entries = h.entries();
+    assert.equal(entries.filter(({ event }) => event === "tirion_run").length, 2);
+    assert.ok(entries.some(({ event, details }) => event === "recovery" && details?.reason === "tirion_incomplete"));
+    const tirion = entries.filter(({ event }) => event === "step_succeeded").find(({ step }) => step === STEPS[2]);
+    assert.deepEqual(tirion.tokens, { in: 60, out: 16, cached: 0, reasoning: 0 });
+});
+
+test("a Tirion run that stops incomplete twice fails the card, and the failure is not tried again", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, "FAKE_TIRION_MODE=fail");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "failed");
+    assert.match(h.results[0].remarks, /Tirion did not complete successfully \(incomplete\)/u);
+    assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 2);
 });

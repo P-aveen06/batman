@@ -1,5 +1,6 @@
 import { agent, CompositeTraceSink, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaSpendBudgetExceededError, resolveDefaultTraceSink } from "@future-agi/omega-core";
 import { jsonBytes, TOOL_BUDGET_ERROR } from "../tools/budget.js";
+import { failureKind } from "./failures.js";
 import { createOpenCodeProvider, readModelConfig } from "./model.js";
 
 export function data(label, value) {
@@ -165,7 +166,13 @@ export async function runReport({ identity, instructions, input, output, tools, 
         return result;
     } catch (error) {
         const failure = error ?? {};
-        return { run: failure.run, usage: failure.usage, repairs: failure.repairs ?? 0, reason: failureReason(failure, observe, limits) };
+        const reason = failureReason(failure, observe, limits);
+        // A provider outage or usage limit says nothing about the answer: log the tokens, then let the step decide.
+        if (failureKind(error) !== null) {
+            observe.done(failure.run, failure.usage, failure.repairs ?? 0, reason);
+            throw error;
+        }
+        return { run: failure.run, usage: failure.usage, repairs: failure.repairs ?? 0, reason };
     }
 }
 

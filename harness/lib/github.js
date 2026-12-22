@@ -16,16 +16,28 @@ export class MergeRejectedError extends Error {
         super(status ? `GitHub merge rejected (${status})` : "GitHub merge rejected");
         this.name = "MergeRejectedError";
         this.status = status;
+        this.failureKind = null;
+        this.source = "github";
     }
 }
 
 export class GitHubError extends Error {
-    constructor(status, message) {
+    constructor(status, message, failureKind = null) {
         super(status === undefined ? `GitHub: ${message}` : `GitHub HTTP ${status}: ${message}`);
         this.name = "GitHubError";
         this.status = status;
+        this.failureKind = failureKind;
+        this.source = "github";
     }
 }
+
+// A server error is worth another try. A rate limit is an outage: GitHub asks for a wait, not a quick retry.
+function githubKind(status, message = "") {
+    if (status === 429 || (status === 403 && /rate limit/iu.test(message))) return "outage";
+    return status >= 500 ? "transient" : null;
+}
+
+const statusError = (status, message) => new GitHubError(status, message, githubKind(status, message));
 
 function apiRoot(apiUrl) {
     try {
@@ -99,7 +111,7 @@ export function createGitHub({
         try {
             return await fetch(href, init);
         } catch {
-            throw new GitHubError(undefined, "Request failed");
+            throw new GitHubError(undefined, "Request failed", "transient");
         }
     }
 
@@ -129,11 +141,11 @@ export function createGitHub({
             data = await response.json();
         } catch {
             // A body that stalls past the timeout is a failed request, as if it had never answered.
-            if (timeout.aborted) throw new GitHubError(undefined, "Request failed");
-            throw new GitHubError(status, "Invalid JSON response");
+            if (timeout.aborted) throw new GitHubError(undefined, "Request failed", "transient");
+            throw statusError(status, "Invalid JSON response");
         }
         if (!response.ok || (path === "graphql" && data?.errors?.length)) {
-            throw new GitHubError(status, apiMessage(data, secrets, "Request rejected"));
+            throw statusError(status, apiMessage(data, secrets, "Request rejected"));
         }
         return { status, data };
     }
@@ -141,7 +153,7 @@ export function createGitHub({
     return {
         async findPull({ branch, base }) {
             const { data, status } = await request(pulls, { query: { state: "open", head: `${owner}:${branch}` } });
-            if (!Array.isArray(data)) throw new GitHubError(status, "Invalid pull list response");
+            if (!Array.isArray(data)) throw statusError(status, "Invalid pull list response");
             return data.find((pull) => !base || pull.base?.ref === base) ?? null;
         },
         async openPull({ head, base, title, body, draft = false }) {
@@ -170,7 +182,7 @@ export function createGitHub({
             const merged = [];
             for (let page = 1; page <= 10; page++) {
                 const { data, status } = await request(pulls, { query: { state: "closed", base, sort: "updated", direction: "desc", per_page: "100", page: String(page) } });
-                if (!Array.isArray(data)) throw new GitHubError(status, "Invalid pull list response");
+                if (!Array.isArray(data)) throw statusError(status, "Invalid pull list response");
                 const cutoff = since ? Date.parse(since) : -Infinity;
                 const rows = data.filter((pull) => pull.base?.ref === base && pull.merged_at && Date.parse(pull.merged_at) >= cutoff);
                 merged.push(...rows);
@@ -181,12 +193,12 @@ export function createGitHub({
         async getPull({ number, signal }) { return (await request(pullPath(number), { signal })).data; },
         async listRunsForSha({ sha, signal }) {
             const { data, status } = await request(`${actions}/runs`, { query: { head_sha: sha, event: "pull_request", per_page: "100" }, signal });
-            if (!Array.isArray(data?.workflow_runs)) throw new GitHubError(status, "Invalid workflow run list response");
+            if (!Array.isArray(data?.workflow_runs)) throw statusError(status, "Invalid workflow run list response");
             return data.workflow_runs;
         },
         async listJobs({ runId, signal }) {
             const { data, status } = await request(`${actions}/runs/${idPath(runId, "run id")}/jobs`, { query: { filter: "latest", per_page: "100" }, signal });
-            if (!Array.isArray(data?.jobs)) throw new GitHubError(status, "Invalid job list response");
+            if (!Array.isArray(data?.jobs)) throw statusError(status, "Invalid job list response");
             return data.jobs;
         },
         // The API redirects to a download host. The token stays with the API request only, and the download is capped and timed.
@@ -197,11 +209,11 @@ export function createGitHub({
             const first = await send(url.href, { method: "GET", redirect: "manual", headers: { ...headers }, signal: active });
             const location = first.headers.get("location");
             void first.body?.cancel().catch(() => {});
-            if (!REDIRECTS.includes(first.status) || !location) throw new GitHubError(first.status, "Job log was not redirected");
+            if (!REDIRECTS.includes(first.status) || !location) throw statusError(first.status, "Job log was not redirected");
             const download = await send(logLocation(location, url).href, { method: "GET", redirect: "manual", signal: active });
             if (!download.ok) {
                 void download.body?.cancel().catch(() => {});
-                throw new GitHubError(download.status, "Job log download rejected");
+                throw statusError(download.status, "Job log download rejected");
             }
             return readCapped(download.body, LOG_BYTES);
         },
@@ -214,11 +226,11 @@ export function createGitHub({
             if (pull.data?.draft === false) return pull.data;
             const id = pull.data?.node_id;
             if (pull.data?.draft !== true || typeof id !== "string" || !id) {
-                throw new GitHubError(pull.status, "Invalid pull response for marking ready");
+                throw statusError(pull.status, "Invalid pull response for marking ready");
             }
             const { data, status } = await request("graphql", { method: "POST", body: { query: MARK_READY, variables: { id } } });
             const ready = data?.data?.markPullRequestReadyForReview?.pullRequest;
-            if (ready?.isDraft !== false) throw new GitHubError(status, "Invalid mark-ready response");
+            if (ready?.isDraft !== false) throw statusError(status, "Invalid mark-ready response");
             return ready;
         },
     };

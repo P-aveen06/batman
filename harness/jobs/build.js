@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { entrypoint } from "@future-agi/omega-core";
 import { runBuilder } from "../agents/builder.js";
 import { runPlanner } from "../agents/planner.js";
-import { addTokens } from "../lib/agent-events.js";
+import { addTokens, emptyTokens } from "../lib/agent-events.js";
 import { idempotencyKey } from "../lib/board-client.js";
 import { appEnv, readHarnessConfig } from "../lib/config.js";
+import { failureKind } from "../lib/failures.js";
 import { readPatches } from "../lib/git-range.js";
 import { commitStep, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, gitIn, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
 import { installDependencies } from "../lib/install-dependencies.js";
@@ -15,7 +16,7 @@ import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
 import { createSecretScan } from "../lib/secret-scan.js";
 import { COMMAND_LIMITS_MS, CommandTimeoutError, runShell } from "../lib/run-shell.js";
-import { reapStaleTirion, runTirion, tirionSessionTokens } from "../lib/tirion.js";
+import { reapStaleTirion, runTirion, TirionFailedError, tirionSessionTokens } from "../lib/tirion.js";
 
 export const VERSION = 1;
 export const STEPS = ["01-prepare-branch", "02-plan", "03-run-tirion", "04-check", "05-fix-if-needed", "06-remarks"];
@@ -46,7 +47,7 @@ export async function runLoggedInstall(command, workspace, dataDir, timeoutMs = 
     } finally {
         closeSync(fd);
     }
-    if (result.timedOut) throw new CommandTimeoutError("Dependency install", timeoutMs);
+    if (result.timedOut) throw new CommandTimeoutError("Dependency install", timeoutMs, { failureKind: "transient", source: "npm" });
     if (logFailed || result.code !== 0) throw new Error("Dependency install failed; see .nightshift/install.log");
     return { pass: true };
 }
@@ -90,6 +91,8 @@ async function planStep(run, card, planner, options) {
             const acceptanceChecks = previous?.acceptanceChecks ?? result.acceptanceChecks;
             planned = { ...result, acceptanceChecks, plan: { ...result.plan, acceptanceChecks }, tokens };
         } catch (error) {
+            // A provider outage or usage limit is for the step to wait out or retry, not a failed plan.
+            if (failureKind(error) !== null) throw error;
             return { failure: run.errorText(error) };
         }
         run.save("plan", planned);
@@ -103,15 +106,9 @@ async function planStep(run, card, planner, options) {
     return planned;
 }
 
-async function implement(run, config, stepId, startCommit, briefText, message) {
+// One Tirion run from a clean reset, with a new alias so that it is a new session.
+async function tirionAttempt(run, config, stepId, startCommit, briefText) {
     const { workspace, threadId, leaseSignal, log } = run;
-    const name = `tirion-${stepId}`;
-    const previous = await findTrailerCommit({ workspace, startCommit, stepId });
-    if (previous) {
-        const saved = run.readOwn(name);
-        if (saved?.tokens) addTokens(run.usage, saved.tokens);
-        return { ...saved, headCommit: previous };
-    }
     leaseSignal?.throwIfAborted();
     reapStaleTirion(workspace, log);
     await resetTo({ workspace, sha: startCommit });
@@ -126,7 +123,35 @@ async function implement(run, config, stepId, startCommit, briefText, message) {
     });
     const tokens = tirionSessionTokens(result.usage.session);
     addTokens(run.usage, tokens);
-    if (!result.ok) throw new Error(`Tirion did not complete successfully (${result.exitClassification ?? "no result"})`);
+    return { result, tokens };
+}
+
+// Both runs of an incomplete Tirion step count, in the log and in the step's summary.
+function sumTokens(first, second) {
+    const total = emptyTokens();
+    addTokens(total, first);
+    addTokens(total, second);
+    return total;
+}
+
+async function implement(run, config, stepId, startCommit, briefText, message) {
+    const { workspace, leaseSignal, log } = run;
+    const name = `tirion-${stepId}`;
+    const previous = await findTrailerCommit({ workspace, startCommit, stepId });
+    if (previous) {
+        const saved = run.readOwn(name);
+        if (saved?.tokens) addTokens(run.usage, saved.tokens);
+        return { ...saved, headCommit: previous };
+    }
+    let { result, tokens } = await tirionAttempt(run, config, stepId, startCommit, briefText);
+    // Tirion can stop before its work is done. One more run from a clean reset usually finishes it.
+    if (result.exitClassification === "incomplete" && !leaseSignal?.aborted) {
+        log.warn("recovery", { details: { reason: "tirion_incomplete" } });
+        const second = await tirionAttempt(run, config, stepId, startCommit, briefText);
+        result = second.result;
+        tokens = sumTokens(tokens, second.tokens);
+    }
+    if (!result.ok) throw new TirionFailedError(`Tirion did not complete successfully (${result.exitClassification ?? "no result"})`);
     leaseSignal?.throwIfAborted();
     const summary = { finalText: result.finalText, tokens };
     run.save(name, summary);

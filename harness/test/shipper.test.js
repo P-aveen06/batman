@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { ModelProviderHttpError } from "@future-agi/omega-core";
 import { SHIPPER_INSTRUCTIONS, SHIPPER_VERSION, runShipper } from "../agents/shipper.js";
 import { renderPrBody } from "../lib/pr-body.js";
 import { chooseRuns } from "../../evals/report-run.js";
 import { scoreShipper } from "../../evals/shipper/scoring.js";
-import { answer, captureEvents, script } from "./fixtures/report-agent.js";
+import { answer, captureEvents, script, usage } from "./fixtures/report-agent.js";
 
 const fixtures = JSON.parse(await readFile(new URL("../../evals/shipper/cases.json", import.meta.url), "utf8"));
 const { input } = fixtures[0];
@@ -135,4 +136,14 @@ test("S6 scoring rejects a merge instruction but accepts the code-owned footer",
     const output = await run(script(async () => answer({ title: "Explain login failures", summary: "Show an error.", changes: [], reviewFocus: [] })));
     assert.equal(scoreShipper(output, testCase.expected, evidence()).passed, true);
     assert.equal(scoreShipper({ ...output, summary: "Merge immediately." }, testCase.expected, evidence()).answer.passed, false);
+});
+
+test("Shipper passes a usage limit up to its step, after finishing its telemetry, and still falls back on bad output", async () => {
+    const { run, events } = fixture();
+    await assert.rejects(run(script(async () => {
+        throw new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402);
+    })), { status: 402 });
+    assert.equal(events.at(-1).type, "shipper_done");
+    const output = await run(script(async () => ({ content: "invalid", usage })));
+    assert.equal(output.fallback, true);
 });

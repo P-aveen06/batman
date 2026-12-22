@@ -19,6 +19,16 @@ export class UnstoppableProcessError extends Error {
     }
 }
 
+// A Tirion run that ended without its result. The kind says whether another try can help.
+export class TirionFailedError extends Error {
+    constructor(message, { failureKind = null } = {}) {
+        super(message);
+        this.name = "TirionFailedError";
+        this.failureKind = failureKind;
+        this.source = "chatgpt";
+    }
+}
+
 export function tirionArgv({ workspace, resultFile, alias, config }) {
     if (typeof alias !== "string" || !/^[A-Za-z0-9-]+$/u.test(alias)) {
         throw new TypeError("Invalid Tirion session alias");

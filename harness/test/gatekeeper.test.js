@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ModelProviderHttpError } from "@future-agi/omega-core";
 import { GATEKEEPER_VERSION, judgeReviewCheck, runFixBrief } from "../agents/gatekeeper.js";
 import { renderFixBrief } from "../lib/fix-brief.js";
 import { answer, captureEvents, script, usage } from "./fixtures/report-agent.js";
@@ -198,4 +199,13 @@ test("judge fails closed when verification is unavailable", async () => {
     ]) {
         assert.deepEqual(await judgeReviewCheck({ ...review, provider: script(generate) }), { result: "uncertain" });
     }
+});
+
+test("the fix brief and the judge pass a usage limit up to their step, and the judge still fails closed on other errors", async (t) => {
+    const limit = () => { throw new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402); };
+    const fix = await fixture(t);
+    await assert.rejects(fix.run(async () => limit()), { status: 402 });
+    assert.equal(fix.events.at(-1).type, "gatekeeper_done");
+    await assert.rejects(judgeReviewCheck({ ...review, provider: script(async () => limit()) }), { status: 402 });
+    assert.deepEqual(await judgeReviewCheck({ ...review, provider: script(async () => { throw new Error("provider offline"); }) }), { result: "uncertain" });
 });

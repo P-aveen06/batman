@@ -13,8 +13,11 @@ function projectStatus(data) {
     return { status, conditions: Array.isArray(conditions) ? conditions : [] };
 }
 
-function errorFor(endpoint, reason) {
-    return new Error(`Sonar ${endpoint}: ${reason}`);
+function errorFor(endpoint, reason, failureKind = null) {
+    const error = new Error(`Sonar ${endpoint}: ${reason}`);
+    error.failureKind = failureKind;
+    error.source = "sonar";
+    return error;
 }
 
 async function requestAttempt(fetch, url, headers, retryNotFound) {
@@ -23,17 +26,18 @@ async function requestAttempt(fetch, url, headers, retryNotFound) {
     try {
         response = await fetch(url.href, { method: "GET", headers, redirect: "error", signal });
     } catch {
-        return { reason: "network error", retry: true };
+        return { reason: "network error", retry: true, transient: true };
     }
     const status = Number.isInteger(response.status) ? response.status : 0;
     if (!response.ok) {
-        return { reason: `HTTP ${status}`, retry: status === 429 || (status >= 500 && status < 600) || (retryNotFound && status === 404) };
+        const unavailable = status === 429 || (status >= 500 && status < 600);
+        return { reason: `HTTP ${status}`, retry: unavailable || (retryNotFound && status === 404), transient: unavailable };
     }
     try {
         return { data: await response.json() };
     } catch (error) {
         if (signal.aborted || error instanceof TypeError || error?.name === "TimeoutError") {
-            return { reason: `network error reading HTTP ${status}`, retry: true };
+            return { reason: `network error reading HTTP ${status}`, retry: true, transient: true };
         }
         return { reason: `invalid JSON (HTTP ${status})`, retry: false };
     }
@@ -103,12 +107,12 @@ export function createSonarClient({
         const url = requestUrl(baseUrl, endpoint, params);
         const retryNotFound = PR_FILE_ENDPOINTS.has(endpoint);
         for (let retry = 0; ; retry++) {
-            const { data, reason, retry: retryable } = await requestAttempt(fetch, url, headers, retryNotFound);
+            const { data, reason, retry: retryable, transient } = await requestAttempt(fetch, url, headers, retryNotFound);
             if (!reason) {
                 return data;
             }
             if (!retryable || retry >= RETRY_DELAYS.length) {
-                throw errorFor(endpoint, reason);
+                throw errorFor(endpoint, reason, transient ? "transient" : null);
             }
             await sleep(RETRY_DELAYS[retry]);
         }

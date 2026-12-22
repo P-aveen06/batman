@@ -447,3 +447,28 @@ test("clearStaleLocks does nothing when .git is a link or the folder is not a re
     assert.equal(await clearStaleLocks(join(root, "not-a-repository")), 0);
     assert.ok(existsSync(join(real, "index.lock")));
 });
+
+// Loopback only, and no proxy in the way: a refused connection is then the only failure.
+async function withLoopbackOnly(run) {
+    const names = Object.keys(process.env).filter((name) => /^(?:https?|all|no)_proxy$/iu.test(name));
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    for (const name of names) delete process.env[name];
+    process.env.NO_PROXY = "127.0.0.1";
+    try {
+        return await run();
+    } finally {
+        delete process.env.NO_PROXY;
+        Object.assign(process.env, saved);
+    }
+}
+
+test("a clone whose host refuses the connection is a transient failure, and a missing local repository is not", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "nightshift-git-network-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    await withLoopbackOnly(() => assert.rejects(
+        ensureClone({ repoUrl: "https://127.0.0.1:1/owner/repo.git", workspace: join(root, "clone") }),
+        { name: "GitCommandError", failureKind: "transient", source: "git" },
+    ));
+    await assert.rejects(ensureClone({ repoUrl: join(root, "missing.git"), workspace: join(root, "missing") }),
+        { name: "GitCommandError", failureKind: null, source: "git" });
+});

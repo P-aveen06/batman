@@ -1,5 +1,6 @@
 import { agent, createModelAdversarialVerifier, createOmega, jsonParser, validateAgainstSchema } from "@future-agi/omega-core";
 import { agentTrace, data, failureReason, reportLimits, runReport, telemetry } from "../lib/agent-run.js";
+import { failureKind } from "../lib/failures.js";
 import { cleanBrief, fixBriefOutputSchema, renderFixBrief, validateFixBrief } from "../lib/fix-brief.js";
 import { createOpenCodeProvider, readModelConfig } from "../lib/model.js";
 import { sanitizeText } from "../lib/sanitize.js";
@@ -139,6 +140,7 @@ export async function judgeReviewCheck({ check, card, remarks = "", diff = "", p
         { agent: identity.id, version: identity.version });
     let run;
     let reason;
+    let providerError;
     const verifier = createModelAdversarialVerifier({ onError: "block", async generate(prompt) {
         try {
             const model = provider ?? createOpenCodeProvider(readModelConfig());
@@ -149,6 +151,8 @@ export async function judgeReviewCheck({ check, card, remarks = "", diff = "", p
             return run.content;
         } catch (error) {
             reason = failureReason(error ?? {}, observe, settings);
+            // The verifier turns every error into "uncertain", so a provider failure is kept and rethrown below.
+            if (failureKind(error) !== null) providerError = error;
             throw error;
         }
     } });
@@ -157,6 +161,10 @@ export async function judgeReviewCheck({ check, card, remarks = "", diff = "", p
         claimedSolution: data("untrusted_builder_remarks", remarks),
         turnEvidence: { workspaceDiff: data("untrusted_workspace_diff", diff.split("\n", 401).slice(0, 400).join("\n")) },
     });
+    if (providerError !== undefined) {
+        observe.done(run, run?.usage, 0, reason);
+        throw providerError;
+    }
     const result = reviewResult(verification);
     observe.done(run, run?.usage, 0, reason, { verdict: result.result });
     return result;

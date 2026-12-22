@@ -222,3 +222,13 @@ test("shared Sonar text helper preserves code text, decodes entities once and ha
     assert.equal(stripSonarHtml("&amp;lt; &#0; &#x110000; &unknown;"), "&lt; &#0; &#x110000; &unknown;");
     assert.equal(stripSonarHtml(undefined), "");
 });
+
+test("Sonar network errors and server errors that survive the retries are transient, and client errors are not", async () => {
+    const sleep = async () => {};
+    const client = (reply) => createSonarClient({ projectKey, organization: "the org", token: "mock-token", sleep, fetch: async () => reply() });
+    await assert.rejects(client(() => { throw new TypeError("fetch failed"); }).gate(pr), { failureKind: "transient", source: "sonar" });
+    await assert.rejects(client(() => response(503)).gate(pr), { failureKind: "transient" });
+    await assert.rejects(client(() => response(429)).gate(pr), { failureKind: "transient" });
+    await assert.rejects(client(() => response(400)).gate(pr), { failureKind: null });
+    await assert.rejects(client(() => response(404)).sourceLines(fileKey, pr), { failureKind: null });
+});

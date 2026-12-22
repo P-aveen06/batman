@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { validateAgainstSchema } from "@future-agi/omega-core";
+import { ModelProviderHttpError, validateAgainstSchema } from "@future-agi/omega-core";
 import { errors } from "playwright";
 import { PLANNER_INSTRUCTIONS, PLANNER_VERSION, plannerOutputSchema, runPlanner } from "../agents/planner.js";
 import { renderBrief } from "../lib/brief.js";
@@ -586,4 +586,12 @@ test("a vague card can pass through needsHuman with no invented checks", async (
     assert.deepEqual(result.acceptanceChecks, []);
     assert.equal(result.plan.needsHuman.value, true);
     assert.match(result.brief, /Needs human input: Describe a checkable behavior/u);
+});
+
+test("the Planner passes a usage limit up to its step, after finishing its telemetry", async (t) => {
+    const { run, events } = await fixture(t);
+    await assert.rejects(run(script(async () => {
+        throw new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402);
+    })), { status: 402 });
+    assert.equal(events.at(-1).type, "planner_done");
 });
