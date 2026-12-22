@@ -4,32 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { COMMAND_LIMITS_MS, CommandTimeoutError, limitText, runProcess, runShell, stoppedLine } from "../lib/run-shell.js";
+import { assertProcessStopped } from "./fixtures/assert-process-stopped.js";
 
 function scratch(t) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-shell-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
-}
-
-// A zombie has exited, so only a running process counts as alive.
-function processRunning(pid) {
-    try {
-        process.kill(pid, 0);
-    } catch (error) {
-        if (error.code === "ESRCH") return false;
-        throw error;
-    }
-    if (process.platform !== "linux") return true;
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat[stat.lastIndexOf(")") + 2] !== "Z";
-}
-
-function killForCleanup(pid) {
-    try {
-        process.kill(pid, "SIGKILL");
-    } catch (error) {
-        if (error.code !== "ESRCH") throw error;
-    }
 }
 
 test("a command that ignores SIGTERM is killed with its grandchild at the limit, and the call returns", async (t) => {
@@ -41,7 +21,7 @@ test("a command that ignores SIGTERM is killed with its grandchild at the limit,
     assert.equal(result.timedOut, true);
     assert.equal(result.signal, "SIGKILL");
     assert.ok(performance.now() - started < 5_000, "the call waited for more than the kill grace");
-    assert.equal(processRunning(Number(readFileSync(pidFile, "utf8"))), false);
+    await assertProcessStopped(Number(readFileSync(pidFile, "utf8")));
 });
 
 test("a command that exits and leaves a background child has that child killed", async (t) => {
@@ -49,7 +29,7 @@ test("a command that exits and leaves a background child has that child killed",
     const result = await runShell(`sleep 60 & echo $! > ${pidFile}`, { cwd: tmpdir(), timeoutMs: 5_000 });
     assert.equal(result.code, 0);
     assert.equal(result.timedOut, false);
-    assert.equal(processRunning(Number(readFileSync(pidFile, "utf8"))), false);
+    await assertProcessStopped(Number(readFileSync(pidFile, "utf8")));
 });
 
 // A leader that starts a grandchild with `detached`: spawn returns only once the grandchild has its own session, so the

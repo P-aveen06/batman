@@ -9,6 +9,7 @@ import {
     trackedRemoteSha,
 } from "../lib/git.js";
 import { createRunLog } from "../lib/run-log.js";
+import { assertProcessStopped } from "./fixtures/assert-process-stopped.js";
 
 const TOKEN = "fixture-ghp-deliberately-not-real-129ff6";
 const BRANCH = "agent/task-42";
@@ -390,7 +391,7 @@ test("a Git inspection that hangs is stopped at its limit, and its process does 
     stubGit(t, root, `echo $$ > '${pidFile}'\nexec sleep 300`);
     await assert.rejects(gitIn(workspace, ["log", "-1"], { timeoutMs: 200 }),
         { name: "CommandTimeoutError", message: "Git inspection was stopped after 200 ms" });
-    assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" });
+    await assertProcessStopped(Number(readFileSync(pidFile, "utf8")));
 });
 
 test("a Git inspection whose output passes the 16 MiB cap is stopped and fails without an exit status", async (t) => {
