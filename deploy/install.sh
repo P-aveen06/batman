@@ -76,13 +76,16 @@ if [[ -e /etc/nightshift || -L /etc/nightshift ]]; then
         die 'Expected a root:root directory without group or other write permission: /etc/nightshift'
     fi
 fi
-for env_file in /etc/nightshift/{opencode,github,sonar,harness}.env; do
+for env_file in /etc/nightshift/{opencode,github,sonar,harness}.env /etc/nightshift/projects.json; do
     if [[ ! -e "$env_file" && ! -L "$env_file" ]]; then
         printf 'Warning: missing %s\n' "$env_file" >&2
     elif [[ ! -f "$env_file" || -L "$env_file" || $(stat -c '%a:%U:%G' -- "$env_file") != '600:root:root' ]]; then
         die "Expected a regular root:root file with mode 0600: $env_file"
     fi
 done
+if [[ -f /etc/nightshift/projects.json ]] && ! "$node_path" "$deploy_dir/harness/lib/check-projects.js" /etc/nightshift/projects.json; then
+    die 'Fix /etc/nightshift/projects.json, then run the installer again.'
+fi
 
 step 'Validate and install the sudoers drop-in'
 tmp_dir=$(mktemp -d)

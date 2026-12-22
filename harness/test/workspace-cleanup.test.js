@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { installDependencies } from "../lib/install-dependencies.js";
-import { cardStopped, removeDependencies, sweepWorkspaces } from "../lib/workspace-cleanup.js";
+import { cardStopped, cleanWorkspace, removeDependencies, sweepWorkspaces } from "../lib/workspace-cleanup.js";
 import { assertWritableForInstall } from "../lib/workspace-permissions.js";
 
 const SKIP_AS_ROOT = "root ignores directory permissions";
@@ -319,4 +319,19 @@ test("sweepWorkspaces stops between cards once shutdown is signalled", async (t)
         cards: [{ id: 1, column: "build", run_status: "needs_you" }], dataDir, signal: controller.signal, log: recorder(), secrets: [],
     });
     assert.equal(present(join(dataDir, "workspaces", "card-1", "node_modules")), true);
+});
+
+test("a clean-up that belongs to a project tags its info and warn lines with the project", async (t) => {
+    const dataDir = scratch(t);
+    const workspace = (id) => join(dataDir, "workspaces", `card-${id}`);
+    installModules(workspace(1));
+    installModules(workspace(2));
+    // A directory where the install stamp belongs makes card 2 fail before anything is deleted.
+    mkdirSync(join(workspace(2), ".nightshift", "install.sha"), { recursive: true });
+    const log = recorder();
+    const options = { dataDir, reason: "startup_sweep", log, secrets: [] };
+    await cleanWorkspace({ ...options, card: 1, project: "alpha" });
+    await cleanWorkspace({ ...options, card: 2, project: "alpha" });
+    assert.deepEqual(log.events.map(({ level, card, project }) => [level, card, project]), [["info", 1, "alpha"], ["warn", 2, "alpha"]]);
+    assert.equal(present(join(workspace(1), "node_modules")), false);
 });

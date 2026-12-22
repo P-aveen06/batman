@@ -12,6 +12,8 @@ EnvironmentFile=/etc/nightshift/opencode.env
 EnvironmentFile=/etc/nightshift/github.env
 EnvironmentFile=/etc/nightshift/sonar.env
 EnvironmentFile=/etc/nightshift/harness.env
+# /etc/nightshift is root-only, so systemd hands the service a readable copy.
+LoadCredential=projects.json:/etc/nightshift/projects.json
 Environment=HARNESS_DATA_DIR=/var/lib/nightshift
 Environment=OMEGA_TRACE_FILE=/var/lib/nightshift/state/logs/omega-trace.json
 Environment=TIRION_RUN_AS=tirion

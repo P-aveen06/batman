@@ -93,12 +93,14 @@ export async function removeDependencies(workspace) {
     return removed;
 }
 
-export async function cleanWorkspace({ card, dataDir, reason, log, secrets }) {
+export async function cleanWorkspace({ card, project, dataDir, reason, log, secrets }) {
+    // A sweep passes no project, and its lines carry no project field.
+    const fields = project === undefined ? { card } : { card, project };
     try {
         const removed = await removeDependencies(workspacePath(dataDir, card));
-        if (removed) log.info("workspace_cleanup", { card, details: { removed, reason } });
+        if (removed) log.info("workspace_cleanup", { ...fields, details: { removed, reason } });
     } catch (error) {
-        log.warn("workspace_cleanup", { card, details: { reason, error: safeError(error, secrets) } });
+        log.warn("workspace_cleanup", { ...fields, details: { reason, error: safeError(error, secrets) } });
     }
 }
 

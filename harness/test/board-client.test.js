@@ -122,3 +122,10 @@ test("exhausted transport and server retries throw sanitized errors", async () =
     await assert.rejects(board.claim("holder"), { name: "BoardError", status: 501, message: "Board HTTP 501: Server error" });
     assert.deepEqual(delays, [17, 17]);
 });
+
+test("claim sends the project ids only when they are given", async () => {
+    const { board, requests } = mock([new Response(null, { status: 204 }), new Response(null, { status: 204 })]);
+    assert.equal(await board.claim("holder", ["alpha", "beta"]), null);
+    assert.equal(await board.claim("holder", null), null);
+    assert.deepEqual(requests.map((request) => JSON.parse(request.body)), [{ holder: "holder", projects: ["alpha", "beta"] }, { holder: "holder" }]);
+});

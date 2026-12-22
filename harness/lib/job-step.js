@@ -38,8 +38,8 @@ function io(ctx, config, clean) {
 function stepRuntime(ctx, config, step) {
     const secrets = [config.token, config.githubToken, config.sonar?.token, ...environmentSecrets(), ...(ctx.secrets ?? [])];
     const clean = (value) => scrub(value, secrets);
-    const { card, job, attempt } = ctx;
-    const log = scopedLog(ctx.log, { card, job, attempt, step }, clean);
+    const { card, project, job, attempt } = ctx;
+    const log = scopedLog(ctx.log, { card, project, job, attempt, step }, clean);
     const usage = emptyTokens();
     const agents = [];
     const errorText = (error) => safeError(error, secrets);

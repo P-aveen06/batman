@@ -17,6 +17,8 @@ On the GCP Debian/Ubuntu VM, systemd runs `/opt/batman/harness/dispatcher.js` as
 | `/etc/nightshift/sonar.env` | `SONAR_TOKEN`, `SONAR_ORGANIZATION`, `SONAR_PROJECT_KEY` |
 | `/etc/nightshift/harness.env` | `BOARD_URL`, `HARNESS_TOKEN`, `HOLDER`, `HARNESS_REPO_URL` |
 
+`/etc/nightshift/projects.json` lists the repos the harness works on, one entry per project. Create it the same way, as `root:root` with mode `0600`, starting from `deploy/projects.example.json`. It holds no secrets: repo URLs, Sonar project keys, and app commands only. systemd needs it at start, because the unit loads it with `LoadCredential`, and the service reads that copy. Each project `id` must match the project id the board uses. Without the file, the harness works on `HARNESS_REPO_URL` alone, as before.
+
 ## Install
 
 On the VM, from a trusted checkout, run:
@@ -37,7 +39,7 @@ sudo systemctl stop nightshift-harness
 sudo systemctl restart nightshift-harness
 ```
 
-Before claiming work and then every hour (`HEALTH_INTERVAL_MS` in `harness.env`), the harness checks Sonar authentication, GitHub push permission for `HARNESS_REPO_URL`, and OpenCode authentication via the Console model list. The OpenCode key must be able to list models. When a check fails, the harness stops claiming new cards, posts a board banner, and rechecks every five minutes. An active card is not interrupted. The board Worker and its `0002_harness_health.sql` D1 migration must be deployed for the banner to work. Apply `0003_needs_you_reason.sql` before deploying the board Worker that displays failure reasons.
+Before claiming work and then every hour (`HEALTH_INTERVAL_MS` in `harness.env`), the harness checks Sonar authentication, OpenCode authentication via the Console model list, and GitHub push permission for each project's repo (`HARNESS_REPO_URL` when there is no projects file). The OpenCode key must be able to list models. When the Sonar or OpenCode check fails, the harness stops claiming new cards. When a project's GitHub check fails, it stops claiming that project's cards and keeps claiming the others. It posts a board banner and rechecks every five minutes. An active card is not interrupted. The board Worker and its `0002_harness_health.sql` D1 migration must be deployed for the banner to work. Apply `0003_needs_you_reason.sql` before deploying the board Worker that displays failure reasons.
 
 On stop or restart, systemd sends `SIGTERM` to all processes in the service's cgroup. The dispatcher stops claiming work and has up to 10 minutes for the current step to finish or unwind; cancellable work can stop sooner. After the timeout systemd kills any remaining service processes. The next start adopts the saved lease if it is still valid and resumes from the journal.
 
@@ -49,7 +51,7 @@ Git's ownership check is separate from group permissions. If Tirion needs to run
 
 Under `/var/lib/nightshift`:
 
-- `state/run-log.jsonl`: one JSON object per event, with `ts`, `level`, `event`, `sha`, and `pid`. Depending on the event it also includes `card`, `job`, `attempt`, `step`, `duration_ms`, `tokens` (`in`, `out`, `cached`, `reasoning`), `model`, and `details`. The `sha` can be `unknown` because the deploy sync excludes `.git`.
+- `state/run-log.jsonl`: one JSON object per event, with `ts`, `level`, `event`, `sha`, and `pid`. Depending on the event it also includes `card`, `project` (the card's project id, for a card of a project), `job`, `attempt`, `step`, `duration_ms`, `tokens` (`in`, `out`, `cached`, `reasoning`), `model`, and `details`. The `sha` can be `unknown` because the deploy sync excludes `.git`.
 - `state/current.json` and `state/harness.pid`: saved lease/attempt and dispatcher lock, respectively; present while needed.
 - `state/journal/`, `state/attempts/`, and `state/artifacts/`: per-card workflow journals, attempt manifests, and step outputs.
 - `workspaces/card-<id>/`: per-card working checkout; `.nightshift/` within it holds Tirion results and harness diagnostics.

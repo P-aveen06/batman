@@ -15,6 +15,7 @@ import { STEPS as validationSteps } from "../jobs/validation.js";
 import { createBoardClient, LeaseLostError } from "../lib/board-client.js";
 import { readHarnessConfig } from "../lib/config.js";
 import { createHealthCheck } from "../lib/health.js";
+import { readProjects } from "../lib/projects.js";
 import { loggedStep, withRunContext } from "../lib/run-context.js";
 import { createRunLog } from "../lib/run-log.js";
 import { createState, stepsFingerprint } from "../lib/state.js";
@@ -55,13 +56,14 @@ function routeBoard(fake, req, res, body) {
     if (req.url === "/api/harness/health") return healthReply(fake, req, res, body);
     if (req.url === "/api/harness/claim") {
         fake.claims++;
+        fake.claimBodies.push(body);
         if (!fake.queued) return reply(res, 204);
         fake.queued = false;
         fake.lease = {
             task_id: task.id, job: fake.job, holder: body.holder, epoch_id: `epoch-${++fake.epochs}`,
             expires_at: new Date(Date.now() + 60_000).toISOString(),
         };
-        return reply(res, 200, { task, lease: fake.lease });
+        return reply(res, 200, { task, lease: fake.lease, project: fake.project, module: fake.module });
     }
     const route = req.url.split("/").at(-1);
     if (!req.url.startsWith(`/api/harness/tasks/${task.id}/`)) return reply(res, 404, {});
@@ -90,7 +92,7 @@ function routeBoard(fake, req, res, body) {
 async function setup(t, overrides = {}, mirror) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-dispatcher-"));
     const fake = { job: "build", queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [],
-        faults: new Map(), claims: 0, healthReports: [], calls: [], tasks: {} };
+        faults: new Map(), claims: 0, claimBodies: [], healthReports: [], calls: [], tasks: {} };
     const server = createServer(async (req, res) => {
         let text = "";
         for await (const chunk of req) text += chunk;
@@ -807,4 +809,214 @@ test("a failed startup sweep logs a warning and the harness still starts and cla
     const warning = h.logs().find(({ event }) => event === "workspace_cleanup");
     assert.equal(warning.level, "warn");
     assert.equal(warning.details.reason, "startup_sweep");
+});
+
+// Two projects, each with its own repo, Sonar project and app commands.
+const PROJECTS = [
+    { id: "alpha", repoUrl: "https://github.com/owner/alpha", sonarProjectKey: "owner_alpha", app: { testCmd: "npm run test:alpha" } },
+    { id: "beta", repoUrl: "https://github.com/owner/beta", sonarProjectKey: "owner_beta", app: { testCmd: "npm run test:beta", readyPath: "/beta" } },
+];
+
+function projectsOf(h, list = PROJECTS) {
+    const file = join(h.dir, "projects.json");
+    writeFileSync(file, JSON.stringify({ projects: list }));
+    return readProjects(h.config, { HARNESS_PROJECTS_FILE: file });
+}
+
+// A dispatcher whose fake build job records the config and the input it is given.
+function projectDispatcher(h, { projects, checkHealth = async () => [] }) {
+    const configs = [];
+    const inputs = [];
+    const build = JOBS.build;
+    const jobs = { build: { ...build, create(args) {
+        configs.push(args.config);
+        const workflow = build.create(args);
+        return { invoke(input, options) { inputs.push(input); return workflow.invoke(input, options); } };
+    } } };
+    return { dispatcher: createDispatcher({ ...h, jobs, projects, checkHealth }), configs, inputs };
+}
+
+test("a claim sends the project ids when there is a projects file, and no list when there is none", async (t) => {
+    const h = await setup(t);
+    await projectDispatcher(h, { projects: projectsOf(h) }).dispatcher.runOnce();
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    assert.deepEqual(h.fake.claimBodies, [
+        { holder: "test-harness", projects: ["alpha", "beta"] },
+        { holder: "test-harness" },
+    ]);
+});
+
+test("an old board's card runs with the base config when there is no projects file", async (t) => {
+    const h = await setup(t);
+    const { dispatcher, configs } = projectDispatcher(h, { projects: readProjects(h.config, {}) });
+    await dispatcher.runOnce();
+    assert.equal(configs[0], h.config);
+    assert.deepEqual(h.fake.claimBodies, [{ holder: "test-harness" }]);
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+});
+
+test("an old board's card runs with the project whose repo is the env repo, when the file lists one", async (t) => {
+    const h = await setup(t, { HARNESS_REPO_URL: "https://github.com/owner/alpha" });
+    const { dispatcher, configs } = projectDispatcher(h, { projects: projectsOf(h) });
+    await dispatcher.runOnce();
+    assert.equal(configs[0].project, "alpha");
+    assert.equal(configs[0].projectIsBase, true);
+    assert.deepEqual(h.fake.claimBodies, [{ holder: "test-harness", projects: ["alpha", "beta"] }]);
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+});
+
+test("a card of project B runs with B's repo, Sonar and app settings, and resumes with B after a restart", async (t) => {
+    const h = await setup(t);
+    const projects = projectsOf(h);
+    h.fake.project = { id: "beta", repo: "owner/beta" };
+    const release = gateStep(h);
+    t.after(release);
+    const first = projectDispatcher(h, { projects });
+    const started = first.dispatcher.start();
+    await until(() => h.trace().includes("start 02-two"));
+    const stopped = first.dispatcher.stop();
+    release();
+    await stopped;
+    await started;
+    assert.equal(h.state.readCurrent().project, "beta");
+    assert.equal(first.configs.length, 1);
+    const [config] = first.configs;
+    assert.deepEqual([config.project, config.repo, config.sonar.projectKey], ["beta", "owner/beta", "owner_beta"]);
+    assert.deepEqual([config.app.testCmd, config.app.readyPath], ["npm run test:beta", "/beta"]);
+
+    const second = projectDispatcher(h, { projects });
+    await second.dispatcher.runOnce();
+    assert.equal(second.configs[0].project, "beta");
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+    assert.ok(h.logs().filter(({ card }) => card === task.id).every(({ project }) => project === "beta"));
+});
+
+test("a current.json from before projects resumes on the base config, even when the file lists projects", async (t) => {
+    const h = await setup(t);
+    const projects = projectsOf(h);
+    h.fake.project = { id: "beta", repo: "owner/beta" };
+    const release = gateStep(h);
+    t.after(release);
+    const first = projectDispatcher(h, { projects });
+    const started = first.dispatcher.start();
+    await until(() => h.trace().includes("start 02-two"));
+    const stopped = first.dispatcher.stop();
+    release();
+    await stopped;
+    await started;
+    const old = h.state.readCurrent();
+    delete old.project;
+    delete old.projectRepo;
+    delete old.module;
+    h.state.writeCurrent(old);
+    const second = projectDispatcher(h, { projects });
+    await second.dispatcher.runOnce();
+    assert.equal(second.configs[0], h.config);
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+});
+
+test("the card's board module reaches the job as its title, goal and criteria, and the input carries the whole module", async (t) => {
+    const h = await setup(t);
+    const module = { title: "Module", goal: "Ship it", acceptance_criteria: ["one"], sibling_tasks: [{ id: 9, title: "Sibling" }] };
+    h.fake.module = module;
+    const { dispatcher, inputs } = projectDispatcher(h, { projects: readProjects(h.config, {}) });
+    await dispatcher.runOnce();
+    assert.deepEqual(inputs[0].card.module, { title: "Module", goal: "Ship it", acceptance_criteria: ["one"] });
+    assert.deepEqual(inputs[0].module, module);
+    assert.equal(inputs[0].card.id, task.id);
+});
+
+test("a card without a board module gets no module", async (t) => {
+    const h = await setup(t);
+    const { dispatcher, inputs } = projectDispatcher(h, { projects: readProjects(h.config, {}) });
+    await dispatcher.runOnce();
+    assert.equal(inputs[0].module, null);
+    assert.ok(!Object.hasOwn(inputs[0].card, "module"));
+});
+
+test("an unhealthy project is left out of the claim, and the other projects still claim", async (t) => {
+    const h = await setup(t);
+    h.fake.queued = false;
+    const failures = [{ service: "github", status: 403, project: "beta" }];
+    const { dispatcher } = projectDispatcher(h, { projects: projectsOf(h), checkHealth: async () => failures });
+    const started = dispatcher.start();
+    try {
+        await until(() => h.fake.claimBodies.length > 0 && h.fake.healthReports.length > 0);
+    } finally {
+        await dispatcher.stop();
+        await started;
+    }
+    for (const body of h.fake.claimBodies) assert.deepEqual(body.projects, ["alpha"]);
+    assert.deepEqual(h.fake.healthReports.at(-1), { healthy: false, failures });
+});
+
+test("no project is claimed when every project is unhealthy", async (t) => {
+    const h = await setup(t);
+    h.fake.queued = false;
+    const failures = [{ service: "github", status: 403, project: "alpha" }, { service: "github", status: 404, project: "beta" }];
+    const { dispatcher } = projectDispatcher(h, { projects: projectsOf(h), checkHealth: async () => failures });
+    const started = dispatcher.start();
+    try {
+        await until(() => h.fake.healthReports.length > 0);
+        await delay(30);
+    } finally {
+        await dispatcher.stop();
+        await started;
+    }
+    assert.deepEqual(h.fake.claimBodies, []);
+});
+
+test("no project is claimed when a failure is shared by all projects", async (t) => {
+    const h = await setup(t);
+    h.fake.queued = false;
+    const failures = [{ service: "sonar", status: 401 }];
+    const { dispatcher } = projectDispatcher(h, { projects: projectsOf(h), checkHealth: async () => failures });
+    const started = dispatcher.start();
+    try {
+        await until(() => h.fake.healthReports.length > 0);
+        await delay(30);
+    } finally {
+        await dispatcher.stop();
+        await started;
+    }
+    assert.deepEqual(h.fake.claimBodies, []);
+    assert.deepEqual(h.fake.healthReports.at(-1), { healthy: false, failures });
+});
+
+// The card's workspace is removed first, so a workspace made by the run shows up.
+async function blockedCard(t, project) {
+    const h = await setup(t);
+    const projects = projectsOf(h);
+    rmSync(h.workspace, { recursive: true, force: true });
+    h.fake.project = project;
+    const { dispatcher, configs } = projectDispatcher(h, { projects });
+    await dispatcher.runOnce();
+    return { h, configs };
+}
+
+test("a card of a project missing from the file fails with a repo_setup blocker, before any workspace or job work", async (t) => {
+    const { h, configs } = await blockedCard(t, { id: "gamma", repo: "owner/gamma" });
+    assert.deepEqual(configs, []);
+    assert.equal(existsSync(h.workspace), false);
+    assert.deepEqual(h.trace(), []);
+    assert.equal(h.state.readManifest(task.id, "build-1").jobVersion, undefined);
+    const [body] = h.fake.resultRequests;
+    assert.equal(body.outcome, "failed");
+    assert.equal(body.job, "build");
+    assert.equal(body.remarks, `This card's project "gamma" is not set up on the harness. Add it to projects.json, then run the card again.`);
+    assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-0:failed"]]);
+    assert.equal(h.state.readCurrent(), null);
+});
+
+test("a card whose repo differs from its project's repo fails with a repo_setup blocker, before any workspace or job work", async (t) => {
+    const { h, configs } = await blockedCard(t, { id: "beta", repo: "owner/elsewhere" });
+    assert.deepEqual(configs, []);
+    assert.equal(existsSync(h.workspace), false);
+    assert.deepEqual(h.trace(), []);
+    const [body] = h.fake.resultRequests;
+    assert.equal(body.remarks, `The board and the harness disagree about the repo of project "beta". Fix the project's repo, then run the card again.`);
+    assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-0:failed"]]);
 });

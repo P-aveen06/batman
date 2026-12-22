@@ -21,8 +21,8 @@ export function loggedStep(name, fn, options) {
         const { attempts } = runs.getStore();
         const stepAttempt = (attempts.get(name) ?? 0) + 1;
         attempts.set(name, stepAttempt);
-        const { card, job, attempt, log } = ctx;
-        const fields = { card, job, attempt, step: name };
+        const { card, project, job, attempt, log } = ctx;
+        const fields = { card, project, job, attempt, step: name };
         const started = performance.now();
         log.info("step_started", { ...fields, details: { stepAttempt } });
         let value;

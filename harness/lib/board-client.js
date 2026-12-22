@@ -91,7 +91,7 @@ export function createBoardClient({
     const task = (id, epoch, route, body) => post(`/tasks/${encodeURIComponent(id)}/${route}`, body, epoch);
     return {
         tasks,
-        claim: (holder) => post("/claim", { holder }),
+        claim: (holder, projects) => post("/claim", projects === undefined || projects === null ? { holder } : { holder, projects }),
         health: (body, signal) => post("/health", body, undefined, signal),
         heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}),
         result: (id, epoch, body) => task(id, epoch, "result", body),

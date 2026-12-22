@@ -63,7 +63,7 @@ export function appEnv(dataDir, env = process.env) {
     return { ...app, npm_config_cache: cache, npm_config_logs_dir: logs };
 }
 
-function repoName(repoUrl) {
+export function repoName(repoUrl) {
     const parts = repoUrl.replace(/(?<!\/)\/+$/u, "").replace(/\.git$/u, "").split("/");
     return parts.slice(-2).join("/");
 }
@@ -81,13 +81,13 @@ function readApp(env) {
 // The same rules as `git check-ref-format refs/heads/<name>`; Git re-checks every branch name it is given at run time.
 const INVALID_REF_CHARS = /[\u0000-\u0020\u007f~^:?*\[\\]/u;
 
-function validBranchName(value) {
+export function validBranchName(value) {
     return value.length > 0 && !INVALID_REF_CHARS.test(value) && !value.includes("..") && !value.includes("@{") &&
         value !== "@" && !value.includes("//") && !value.endsWith("/") && !value.endsWith(".") &&
         value.split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
-function branchName(value, name) {
+export function branchName(value, name) {
     if (!value.startsWith("agent/")) throw new Error(`${name} must start with agent/`);
     if (!validBranchName(value)) throw new Error(`${name} must be a valid Git branch`);
     return value;

@@ -56,13 +56,20 @@ async function mergeCard(run, github, config, card, { number }) {
 
 const cell = (text) => String(text ?? "").replace(/[|\r\n]+/gu, " ").trim();
 
-// Board tasks, or null when the board cannot be reached. Board data is supplementary to the PR facts.
+// A card from an old board has no project_id. It belongs to the project whose repo is the env repo.
+function belongsToProject(config, task) {
+    if (task.project_id === undefined || task.project_id === null) return config.projectIsBase !== false;
+    return task.project_id === config.project;
+}
+
+// Board tasks of this project, or null when the board cannot be reached. Board data is supplementary to the PR facts.
 async function boardTasks(config) {
     try {
         const response = await fetch(`${config.boardUrl}/api/tasks`, { redirect: "error" });
         if (!response.ok) return null;
         const columns = await response.json();
-        return Object.values(columns ?? {}).flat().filter((task) => task && typeof task === "object");
+        return Object.values(columns ?? {}).flat()
+            .filter((task) => task && typeof task === "object" && belongsToProject(config, task));
     } catch {
         return null;
     }

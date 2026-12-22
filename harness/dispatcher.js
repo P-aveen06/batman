@@ -5,6 +5,7 @@ import { loadJobs } from "./jobs/index.js";
 import { createBoardClient, idempotencyKey, LeaseLostError } from "./lib/board-client.js";
 import { environmentSecrets, readHarnessConfig, safeError, safeText } from "./lib/config.js";
 import { createHealthCheck, monitorHealth } from "./lib/health.js";
+import { assertProjectRepo, ProjectMismatchError, readProjects, UnknownProjectError } from "./lib/projects.js";
 import { runContext, withRunContext } from "./lib/run-context.js";
 import { createRunLog, harnessSha } from "./lib/run-log.js";
 import { createState, stepsFingerprint } from "./lib/state.js";
@@ -17,19 +18,28 @@ const missingJob = {
     create() { throw new Error("No job registered for this claim"); },
 };
 
-function snapshot(task, lease, clock) {
+function snapshot({ task, lease, project, module }, clock) {
     return {
         card: task.id, job: lease.job, attempt: task.attempt, threadId: `${lease.job}-${task.attempt}`,
         leaseEpoch: lease.epoch_id, holder: lease.holder, pid: process.pid, startedAt: new Date(clock.now()).toISOString(),
         task, lease, registering: true,
+        project: project?.id ?? null, projectRepo: project?.repo ?? null, module: module ?? null,
     };
 }
 
+// The projects one claim may take: undefined claims nothing, null is the plain claim of a harness without a projects file.
+function claimScope({ all, failed }, ids) {
+    if (!all) return undefined;
+    if (ids === null) return null;
+    const open = ids.filter((id) => !failed.includes(id));
+    return open.length ? open : undefined;
+}
+
 function newRun({ current, board, state, log, shutdown, secrets }) {
-    const { card, job, attempt, threadId, leaseEpoch } = current;
+    const { card, job, attempt, threadId, leaseEpoch, project } = current;
     const hold = new AbortController();
     const lease = new AbortController();
-    const fields = { card, job, attempt };
+    const fields = { card, job, attempt, project };
     return {
         ctx: {
             ...fields, threadId, leaseEpoch, leaseSignal: lease.signal, holdSignal: hold.signal,
@@ -158,16 +168,24 @@ function logReplays(run, records) {
     }
 }
 
-async function invokeJob(run, job) {
+// The job's card carries only the board module's title, goal and acceptance criteria, not its sibling tasks.
+function cardFor({ task, module }, ctx) {
+    const card = task ?? { id: ctx.card, attempt: ctx.attempt };
+    if (!module) return card;
+    const { title, goal, acceptance_criteria: criteria } = module;
+    return { ...card, module: { title, goal, acceptance_criteria: criteria } };
+}
+
+async function invokeJob(run, job, config) {
     const { ctx, current, signal } = run;
     signal.throwIfAborted();
     const journal = ctx.state.journalFor(ctx.card);
-    const workflow = job.create({ journal });
+    const workflow = job.create({ journal, config });
     const records = await journal.list({ taskId: ctx.job, epochId: ctx.threadId });
     logReplays(run, records);
-    const task = current.task ?? { id: ctx.card, attempt: ctx.attempt };
     const lease = current.lease ?? { task_id: ctx.card, job: ctx.job, epoch_id: ctx.leaseEpoch, holder: current.holder };
-    const result = await workflow.invoke({ card: task, lease, threadId: ctx.threadId }, { threadId: ctx.threadId, signal });
+    const input = { card: cardFor(current, ctx), lease, threadId: ctx.threadId, module: current.module ?? null };
+    const result = await workflow.invoke(input, { threadId: ctx.threadId, signal });
     if (!finalOutcomes.includes(result?.outcome)) throw new Error("Invalid job outcome");
     const { outcome, remarks, branch, pr_url, pr_number } = result;
     const clean = (text) => typeof text === "string" ? safeText(text, ctx.secrets) : undefined;
@@ -175,9 +193,9 @@ async function invokeJob(run, job) {
     return { outcome, remarks: message, branch: clean(branch), pr_url: clean(pr_url), pr_number };
 }
 
-async function jobResult(run, job) {
+async function jobResult(run, job, config) {
     try {
-        return await invokeJob(run, job);
+        return await invokeJob(run, job, config);
     } catch (error) {
         if (error instanceof LeaseLostError) run.loseLease();
         if (run.signal.reason === "hold") return { outcome: "paused" };
@@ -199,7 +217,7 @@ async function runCard(run, job, settings, holdStatus) {
     try {
         if (holdStatus) run.observe(holdStatus);
         else ctx.log.info("claim", fields);
-        body = await prepareResult(run, job);
+        body = await prepareResult(run, job, settings);
     } finally {
         // The result POST checks the lease epoch and may release the lease before its acknowledgment arrives.
         stopBeating();
@@ -207,23 +225,52 @@ async function runCard(run, job, settings, holdStatus) {
     await reportResult(run, body, settings);
 }
 
-async function prepareResult(run, job) {
-    const { ctx, current } = run;
-    if (current.pendingResult) return current.pendingResult;
-    ctx.workspace = ctx.state.workspaceFor(ctx.card);
-    await prepareThread(run, job);
-    const result = await jobResult(run, job);
+const unknownProjectSentence = (id) =>
+    `This card's project "${id}" is not set up on the harness. Add it to projects.json, then run the card again.`;
+const mismatchSentence = (id) =>
+    `The board and the harness disagree about the repo of project "${id}". Fix the project's repo, then run the card again.`;
+
+function repoSetup(sentence, secrets) {
+    const remarks = safeText(sentence, secrets);
+    return { outcome: "failed", remarks, blocker: { code: "repo_setup", detail: remarks } };
+}
+
+// Runs before any workspace or git work, so a card can never run in another project's repo.
+function resolveProject(projects, current, secrets) {
+    try {
+        const config = projects.configFor(current.project);
+        assertProjectRepo(config, current.projectRepo);
+        return { config };
+    } catch (error) {
+        if (error instanceof UnknownProjectError) return { blocked: repoSetup(unknownProjectSentence(current.project), secrets) };
+        if (error instanceof ProjectMismatchError) return { blocked: repoSetup(mismatchSentence(current.project), secrets) };
+        throw error;
+    }
+}
+
+function resultBody(ctx, current, result) {
     const key = idempotencyKey({
-        card: ctx.card, threadId: ctx.threadId, step: `result-${current.invocation}`, kind: result.outcome,
+        card: ctx.card, threadId: ctx.threadId, step: `result-${current.invocation ?? 0}`, kind: result.outcome,
     });
     return { ...result, job: ctx.job, idempotency_key: key };
+}
+
+async function prepareResult(run, job, settings) {
+    const { ctx, current } = run;
+    if (current.pendingResult) return current.pendingResult;
+    const project = resolveProject(settings.projects, current, ctx.secrets);
+    if (project.blocked) return resultBody(ctx, current, project.blocked);
+    ctx.workspace = ctx.state.workspaceFor(ctx.card);
+    await prepareThread(run, job);
+    const result = await jobResult(run, job, project.config);
+    return resultBody(ctx, current, result);
 }
 
 async function cleanStoppedWorkspace(run, body, saved, { dataDir }) {
     const { ctx } = run;
     const to = saved?.details?.to;
     if (!cardStopped({ job: body.job, outcome: body.outcome, to, held: ctx.holdSignal.aborted })) return;
-    await cleanWorkspace({ card: ctx.card, dataDir, reason: "card_stopped", log: ctx.log, secrets: ctx.secrets });
+    await cleanWorkspace({ card: ctx.card, project: ctx.project, dataDir, reason: "card_stopped", log: ctx.log, secrets: ctx.secrets });
 }
 
 async function reportResult(run, body, settings) {
@@ -264,18 +311,19 @@ function waitForClaim(ms, timers, signal) {
 }
 
 export function createDispatcher({
-    config, board, jobs, state, log, clock = Date, timers = globalThis, checkHealth = createHealthCheck(config),
+    config, board, jobs, state, log, clock = Date, timers = globalThis, projects = readProjects(config),
+    checkHealth = createHealthCheck(config, { projects }),
 }) {
     const { holder, intervals } = config;
     const shutdownController = new AbortController();
     const shutdown = shutdownController.signal;
     const secrets = [config.token, ...environmentSecrets()];
-    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir };
+    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects };
     let idleSince;
     let active;
     let lifetime;
     let stopReason;
-    let canClaim = true;
+    let claimable = { all: true, failed: [] };
 
     async function adopt(run) {
         const { fields, ctx } = run;
@@ -330,11 +378,13 @@ export function createDispatcher({
             const run = wrap(open);
             if (await withRunContext(run.ctx, () => adopt(run))) return;
         }
-        if (shutdown.aborted || !canClaim) return;
-        const claimed = await board.claim(holder);
+        if (shutdown.aborted) return;
+        const scope = claimScope(claimable, projects.ids);
+        if (scope === undefined) return;
+        const claimed = await board.claim(holder, scope);
         if (!claimed) return trackIdle();
         idleSince = undefined;
-        const current = snapshot(claimed.task, claimed.lease, clock);
+        const current = snapshot(claimed, clock);
         state.writeCurrent(current);
         if (shutdown.aborted) return;
         const run = wrap(current);
@@ -363,11 +413,11 @@ export function createDispatcher({
         state.acquireLock();
         try {
             log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
-            canClaim = false;
+            claimable = { all: false, failed: [] };
             await sweepStartup();
             const health = monitorHealth({
                 check: checkHealth, report: board.health, log, intervalMs: intervals.healthMs, wait, signal: shutdown,
-                setHealthy: (healthy) => { canClaim = healthy; },
+                setHealthy: (next) => { claimable = next; },
             }).catch((error) => { if (!shutdown.aborted) throw error; });
             const claims = claimLoop();
             try {

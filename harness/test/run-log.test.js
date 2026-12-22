@@ -73,3 +73,29 @@ test("resolves checkout SHA and safely falls back outside a repository", async (
     assert.equal(await harnessSha(dir), "unknown");
     assert.throws(() => runContext(), /No active harness run/u);
 });
+
+test("tags a card's log line with its project right after the card, and leaves the project out when there is none", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "nightshift-log-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, "run-log.jsonl");
+    const log = createRunLog({ file, sha: "test-sha", pid: 1 });
+    log.info("claim", { card: 42, project: "alpha", job: "build" });
+    log.info("claim", { card: 43, project: null, job: "build" });
+    const [tagged, untagged] = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(Object.keys(tagged).slice(3, 6), ["card", "project", "job"]);
+    assert.equal(tagged.project, "alpha");
+    assert.equal(untagged.card, 43);
+    assert.ok(!Object.hasOwn(untagged, "project"));
+});
+
+test("a mirror failure line keeps the card's project", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "nightshift-log-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, "run-log.jsonl");
+    const log = createRunLog({ file, sha: "test-sha", pid: 1, mirror: () => Promise.reject(new Error("offline")) });
+    log.info("claim", { card: 42, project: "alpha" });
+    await flush();
+    const [, warning] = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual([warning.event, warning.level, warning.card, warning.project], ["claim", "warn", 42, "alpha"]);
+    assert.deepEqual(warning.details, { reason: "mirror_failed" });
+});

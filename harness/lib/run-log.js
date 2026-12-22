@@ -27,13 +27,15 @@ function safeDetails(value, secrets) {
 }
 
 function toLine(entry, sha, pid, secrets) {
-    const { level = "info", event, card, job, attempt, step, duration_ms, tokens, model, details } = entry;
+    const { level = "info", event, card, project, job, attempt, step, duration_ms, tokens, model, details } = entry;
     if (!RUN_EVENTS.includes(event)) throw new Error("Unknown run event");
     if (!LEVELS.has(level)) throw new Error("Unknown run log level");
     const counts = tokens && Object.fromEntries(TOKEN_FIELDS.filter((key) => Number.isFinite(tokens[key]))
         .map((key) => [key, tokens[key]]));
     const fields = {
-        ts: new Date().toISOString(), level, event, card, job, attempt, step, duration_ms, tokens: counts, model, sha, pid,
+        // A card without a project has no project key, not a null one.
+        ts: new Date().toISOString(), level, event, card, project: project ?? undefined, job, attempt, step, duration_ms,
+        tokens: counts, model, sha, pid,
         details: safeDetails(details, secrets),
     };
     return JSON.stringify(fields, (key, value) => {
@@ -63,8 +65,8 @@ export function createRunLog({ file, sha, pid = process.pid, mirror, secrets = [
         if (!mirror || !CARD_EVENTS.has(entry.event)) return;
         const saved = JSON.parse(line);
         void Promise.resolve().then(() => mirror(saved)).catch(() => {
-            const { event, card, job, attempt, step } = saved;
-            append({ level: "warn", event, card, job, attempt, step, details: { reason: "mirror_failed" } });
+            const { event, card, project, job, attempt, step } = saved;
+            append({ level: "warn", event, card, project, job, attempt, step, details: { reason: "mirror_failed" } });
         }).catch(() => { /* Even a local write failure must not escape from the detached mirror. */ });
     }
 

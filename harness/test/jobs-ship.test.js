@@ -132,3 +132,27 @@ test("the morning table falls back to the PR title and attempts when the board f
     assert.match(api.morning.body, /\| \[Nightshift\] Fixture fallback \| \[#7\]\(.*\/pull\/7\) \| 2 \| - \| passed \|/u);
     assert.match(api.morning.body, /## Needs you\n- None/u);
 });
+
+test("the morning PR of one project never lists another project's needs-you cards or titles", async (t) => {
+    const { h, api } = await shipReady(t);
+    h.config = { ...h.config, project: "alpha", projectIsBase: true };
+    h.config.boardUrl = await boardServer(t, (req, res) => {
+        assert.equal(req.url, "/api/tasks");
+        const tasks = {
+            Done: [
+                { title: "Alpha card", attempt: 3, run_status: "done", project_id: "alpha", pr_url: "https://github.com/fixture/example/pull/7" },
+                { title: "Beta card", attempt: 1, run_status: "done", project_id: "beta", pr_url: "https://github.com/fixture/example/pull/7" },
+            ],
+            Blocked: [
+                { title: "Alpha blocked", run_status: "needs_you", needs_you_reason: "Alpha reason", project_id: "alpha" },
+                { title: "Beta blocked", run_status: "needs_you", needs_you_reason: "Beta reason", project_id: "beta" },
+            ],
+        };
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(tasks));
+    });
+    await h.dispatch("ship");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.match(api.morning.body, /\| Alpha card \| \[#7\]\(.*\/pull\/7\) \| 2 \| 3 \| passed \|/u);
+    assert.match(api.morning.body, /## Needs you\n- Alpha blocked: Alpha reason/u);
+    assert.doesNotMatch(api.morning.body, /Beta/u);
+});

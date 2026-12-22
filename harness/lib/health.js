@@ -27,27 +27,44 @@ async function probe({ url, token, validate }, fetch, signal) {
     }
 }
 
+// Only a project's GitHub check names a project, so the other failures keep their original shape.
+function failure({ service, project }, status) {
+    return project === undefined ? { service, status } : { service, status, project };
+}
+
 async function checkService(target, fetch, pause, signal) {
-    const { service, token } = target;
-    if (!token) return { service, status: "missing_credential" };
+    if (!target.token) return failure(target, "missing_credential");
     for (let attempt = 0; ; attempt++) {
         signal.throwIfAborted();
         const status = await probe(target, fetch, requestSignal(signal));
         signal.throwIfAborted();
         if (status === null) return null;
         const retry = status === "network_error" || status >= 500;
-        if (!retry || attempt === RETRY_DELAYS_MS.length) return { service, status };
+        if (!retry || attempt === RETRY_DELAYS_MS.length) return failure(target, status);
         await pause(RETRY_DELAYS_MS[attempt], undefined, { signal });
     }
 }
 
-export function createHealthCheck(config, { fetch = globalThis.fetch, pause = sleep, openCode = readModelConfig() } = {}) {
-    const { sonar, repo, githubToken } = config;
+function githubTarget(repo, project, token) {
+    return {
+        service: "github", project, token,
+        url: `https://api.github.com/repos/${repo.split("/").map(encodeURIComponent).join("/")}`,
+        validate: (data) => data?.permissions?.push === true ? null : "missing_push_permission",
+    };
+}
+
+// One push check per listed project. Without a projects file, the one repo from HARNESS_REPO_URL.
+function githubTargets({ repo, githubToken }, projects) {
+    if (!projects?.ids) return [githubTarget(repo, undefined, githubToken)];
+    return projects.ids.map((id) => githubTarget(projects.configFor(id).repo, id, githubToken));
+}
+
+export function createHealthCheck(config, { fetch = globalThis.fetch, pause = sleep, openCode = readModelConfig(), projects } = {}) {
+    const { sonar } = config;
     const targets = [
         { service: "sonar", url: `${trimBoardUrl(sonar.baseUrl)}/api/authentication/validate`, token: sonar.token,
             validate: (data) => data?.valid === true ? null : "invalid_credentials" },
-        { service: "github", url: `https://api.github.com/repos/${repo.split("/").map(encodeURIComponent).join("/")}`, token: githubToken,
-            validate: (data) => data?.permissions?.push === true ? null : "missing_push_permission" },
+        ...githubTargets(config, projects),
         // Unlike the public Go catalog, the Console model list requires authentication and runs no inference.
         { service: "opencode", url: "https://opencode.ai/console/api/v1/models", token: openCode.apiKey,
             validate: (data) => data && typeof data === "object" && !Array.isArray(data) ? null : "invalid_response" },
@@ -55,14 +72,25 @@ export function createHealthCheck(config, { fetch = globalThis.fetch, pause = sl
     return async (signal) => (await Promise.all(targets.map((target) => checkService(target, fetch, pause, signal)))).filter(Boolean);
 }
 
+const sameFailure = (a, b) => a.service === b.service && a.status === b.status && a.project === b.project;
+
 function healthChange(failures, previous, log) {
-    const added = failures.filter(({ service, status }) =>
-        !previous?.some((failure) => service === failure.service && status === failure.status));
+    const added = failures.filter((failure) => !previous?.some((old) => sameFailure(old, failure)));
     if (failures.length === previous?.length && added.length === 0) return null;
     for (const failure of added) log.error("health_check_failed", { details: failure });
     const healthy = failures.length === 0;
     if (healthy && previous?.length) log.info("health_check_recovered");
     return { healthy, failures };
+}
+
+// What the dispatcher may claim. A failure with no project stops every claim (all: false); otherwise only the
+// failing projects are left out.
+export function healthState(failures) {
+    const projects = failures.map(({ project }) => project);
+    return {
+        all: projects.every((project) => project !== undefined),
+        failed: [...new Set(projects.filter((project) => project !== undefined))],
+    };
 }
 
 async function publish(report, pending, signal, log) {
@@ -83,7 +111,7 @@ export async function monitorHealth({ check, report, log, intervalMs, wait, sign
         if (signal.aborted) return;
         const change = healthChange(failures, previous, log);
         if (change) {
-            setHealthy(change.healthy);
+            setHealthy(healthState(failures));
             pending = change;
             previous = failures;
         }

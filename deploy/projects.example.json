@@ -1,0 +1,23 @@
+{
+    "projects": [
+        {
+            "id": "todo-app",
+            "repoUrl": "https://github.com/P-aveen06/nightshift-todo-app",
+            "sonarProjectKey": "P-aveen06_nightshift-todo-app",
+            "sonarOrganization": "p-aveen06",
+            "app": {
+                "installCmd": "npm ci",
+                "testCmd": "npm test",
+                "buildCmd": "npm run build --workspace web",
+                "startCmd": "npm start --workspace server",
+                "readyPath": "/"
+            }
+        },
+        {
+            "id": "placeholder-app",
+            "repoUrl": "https://github.com/OWNER/REPO",
+            "sonarProjectKey": "OWNER_REPO",
+            "sonarOrganization": "owner"
+        }
+    ]
+}

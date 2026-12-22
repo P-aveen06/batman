@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { readHarnessConfig } from "../lib/config.js";
+import { readProjects } from "../lib/projects.js";
 
 const deployDir = new URL("../../deploy/", import.meta.url);
 const readDeploy = (name) => readFileSync(new URL(name, deployDir), "utf8");
@@ -89,4 +91,32 @@ test("pull-logs.sh is an executable strict script that downloads all four log so
         assert.ok(script.includes(source), `pull-logs.sh must mention ${source}`);
     }
     await exec("bash", ["-n", path]);
+});
+
+test("the systemd unit loads the projects file as a credential, right after the environment files", () => {
+    assert.match(readDeploy("nightshift-harness.service"),
+        /^EnvironmentFile=\/etc\/nightshift\/harness\.env\r?\n# \/etc\/nightshift is root-only, so systemd hands the service a readable copy\.\r?\nLoadCredential=projects\.json:\/etc\/nightshift\/projects\.json\r?\n/mu);
+});
+
+test("the installer checks the projects file like the env files, and validates it with the harness parser", () => {
+    const script = readDeploy("install.sh").replace(/\\\r?\n/gu, "");
+    assert.match(script, /for env_file in \/etc\/nightshift\/\{opencode,github,sonar,harness\}\.env \/etc\/nightshift\/projects\.json; do/u);
+    assert.match(script, /if \[\[ -f \/etc\/nightshift\/projects\.json \]\] && ! "\$node_path" "\$deploy_dir\/harness\/lib\/check-projects\.js" \/etc\/nightshift\/projects\.json; then/u);
+    assert.ok(script.indexOf("check-projects.js") < script.indexOf("Install and enable the systemd unit"));
+    assert.ok(existsSync(new URL("../lib/check-projects.js", import.meta.url)));
+});
+
+test("the example projects file is valid for the harness, and lists the todo app with today's commands", () => {
+    const config = readHarnessConfig({ BOARD_URL: "http://127.0.0.1", HARNESS_TOKEN: "deploy-check" });
+    const projects = readProjects(config, { HARNESS_PROJECTS_FILE: fileURLToPath(new URL("projects.example.json", deployDir)) });
+    assert.deepEqual(projects.ids, ["todo-app", "placeholder-app"]);
+    const todo = projects.configFor("todo-app");
+    assert.equal(todo.repoUrl, "https://github.com/P-aveen06/nightshift-todo-app");
+    assert.equal(todo.repo, "P-aveen06/nightshift-todo-app");
+    assert.equal(todo.sonar.projectKey, "P-aveen06_nightshift-todo-app");
+    assert.equal(todo.sonar.organization, "p-aveen06");
+    assert.deepEqual(todo.app, {
+        installCmd: "npm ci", testCmd: "npm test", buildCmd: "npm run build --workspace web",
+        startCmd: "npm start --workspace server", readyPath: "/",
+    });
 });
