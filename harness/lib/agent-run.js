@@ -20,8 +20,9 @@ export function agentTrace(observeTrace) {
 }
 
 // The most one model reply may be, thinking included. Without it Omega caps every reply of a model it does not know
-// at 1,024 tokens, which cuts a longer plan in half. Omega lowers it by itself when fewer tokens are left in the run.
-export const MAX_REPLY_TOKENS = 16_384;
+// at 1,024 tokens, which cuts a longer plan in half. The longest real plan had about 2,000 tokens, and a model that repeats
+// itself runs until this limit. Omega lowers it by itself when fewer tokens are left in the run.
+export const MAX_REPLY_TOKENS = 8_192;
 
 export function tokenBudget(maxRunTokens) {
     return { maxRunTokens, reserveOutputTokens: MAX_REPLY_TOKENS, mode: "block" };

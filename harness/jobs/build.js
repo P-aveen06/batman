@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { entrypoint, getWorkflowContext, OmegaStructuredOutputError } from "@future-agi/omega-core";
+import { entrypoint, getWorkflowContext } from "@future-agi/omega-core";
 import { runBuilder } from "../agents/builder.js";
-import { runPlanner } from "../agents/planner.js";
+import { isFailedPlan, runPlanner } from "../agents/planner.js";
 import { addTokens, emptyTokens } from "../lib/agent-events.js";
 import { idempotencyKey } from "../lib/board-client.js";
 import { isTokenLimit } from "../lib/blockers.js";
@@ -83,15 +83,15 @@ function previousAttempt(run, card) {
 
 const MAX_PLANS = 3;
 
-// A reply that is still not a valid plan after its repair is planned again from scratch, so one bad answer does not stop
-// the card. Every other error is thrown at once. run.usage counts the tokens of every plan.
+// A plan that is malformed, cut off or out of tokens is made again from scratch, so one bad answer does not stop the card.
+// Every other error is thrown at once. run.usage counts the tokens of every plan.
 async function planCard(run, planner, input) {
     for (let count = 1; ; count++) {
         try {
             return await run.callAgent("planner", planner, input);
         } catch (error) {
-            if (count === MAX_PLANS || !(error instanceof OmegaStructuredOutputError)) throw error;
-            run.log.warn("recovery", { details: { reason: "invalid_plan", plan: count, error: run.errorText(error) } });
+            if (count === MAX_PLANS || !isFailedPlan(error)) throw error;
+            run.log.warn("recovery", { details: { reason: "failed_plan", plan: count, error: run.errorText(error) } });
         }
     }
 }

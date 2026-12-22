@@ -1,7 +1,9 @@
 import {
-    agent, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaStructuredOutputError,
+    agent, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, modelResponseFinishReasons,
+    OmegaFinalResponseRequiredError, OmegaStructuredOutputError,
 } from "@future-agi/omega-core";
 import { agentTrace, data, failureReason, sharedToolBudget, telemetry, tokenBudget } from "../lib/agent-run.js";
+import { isTokenLimit } from "../lib/blockers.js";
 import { renderBrief } from "../lib/brief.js";
 import { acceptanceChecksSchema, arraySchema, objectSchema, text, validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
 import { runSelfCheck } from "../lib/checks/self-check.js";
@@ -142,6 +144,23 @@ function setupPlanner({ provider, repoDir, limits, observe }) {
     });
 }
 
+// A reply that ran into its token limit, often because the model kept repeating itself. Omega would send the whole reply back
+// and ask for more, which can use up the run's tokens, so the run ends here instead.
+export class CutOffReplyError extends Error {
+    name = "CutOffReplyError";
+    constructor() {
+        super("The Planner's reply was cut off at its token limit");
+    }
+}
+
+// The plan came out wrong, not the provider or the card, so planning again from scratch can work.
+export function isFailedPlan(error) {
+    return error instanceof OmegaStructuredOutputError || error instanceof CutOffReplyError ||
+        error instanceof OmegaFinalResponseRequiredError || isTokenLimit(error);
+}
+
+const CUT_OFF_REASONS = new Set(["length", "max_tokens", "max_output_tokens"]);
+
 export async function runPlanner({ card, repoDir, attempt = 1, previous, provider, onEvent = () => {}, limits, selfCheck }) {
     if (!Number.isSafeInteger(attempt) || attempt < 1) {
         throw new RangeError("Planner attempt must be a positive integer.");
@@ -162,16 +181,20 @@ export async function runPlanner({ card, repoDir, attempt = 1, previous, provide
         result = await app.runJson(input, {
             strategy: "native", output, maxRepairs: 1,
             maxToolCalls: settings.maxToolCalls, toolCallBudget: sharedToolBudget(settings.maxToolCalls),
-            onModelResponse: observe.onModelResponse, onToolResult: observe.onToolResult,
+            onModelResponse(response, context) {
+                observe.onModelResponse(response, context);
+                if (modelResponseFinishReasons(response).some((name) => CUT_OFF_REASONS.has(name))) throw new CutOffReplyError();
+            },
+            onToolResult: observe.onToolResult,
         });
         plan = frozen === undefined ? result.value : { ...result.value, acceptanceChecks: frozen };
     } catch (error) {
-        reason = failureReason(error, observe, settings);
-        if (validator.state.plan === undefined || !(error instanceof OmegaStructuredOutputError || reason === "token_limit")) {
+        reason = error instanceof CutOffReplyError ? "reply_cut_off" : failureReason(error, observe, settings);
+        if (validator.state.plan === undefined || !isFailedPlan(error)) {
             observe.done(result?.run ?? error.run, result?.usage ?? error.usage, result?.repairs ?? error.repairs ?? 0, reason);
             throw error;
         }
-        // A malformed or budget-blocked repair cannot erase the last schema-valid plan and its failed self-check.
+        // A malformed, cut-off or budget-blocked repair cannot erase the last schema-valid plan and its failed self-check.
         plan = validator.state.plan;
         result = { run: error.run, usage: error.usage, repairs: error.repairs ?? 0 };
     }

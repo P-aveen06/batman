@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ModelProviderHttpError, OmegaSpendBudgetExceededError, OmegaStructuredOutputError } from "@future-agi/omega-core";
+import { CutOffReplyError } from "../agents/planner.js";
 import { runLoggedInstall, STEPS } from "../jobs/build.js";
 import { LeaseLostError } from "../lib/board-client.js";
 import { STEP_RETRY } from "../lib/job-step.js";
@@ -518,7 +519,7 @@ test("a Planner outage is tried again by its step, and the build then finishes",
 const invalidPlan = () => new OmegaStructuredOutputError({ message: "Structured output failed validation: $ must be object, received array", kind: "validation",
     errors: ["$ must be object, received array"], usage: { inputTokens: 100, outputTokens: 10 } });
 
-test("an invalid plan is planned again from scratch, up to three plans, and every plan's tokens count", async (t) => {
+test("a malformed or cut-off plan is planned again from scratch, up to three plans, and every plan's tokens count", async (t) => {
     const h = await setupInstalledBuild(t);
     h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
     const planner = h.agents.runPlanner;
@@ -527,14 +528,14 @@ test("an invalid plan is planned again from scratch, up to three plans, and ever
         calls += 1;
         if (calls < 3) {
             input.onEvent({ type: "model_call", agent: "planner", inputTokens: 100, outputTokens: 10 });
-            throw invalidPlan();
+            throw calls === 1 ? invalidPlan() : new CutOffReplyError();
         }
         return planner(input);
     };
     await h.dispatch("build");
     assert.deepEqual([h.results[0].outcome, calls], ["done", 3]);
     assert.equal(h.get("build", "tokens").planner, 232);
-    const retries = h.entries().filter(({ event, details }) => event === "recovery" && details?.reason === "invalid_plan");
+    const retries = h.entries().filter(({ event, details }) => event === "recovery" && details?.reason === "failed_plan");
     assert.deepEqual(retries.map(({ step, details }) => [step, details.plan]), [["02-plan", 1], ["02-plan", 2]]);
 });
 
@@ -718,13 +719,15 @@ test("a Tirion run whose stdout is over the limit still ends its session with it
     assert.deepEqual(h.sessions[1].actions, { read: 0, command: 1, edit: 0, other: 0 });
 });
 
-test("a Planner that runs out of tokens stops the card as token_limit before Tirion runs", async (t) => {
+test("a Planner that runs out of tokens three times stops the card as token_limit before Tirion runs", async (t) => {
     const h = await setupJobs(t);
+    let calls = 0;
     h.agents.runPlanner = async () => {
+        calls += 1;
         throw new OmegaSpendBudgetExceededError({ dimension: "tokens", reason: "Token budget exhausted" });
     };
     await h.dispatch("build");
-    assert.equal(h.results[0].outcome, "failed");
+    assert.deepEqual([h.results[0].outcome, calls], ["failed", 3]);
     assert.deepEqual(h.results[0].blocker, { code: "token_limit", detail: h.results[0].remarks, step: STEPS[1] });
     assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));
 });

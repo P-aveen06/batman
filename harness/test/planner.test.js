@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { ModelProviderHttpError, validateAgainstSchema } from "@future-agi/omega-core";
+import { ModelProviderHttpError, OmegaFinalResponseRequiredError, OmegaSpendBudgetExceededError, validateAgainstSchema } from "@future-agi/omega-core";
 import { errors } from "playwright";
-import { PLANNER_INSTRUCTIONS, PLANNER_VERSION, plannerOutputSchema, runPlanner } from "../agents/planner.js";
+import { CutOffReplyError, isFailedPlan, PLANNER_INSTRUCTIONS, PLANNER_VERSION, plannerOutputSchema, runPlanner } from "../agents/planner.js";
 import { MAX_REPLY_TOKENS } from "../lib/agent-run.js";
 import { renderBrief } from "../lib/brief.js";
 import { evalRepeat } from "../../evals/planner/run.js";
@@ -574,6 +574,42 @@ test("does not exceed the total turn limit while repairing malformed JSON", asyn
     assert.equal(calls, 1);
     assert.ok(events.some(({ type, limit, max }) => type === "limit_hit" && limit === "turns" && max === 1));
     assert.equal(events.at(-1).stopReason, "turn_limit");
+});
+
+// What the model sends when it repeats itself until the reply's token limit.
+const runaway = () => ({ content: `{"summary":"${"\t".repeat(8 * 8_192)}`, raw: { finishReason: "max_output_tokens" },
+    usage: { inputTokens: 5_000, outputTokens: 8_192, totalTokens: 13_192 } });
+
+test("a reply cut off at its token limit ends the run at once and is never sent back to the model", async (t) => {
+    const { events, run } = await fixture(t, { limits: { maxRunTokens: 240_000, maxTurns: 12 } });
+    let calls = 0;
+    await assert.rejects(run(script(async () => {
+        calls++;
+        return runaway();
+    })), CutOffReplyError);
+    assert.equal(calls, 1);
+    assert.equal(events.at(-1).stopReason, "reply_cut_off");
+    assert.equal(events.at(-1).usage.totalTokens, 13_192);
+});
+
+test("a cut-off repair keeps the checked plan before it", async (t) => {
+    const { events, pidLog, run } = await fixture(t, { selfCheckApp: true });
+    const initial = { ...plan, acceptanceChecks: [passingReproducer] };
+    let calls = 0;
+    const result = await run(script(async () => (++calls === 1 ? answer(initial) : runaway())));
+    assert.equal(calls, 2);
+    assert.deepEqual(result.plan, initial);
+    assert.equal(events.at(-1).stopReason, "reply_cut_off");
+    await assertAppsStopped(pidLog, 1);
+});
+
+test("only a plan that came out wrong counts as a failed plan", () => {
+    assert.equal(isFailedPlan(new CutOffReplyError()), true);
+    assert.equal(isFailedPlan(new OmegaFinalResponseRequiredError("empty_response", 3)), true);
+    assert.equal(isFailedPlan(new OmegaSpendBudgetExceededError({ dimension: "tokens", reason: "spent" })), true);
+    assert.equal(isFailedPlan(new OmegaSpendBudgetExceededError({ dimension: "usd", reason: "spent" })), false);
+    assert.equal(isFailedPlan(new ModelProviderHttpError("503", 503)), false);
+    assert.equal(isFailedPlan(new Error("other")), false);
 });
 
 test("a JSON repair cannot start with a fresh token budget", async (t) => {
