@@ -1,4 +1,5 @@
-import { lstat, readdir, rm, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { safeError } from "./config.js";
 
@@ -49,9 +50,27 @@ async function findNodeModules(dir, root, found, errors) {
     }
 }
 
-async function removeEntry({ path, link }) {
+async function moveAside(workspace, path) {
+    const dir = join(workspace, ".nightshift");
+    await mkdir(dir, { recursive: true, mode: 0o2770 });
+    // Never move a symlink, and never move into one: both ends must be plain folders.
+    if (!(await lstat(dir)).isDirectory() || !(await lstat(path)).isDirectory()) throw new Error(`not a plain folder: ${path}`);
+    await rename(path, join(dir, `node_modules-${randomUUID()}`));
+}
+
+async function removeEntry(workspace, { path, link }) {
     if (link) return unlink(path);
-    return rm(path, { recursive: true, force: true });
+    try {
+        await rm(path, { recursive: true, force: true });
+    } catch (error) {
+        if (!["EACCES", "EPERM"].includes(error.code)) throw error;
+        // Vitest can leave node_modules/.vitest unreadable to the harness user. Move what is left out of the way.
+        try {
+            await moveAside(workspace, path);
+        } catch {
+            throw error;
+        }
+    }
 }
 
 export async function removeDependencies(workspace) {
@@ -64,7 +83,7 @@ export async function removeDependencies(workspace) {
     let removed = 0;
     for (const entry of found) {
         try {
-            await removeEntry(entry);
+            await removeEntry(workspace, entry);
             removed++;
         } catch (error) {
             errors.push(error);
