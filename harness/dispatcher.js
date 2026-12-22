@@ -19,7 +19,7 @@ import { createState, stepsFingerprint } from "./lib/state.js";
 import { reapStaleTirion, UnstoppableProcessError } from "./lib/tirion.js";
 import { createUsageCheck } from "./lib/usage-limit.js";
 import { createWaits, waitBody } from "./lib/wait-state.js";
-import { cardStopped, cleanWorkspace, sweepWorkspaces } from "./lib/workspace-cleanup.js";
+import { cardStopped, cleanWorkspace, clearMovedModules, sweepWorkspaces } from "./lib/workspace-cleanup.js";
 
 const finalOutcomes = ["done", "red", "failed"];
 
@@ -306,6 +306,7 @@ function resultBody(ctx, current, { wait, ...result }, step = `result-${current.
 async function clearLeftoversOrLog(run) {
     try {
         await clearLeftovers(run);
+        await clearMovedModules(run.ctx.workspace);
     } catch (error) {
         if (error instanceof UnstoppableProcessError) throw error;
         run.ctx.log.warn("recovery", { ...run.fields, details: { reason: "leftovers_not_cleared", error: safeError(error, run.ctx.secrets) } });

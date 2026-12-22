@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -54,6 +54,8 @@ function unreadableVitest(folder) {
     chmodSync(vitest, 0o000);
 }
 
+const leftovers = (workspace) => join(dirname(workspace), ".leftovers");
+
 function recorder() {
     const events = [];
     const record = (level) => (event, fields) => events.push({ level, event, ...fields });
@@ -72,7 +74,7 @@ test("removeDependencies deletes root and nested node_modules and keeps the rest
     write(ws, ".nightshift/state.json", "{}");
     write(ws, ".nightshift/node_modules/keep.txt");
 
-    assert.equal(await removeDependencies(ws), 3);
+    assert.equal((await removeDependencies(ws)).removed, 3);
     for (const path of ["node_modules", "web/node_modules", "server/src/node_modules", ".nightshift/install.sha"]) {
         assert.equal(present(join(ws, path)), false, path);
     }
@@ -89,7 +91,7 @@ test("a symlink named node_modules is unlinked and its target is left alone", as
     mkdirSync(join(ws, "server"), { recursive: true });
     symlinkSync(target, join(ws, "server", "node_modules"));
 
-    assert.equal(await removeDependencies(ws), 1);
+    assert.equal((await removeDependencies(ws)).removed, 1);
     assert.equal(present(join(ws, "server", "node_modules")), false);
     assert.ok(existsSync(join(target, "keep.txt")));
 });
@@ -103,7 +105,7 @@ test("symlinks that are not named node_modules are not followed, even inside nod
     symlinkSync(outside, join(ws, "linked"));
     symlinkSync(outside, join(ws, "node_modules", "inner"));
 
-    assert.equal(await removeDependencies(ws), 1);
+    assert.equal((await removeDependencies(ws)).removed, 1);
     assert.equal(present(join(ws, "node_modules")), false);
     assert.equal(present(join(ws, "linked")), true);
     assert.ok(existsSync(join(outside, "node_modules", "keep.txt")));
@@ -111,7 +113,7 @@ test("symlinks that are not named node_modules are not followed, even inside nod
 
 test("a missing workspace removes nothing and is not created", async (t) => {
     const ws = join(scratch(t), "card-4");
-    assert.equal(await removeDependencies(ws), 0);
+    assert.equal((await removeDependencies(ws)).removed, 0);
     assert.equal(present(ws), false);
 });
 
@@ -123,14 +125,14 @@ test("a folder that cannot be deleted does not stop the others, and the stamp is
     write(ws, ".nightshift/install.sha", "hash\n");
     chmodSync(join(ws, "node_modules", "locked"), 0o555);
 
-    // The unreadable node_modules is moved into .nightshift instead of failing the clean-up.
-    assert.equal(await removeDependencies(ws), 2);
+    // The unreadable node_modules is moved out of the workspace instead of failing the clean-up.
+    assert.equal((await removeDependencies(ws)).removed, 2);
     assert.equal(present(join(ws, "node_modules")), false);
     assert.equal(present(join(ws, "web", "node_modules")), false);
     assert.equal(present(join(ws, ".nightshift", "install.sha")), false);
-    const moved = readdirSync(join(ws, ".nightshift"));
+    const moved = readdirSync(leftovers(ws));
     assert.equal(moved.length, 1);
-    assert.equal(present(join(ws, ".nightshift", moved[0], "locked", "file.js")), true);
+    assert.equal(present(join(leftovers(ws), moved[0], "locked", "file.js")), true);
 });
 
 test("after removeDependencies the next installDependencies runs the installer again", async (t) => {
@@ -153,7 +155,7 @@ test("after removeDependencies the next installDependencies runs the installer a
     assert.equal(installs, 2);
 });
 
-test("an unreadable node_modules is moved into .nightshift, at the root and in nested folders", async (t) => {
+test("an unreadable node_modules is moved out of the workspace, at the root and in nested folders", async (t) => {
     if (process.getuid?.() === 0) return t.skip(SKIP_AS_ROOT);
     const ws = join(scratch(t), "card-7");
     write(ws, "src/index.js", "code");
@@ -162,14 +164,14 @@ test("an unreadable node_modules is moved into .nightshift, at the root and in n
     unreadableVitest(ws);
     unreadableVitest(join(ws, "web"));
 
-    assert.equal(await removeDependencies(ws), 2);
+    assert.equal((await removeDependencies(ws)).removed, 2);
     assert.equal(present(join(ws, "node_modules")), false);
     assert.equal(present(join(ws, "web", "node_modules")), false);
     assert.equal(present(join(ws, "src", "index.js")), true);
-    const moved = readdirSync(join(ws, ".nightshift"));
+    const moved = readdirSync(leftovers(ws));
     assert.equal(moved.length, 2);
     for (const name of moved) {
-        assert.equal(present(join(ws, ".nightshift", name, ".vitest")), true, name);
+        assert.equal(present(join(leftovers(ws), name, ".vitest")), true, name);
     }
 });
 
@@ -188,7 +190,7 @@ test("after an unreadable node_modules is moved aside, the install preflight pas
     unreadableVitest(ws);
     await assert.rejects(assertWritableForInstall(ws), /not group-writable/u);
 
-    assert.equal(await removeDependencies(ws), 1);
+    assert.equal((await removeDependencies(ws)).removed, 1);
     await assertWritableForInstall(ws);
     await installDependencies(ws, "npm ci", install);
     assert.equal(installs, 2);
@@ -199,16 +201,57 @@ test("two clean-ups in a row each move their own unreadable folder, without a na
     const ws = join(scratch(t), "card-9");
     write(ws, "node_modules/pkg/index.js");
     unreadableVitest(ws);
-    assert.equal(await removeDependencies(ws), 1);
+    assert.equal((await removeDependencies(ws)).removed, 1);
 
     write(ws, "node_modules/pkg/index.js");
     unreadableVitest(ws);
-    assert.equal(await removeDependencies(ws), 1);
-    const moved = readdirSync(join(ws, ".nightshift"));
+    assert.equal((await removeDependencies(ws)).removed, 1);
+    const moved = readdirSync(leftovers(ws));
     assert.equal(moved.length, 2);
     for (const name of moved) {
-        assert.equal(present(join(ws, ".nightshift", name, ".vitest")), true, name);
+        assert.equal(present(join(leftovers(ws), name, ".vitest")), true, name);
     }
+});
+
+test("only the unreadable folder is left after a clean-up, however large node_modules is", async (t) => {
+    if (process.getuid?.() === 0) return t.skip(SKIP_AS_ROOT);
+    const ws = join(scratch(t), "card-12");
+    for (let index = 0; index < 200; index++) write(ws, `node_modules/pkg-${index}/lib/index.js`, "code");
+    unreadableVitest(ws);
+
+    assert.deepEqual(await removeDependencies(ws), { removed: 1, kept: 1 });
+    const [moved] = readdirSync(leftovers(ws));
+    assert.deepEqual(readdirSync(join(leftovers(ws), moved)), [".vitest"]);
+    assert.deepEqual(readdirSync(ws), [], "nothing is left for lint, tests or Sonar to scan");
+});
+
+test("a sweep clears folders that an earlier version moved into .nightshift, and keeps logs, traces, journals and the current card", async (t) => {
+    if (process.getuid?.() === 0) return t.skip(SKIP_AS_ROOT);
+    const dataDir = scratch(t);
+    const aside = (id) => `workspaces/card-${id}/.nightshift/node_modules-old`;
+    for (const id of [1, 2]) {
+        write(dataDir, `${aside(id)}/pkg/index.js`, "code");
+        write(dataDir, `workspaces/card-${id}/.nightshift/plan.json`, "{}");
+        write(dataDir, `${aside(id)}/.vitest/state.json`);
+        chmodSync(join(dataDir, aside(id), ".vitest"), 0o000);
+    }
+    const kept = ["state/run-log.jsonl", "state/logs/tirion.jsonl", "state/journal/card-1.jsonl", "state/traces/card-1/run.jsonl", "state/check-logs/card-1/run/F1.log"];
+    for (const path of kept) write(dataDir, path, "kept");
+    const cards = [1, 2].map((id) => ({ id, column: "in_pr", run_status: "done" }));
+    const log = recorder();
+
+    await sweepWorkspaces({ cards, dataDir, current: 2, signal: new AbortController().signal, log, secrets: [], reason: "disk_sweep" });
+
+    assert.deepEqual(readdirSync(join(dataDir, "workspaces/card-1/.nightshift")), ["plan.json"]);
+    const [left] = readdirSync(join(dataDir, "workspaces/.leftovers"));
+    assert.deepEqual(readdirSync(join(dataDir, "workspaces/.leftovers", left)), [".vitest"]);
+    assert.equal(present(join(dataDir, aside(2), "pkg", "index.js")), true);
+    for (const path of kept) assert.equal(readFileSync(join(dataDir, path), "utf8"), "kept", path);
+    assert.deepEqual(log.events, [
+        { level: "info", event: "workspace_cleanup", card: 1, details: { removed: 1, reason: "disk_sweep" } },
+    ]);
+    await sweepWorkspaces({ cards, dataDir, current: 2, signal: new AbortController().signal, log, secrets: [], reason: "startup_sweep" });
+    assert.equal(log.events.length, 1, "a cleared workspace is not reported again");
 });
 
 test("when an unreadable folder cannot be moved aside, removeDependencies still throws and removes the other folders", async (t) => {
@@ -216,22 +259,21 @@ test("when an unreadable folder cannot be moved aside, removeDependencies still 
     const ws = join(scratch(t), "card-10");
     write(ws, "web/node_modules/pkg/index.js");
     unreadableVitest(ws);
-    write(ws, ".nightshift/keep.txt");
-    chmodSync(join(ws, ".nightshift"), 0o555);
+    mkdirSync(leftovers(ws), { mode: 0o555 });
 
     await assert.rejects(removeDependencies(ws), permissionDenied);
     assert.equal(present(join(ws, "web", "node_modules")), false);
     assert.equal(present(join(ws, "node_modules", ".vitest")), true);
 });
 
-test("a symlinked .nightshift is never followed, so nothing is moved out of the workspace", async (t) => {
+test("a symlinked leftovers folder is never followed, so nothing is moved to another place", async (t) => {
     if (process.getuid?.() === 0) return t.skip(SKIP_AS_ROOT);
     const root = scratch(t);
     const ws = join(root, "card-11");
     const outside = join(root, "outside");
     mkdirSync(outside);
     unreadableVitest(ws);
-    symlinkSync(outside, join(ws, ".nightshift"));
+    symlinkSync(outside, leftovers(ws));
 
     await assert.rejects(removeDependencies(ws), permissionDenied);
     assert.deepEqual(readdirSync(outside), []);

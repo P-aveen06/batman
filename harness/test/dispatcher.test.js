@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1072,6 +1072,19 @@ test("without a projects file, a card whose repo differs from the env repo is st
     const [body] = h.fake.resultRequests;
     assert.equal(body.remarks, `The board and the harness disagree about the repo of project "todo". Fix the project's repo, then run the card again.`);
     assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
+});
+
+test("a card that runs again gets rid of moved node_modules folders before its first step", async (t) => {
+    let seen;
+    const h = await setupProducing(t, async () => {
+        seen = readdirSync(join(h.workspace, ".nightshift"));
+        return { outcome: "done" };
+    });
+    mkdirSync(join(h.workspace, ".nightshift", "node_modules-old", "pkg"), { recursive: true });
+    writeFileSync(join(h.workspace, ".nightshift", "node_modules-old", "pkg", "index.js"), "code");
+    writeFileSync(join(h.workspace, ".nightshift", "keep.txt"), "kept");
+    await h.dispatcher.runOnce();
+    assert.deepEqual(seen, ["keep.txt"]);
 });
 
 test("a leftover that cannot be cleared is logged, and the card still runs its job", async (t) => {
