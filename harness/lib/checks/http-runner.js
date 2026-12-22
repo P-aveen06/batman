@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { expandRepeats } from "./repeat.js";
 
 const PLACEHOLDER = /{{([A-Za-z_]\w*)}}/g;
 const WHOLE_PLACEHOLDER = /^{{([A-Za-z_]\w*)}}$/;
@@ -15,7 +16,7 @@ function getCapture(captures, name) {
 function expandBody(value, captures) {
     if (typeof value === "string") {
         const whole = WHOLE_PLACEHOLDER.exec(value);
-        return whole ? getCapture(captures, whole[1]) : value.replaceAll(PLACEHOLDER, (_, name) => String(getCapture(captures, name)));
+        return whole ? getCapture(captures, whole[1]) : expandRepeats(value).replaceAll(PLACEHOLDER, (_, name) => String(getCapture(captures, name)));
     }
     if (Array.isArray(value)) {
         return value.map((item) => expandBody(item, captures));
@@ -148,7 +149,7 @@ async function runStep(step, baseUrl, captures, requestTimeoutMs) {
     const signal = AbortSignal.timeout(requestTimeoutMs);
     let response;
     try {
-        request.path = step.path.replaceAll(PLACEHOLDER, (_, name) => encodeURIComponent(String(getCapture(captures, name))));
+        request.path = expandRepeats(step.path).replaceAll(PLACEHOLDER, (_, name) => encodeURIComponent(String(getCapture(captures, name))));
         const url = new URL(request.path, baseUrl);
         if (!request.path.startsWith("/") || url.origin !== new URL(baseUrl).origin) {
             throw new Error("Acceptance checks may only request the local app.");

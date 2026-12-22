@@ -1,4 +1,5 @@
 import { chromium, errors } from "playwright";
+import { expandRepeats } from "./repeat.js";
 
 const NAVIGATION = { timeout: 20_000 };
 const ACTION = { timeout: 5_000 };
@@ -31,7 +32,7 @@ export function describeUiStep(step) {
 async function expectText(page, step) {
     const state = step.action === "expectText" ? "visible" : "hidden";
     // Match any visible occurrence, including when another occurrence is hidden.
-    const locator = page.getByText(step.text).filter({ visible: true }).first();
+    const locator = page.getByText(expandRepeats(step.text)).filter({ visible: true }).first();
     try {
         await locator.waitFor({ state, ...ACTION });
         return null;
@@ -52,18 +53,19 @@ function checkNavigation(response) {
 async function performStep(page, step, baseUrl) {
     switch (step.action) {
         case "goto": {
-            const url = new URL(step.path, baseUrl);
-            if (!step.path.startsWith("/") || url.origin !== new URL(baseUrl).origin) {
+            const path = expandRepeats(step.path);
+            const url = new URL(path, baseUrl);
+            if (!path.startsWith("/") || url.origin !== new URL(baseUrl).origin) {
                 throw new CheckActionError("Acceptance checks may only navigate to the local app.");
             }
             checkNavigation(await page.goto(url.href, NAVIGATION));
             break;
         }
         case "fill":
-            await page.getByLabel(step.label).fill(step.value, ACTION);
+            await page.getByLabel(expandRepeats(step.label)).fill(expandRepeats(step.value), ACTION);
             break;
         case "click":
-            await page.getByRole(step.role, { name: step.name }).click(ACTION);
+            await page.getByRole(step.role, { name: expandRepeats(step.name) }).click(ACTION);
             break;
         case "expectText":
         case "expectNoText":

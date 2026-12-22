@@ -1,4 +1,5 @@
 import { validateAgainstSchema } from "@future-agi/omega-core";
+import { fillerError, repeatError, repeatsIn, withoutRepeats } from "./repeat.js";
 
 export const text = { type: "string", minLength: 1 };
 const LOCAL_PATH = /^\/(?!\/)[^\\\s#]*$/u;
@@ -123,6 +124,13 @@ function httpErrors(check, index) {
     return errors;
 }
 
+function textErrors(checks, errorOf) {
+    return checks.flatMap((check, index) => check.steps.flatMap((step, stepIndex) =>
+        Array.from(stringValues(step, `$[${index}].steps[${stepIndex}]`), ({ path, value }) => ({ path, error: errorOf(value) }))
+            .filter(({ error }) => error !== null)
+            .map(({ path, error }) => ({ path, message: `${check.id} step ${stepIndex + 1}: ${error}` }))));
+}
+
 // The runner also accepts already-authored suites for which it has no card.
 export function validateRunnableChecks(checks) {
     const result = validateAgainstSchema(checks, acceptanceChecksSchema);
@@ -130,6 +138,7 @@ export function validateRunnableChecks(checks) {
         return result;
     }
     const errors = checks.flatMap((check, index) => check.type === "http" ? httpErrors(check, index) : []);
+    errors.push(...textErrors(checks, repeatError));
     if (new Set(checks.map(({ id }) => id)).size !== checks.length) {
         errors.push({ path: "$", message: "Acceptance check IDs must be unique." });
     }
@@ -151,12 +160,16 @@ function assertedStrings(expect, path) {
     return ["bodyMatches", "bodyEquals"].flatMap((field) => [...stringValues(expect[field], `${path}.expect.${field}`)]);
 }
 
-function assertionError(value, captures, sources) {
+function assertionError(value, captures, sources, sentRepeats) {
     const error = captureError(value, captures);
     if (error !== null) {
         return error;
     }
-    const literal = value.replaceAll(CAPTURE_REFERENCE, "").trim();
+    const unsent = repeatsIn(value).find((repeat) => !sentRepeats.has(repeat));
+    if (unsent !== undefined) {
+        return `${unsent} is not sent by this step or an earlier one.`;
+    }
+    const literal = withoutRepeats(value).replaceAll(CAPTURE_REFERENCE, "").trim();
     if (literal === "" || sources.some((source) => source.includes(literal.toLowerCase()))) {
         return null;
     }
@@ -166,15 +179,20 @@ function assertionError(value, captures, sources) {
 function groundingErrors(check, index, cardText) {
     const sources = [...cardText];
     const captures = new Set();
+    const sentRepeats = new Set();
     const errors = [];
     for (const [stepIndex, step] of check.steps.entries()) {
+        const sent = [step.path, ...Array.from(stringValues(step.body, ""), ({ value }) => value)];
+        for (const repeat of sent.flatMap(repeatsIn)) {
+            sentRepeats.add(repeat);
+        }
         for (const { path, value } of assertedStrings(step.expect, `$[${index}].steps[${stepIndex}]`)) {
-            const error = assertionError(value, captures, sources);
+            const error = assertionError(value, captures, sources, sentRepeats);
             if (error !== null) {
                 errors.push({ path, message: `${check.id} step ${stepIndex + 1}: ${error}` });
             }
         }
-        const fromStep = [step.path, JSON.stringify(step.body), ...Array.from(stringValues(step.body, ""), ({ value }) => value)];
+        const fromStep = [...sent, JSON.stringify(step.body)];
         sources.push(...fromStep.filter((value) => value !== undefined).map((value) => value.toLowerCase()));
         for (const name of Object.keys(step.capture ?? {})) {
             captures.add(name);
@@ -183,12 +201,14 @@ function groundingErrors(check, index, cardText) {
     return errors;
 }
 
-export function validateChecks(checks, { title = "", description = "" } = {}) {
+export function validateChecks(checks, { title = "", description = "", acceptance_criteria: criteria } = {}) {
     const result = validateRunnableChecks(checks);
     if (!result.valid) {
         return result;
     }
-    const cardText = [title.toLowerCase(), description.toLowerCase()];
+    // The board sends each criterion as { id, text }.
+    const cardText = [title, description, ...(criteria ?? []).map(({ text }) => text)].map((value) => value.toLowerCase());
     const errors = checks.flatMap((check, index) => check.type === "http" ? groundingErrors(check, index, cardText) : []);
+    errors.push(...textErrors(checks, fillerError));
     return { valid: errors.length === 0, errors };
 }

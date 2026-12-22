@@ -60,6 +60,20 @@ test("runs a mixed suite with one headless Chromium instance, separate contexts 
     ]);
 });
 
+test("writes a repeat out in full in every UI step but keeps it short in the report", async () => {
+    const { calls, launchBrowser } = fakeBrowser();
+    const note = "{{repeat:a:500}}";
+    const long = [{ ...go, path: "/ui?q={{repeat:q:4}}" }, { ...fill, value: note }, { ...click, name: "Save {{repeat:b:3}}" }, { ...expectText, text: `Note ${note}` },
+        { ...fill, label: "Note for {{repeat:c:2}}", value: "{{repeat:a:501}}" }];
+    const [result] = await runChecks([ui(long)], app, { launchBrowser });
+    assert.equal(result.passed, true, JSON.stringify(result));
+    assert.deepEqual(result.steps.map(({ action }) => action), long);
+    assert.equal(new URL(calls.find(([name]) => name === "goto")[1]).search, "?q=qqqq");
+    const values = calls.filter(([name]) => ["fill", "click", "waitFor"].includes(name)).map(([, ...args]) => args.slice(0, 2));
+    assert.deepEqual([values[0][1], values[1][1], values[2][0]], ["a".repeat(500), { name: "Save bbb" }, `Note ${"a".repeat(500)}`]);
+    assert.deepEqual(values[3], ["Note for cc", "a".repeat(501)]);
+});
+
 test("expectation timeouts reproduce but missing controls and failed navigation do not", async () => {
     for (const { step, hooks, assertion, detail } of [
         { step: expectText, hooks: { waitFor: fail("not visible") }, assertion: true, detail: /expectation timed out/u },

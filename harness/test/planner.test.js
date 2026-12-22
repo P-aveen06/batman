@@ -78,6 +78,9 @@ test("renders the fixed headings, bug location, read-only checks, and non-negoti
     for (const heading of ["Goal", "Root cause", "Files", "Steps", "Tests to add", "Acceptance checks (read-only, the harness runs them)", "Constraints", "Out of scope", "Rules"]) {
         assert.ok(brief.includes(`\n## ${heading}\n`), heading);
     }
+    assert.ok(!brief.includes("{{repeat"));
+    const long = { ...check, steps: [{ ...check.steps[0], body: { title: "{{repeat:b:60}}" } }] };
+    assert.match(renderBrief({ ...plan, acceptanceChecks: [long] }, card, 1), /`\{\{repeat:a:501\}\}` stands for the letter a 501 times\./u);
     assert.match(brief, /todos\.js:1-2/u);
     assert.match(brief, /AC1: Reject blank titles \(http, reproduces\)/u);
     assert.match(brief, /No git writes/u);
@@ -118,6 +121,7 @@ test("runs a scripted read then JSON, with ordered data, model settings, timings
         assert.match(system.content, /^Before writing an HTTP check, confirm the full URL path; use search_code for unseen router mounts \(e\.g\. app\.use\) and include their prefixes\.$/mu);
         assert.match(system.content, /^Prefer status \+ bodyHas or bodyMatches \(partial JSON\); use bodyEquals only for a whole body the card states word for word\.$/mu);
         assert.match(system.content, /^When the response is a list, bodyHas passes only if the list has items and every item has the keys\./mu);
+        assert.match(system.content, /^Never type long filler text, anywhere in the reply\..*\{\{repeat:a:501\}\}/mu);
         assert.match(user.content, /^<repo_map_data>[\s\S]*<card_data>[\s\S]*<attempt_data>/u);
         assert.equal(user.content.match(/<\/card_data>/gu).length, 1);
         assert.equal(request.temperature, 0);

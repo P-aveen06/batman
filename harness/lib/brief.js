@@ -19,6 +19,8 @@ export function renderBrief(plan, card, attempt) {
         }).join("\n");
         return `${check.id}: ${check.title} (${check.type}, ${check.purpose})\n${steps}`;
     });
+    const repeats = checks.some((check) => check.includes("{{repeat:"))
+        ? "\n\nIn a check, `{{repeat:a:501}}` stands for the letter a 501 times. The app gets the full text, never the braces." : "";
     const needsHuman = plan.needsHuman.value ? `\n\nNeeds human input: ${plan.needsHuman.reason}` : "";
     const files = plan.files.map(({ path, change, why }) => `\`${path}\` (${change}) — ${why}`);
     const steps = plan.steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
@@ -30,7 +32,7 @@ export function renderBrief(plan, card, attempt) {
         `## Files\n${items(files)}`,
         `## Steps\n${steps}`,
         `## Tests to add\n${items(tests)}`,
-        `## Acceptance checks (read-only, the harness runs them)\n${items(checks)}`,
+        `## Acceptance checks (read-only, the harness runs them)\n${items(checks)}${repeats}`,
         `## Constraints\n${items(plan.constraints)}`,
         `## Out of scope\n${items(plan.outOfScope)}`,
         `## Rules\n${RULES}`,

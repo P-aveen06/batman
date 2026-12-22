@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -358,6 +359,82 @@ test("grounds nested HTTP string assertions in the card or earlier request bodie
         { path: "$[0].steps[0].expect.bodyEquals.nested[0]", message: rejection },
     ]);
     assert.equal(validateChecks([check([previous], "AC2"), check([step])], card).valid, false);
+});
+
+// A notes API that keeps text up to the limit and refuses anything longer. GET answers with the length of q.
+async function notesApi(t, limit) {
+    const server = createServer(async (request, response) => {
+        const send = (status, body) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+        if (request.method === "GET") {
+            return send(200, { length: new URL(request.url, "https://local.invalid").searchParams.get("q").length });
+        }
+        const { note } = JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString());
+        return note.length > limit ? send(400, { error: "Note must be 500 characters or fewer" }) : send(200, { note });
+    });
+    t.after(() => server.close());
+    await new Promise((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+    return `http://127.0.0.1:${server.address().port}`;
+}
+
+const patchNote = (note, expect) => ({ method: "PATCH", path: "/notes/1", body: { note }, expect });
+
+test("a repeat reaches the app at its exact length, on both sides of a limit", async (t) => {
+    const refused = { status: 400, bodyMatches: { error: "Note must be 500 characters or fewer" } };
+    const card = { title: "Save a note", description: "Server only", acceptance_criteria: [{ id: "AC1", text: "A note of 501 characters returns 400 with error \"Note must be 500 characters or fewer\", and one of 500 is saved." }] };
+    const suite = check([
+        patchNote("{{repeat:a:501}}", refused),
+        patchNote("{{repeat:a:500}}", { status: 200, bodyMatches: { note: "{{repeat:a:500}}" } }),
+        patchNote("{{repeat:ab:250}}c", refused),
+        get("/search?q=x{{repeat:a:9}}", { status: 200, bodyEquals: { length: 10 } }),
+    ]);
+    assert.deepEqual(validateChecks([suite], card), { valid: true, errors: [] });
+    const result = await runHttpCheck(suite, await notesApi(t, 500));
+    assert.equal(result.passed, true, JSON.stringify(result));
+    assert.deepEqual(result.steps.slice(0, 3).map(({ request }) => request.body.note.length), [501, 500, 501]);
+
+    const lenient = await runHttpCheck(suite, await notesApi(t, 501));
+    assert.deepEqual([lenient.passed, lenient.steps.length, lenient.steps[0].detail], [false, 1, "Expected HTTP 400, got 200."]);
+    const strict = await runHttpCheck(suite, await notesApi(t, 499));
+    assert.deepEqual([strict.passed, strict.steps.length, strict.steps[1].detail], [false, 2, "Expected HTTP 200, got 400."]);
+});
+
+test("rejects a malformed or oversized repeat before a check runs", () => {
+    const how = "Write long text as {{repeat:a:501}}: the characters to repeat, without spaces, then how many times.";
+    const cases = [
+        ["{{repeat:a}}", how], ["{{repeat:a:0}}", how], ["{{repeat:a:many}}", how], ["{{repeat:a b:5}}", how],
+        ["{{ repeat:a:5 }}", how], ["{{repeat:a:5}", how], ["{{repeat:a:5}} {{repeat::5}}", how],
+        ["{{repeat:ab:50001}}", "A {{repeat}} can make at most 100000 characters."],
+        ["{{repeat:ab:50000}}", null], ["{{repeat:a:1}} repeat: a", null],
+    ];
+    for (const [note, message] of cases) {
+        const errors = message === null ? [] : [{ path: "$[0].steps[0].body.note", message: `AC1 step 1: ${message}` }];
+        assert.deepEqual(validateRunnableChecks([check([patchNote(note, { status: 200 })])]), { valid: message === null, errors }, note);
+    }
+    const ui = { ...check([{ action: "fill", label: "Note", value: "{{repeat:a}}" }]), type: "ui" };
+    assert.equal(validateRunnableChecks([ui]).errors[0].message, `AC1 step 1: ${how}`);
+});
+
+test("a new plan can't type long filler or expect a repeat that was never sent, but saved checks with filler still run", () => {
+    const typed = check([patchNote("a".repeat(480), { status: 400 })]);
+    assert.equal(validateChecks([typed]).errors[0].message,
+        "AC1 step 1: \"a\" is typed 480 times in a row; write {{repeat:a:480}} instead, with the exact number the card needs.");
+    assert.equal(validateRunnableChecks([typed]).valid, true);
+    assert.equal(validateChecks([check([patchNote("a".repeat(59), { status: 400 })])]).valid, true);
+
+    const expected = { status: 200, bodyMatches: { note: "{{repeat:a:500}}" } };
+    const [error] = validateChecks([check([patchNote("{{repeat:a:499}}", expected)])]).errors;
+    assert.equal(error.message, "AC1 step 1: {{repeat:a:500}} is not sent by this step or an earlier one.");
+    assert.equal(validateChecks([check([patchNote("{{repeat:a:500}}", { status: 200 }), get("/notes/1", expected)])]).valid, true);
+});
+
+test("grounds HTTP string assertions in the card's acceptance criteria", () => {
+    const suite = [check([get("/result", { status: 409, bodyMatches: { error: "Book is already lent" } })])];
+    const criteria = [{ id: "AC1", text: "Returns 404" }, { id: "AC2", text: "Lending it again returns 409 with error \"Book is already lent\"." }];
+    assert.equal(validateChecks(suite, { title: "Lend a book", acceptance_criteria: criteria }).valid, true);
+    for (const acceptance_criteria of [undefined, null, [], criteria.slice(0, 1)]) {
+        const { errors } = validateChecks(suite, { title: "Lend a book", acceptance_criteria });
+        assert.match(errors[0].message, /^AC1 step 1: "Book is already lent" is not in the card/u);
+    }
 });
 
 test("grounds only the text left after removing earlier captures from HTTP assertions", () => {

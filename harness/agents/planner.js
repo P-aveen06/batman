@@ -27,6 +27,7 @@ Before writing an HTTP check, confirm the full URL path; use search_code for uns
 Prefer status + bodyHas or bodyMatches (partial JSON); use bodyEquals only for a whole body the card states word for word.
 When the response is a list, bodyHas passes only if the list has items and every item has the keys. bodyMatches then needs a list with one entry per item in the expected order; use it to check values or order.
 A step may set capture {"name": "$.jsonPath"}; later steps reference it only as {{name}} in path or body. Example: POST /api/todos with capture {"firstId": "$.id"}, then DELETE /api/todos/{{firstId}}. Do not use \${x}, bare $.x references, or invented IDs.
+Never type long filler text, anywhere in the reply. When a check needs text of an exact length, write {{repeat:a:501}} in a body, path, fill value or expected text: the harness turns it into the letter a 501 times.
 Reply with JSON only.`;
 
 const lines = arraySchema({ type: "integer", minimum: 1 }, { minItems: 2, maxItems: 2 });
