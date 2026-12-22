@@ -34,6 +34,12 @@ test("records numstat, baseline deletions, nested tests, configuration, dependen
     assert.equal(facts.codeFlags.at(-1).detail, "fixture-rule at diff line 3");
 });
 
+test("a secret finding with a file names the file and line in its flag", async (t) => {
+    const range = await gitFixture(t, {}, { "config.js": "x\n" });
+    const facts = await collectDiffFacts({ ...range, planFiles: ["config.js"], checks, secretScan: () => [{ rule: "secret.github-token", file: "config.js", line: 1, block: false }] });
+    assert.deepEqual(facts.codeFlags, [{ kind: "secret_like", detail: "secret.github-token in config.js:1" }]);
+});
+
 test("counts exact inline boundary, zero baseline and unchanged ranges without a scan", async (t) => {
     const { repoDir, startCommit, headCommit, commit } = await gitFixture(t, {}, { "lines.txt": "x\n".repeat(244) });
     const input = { repoDir, startCommit, headCommit, planFiles: ["lines.txt"], checks };

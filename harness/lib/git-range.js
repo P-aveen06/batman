@@ -24,6 +24,16 @@ export function readDiff(repoDir, range, path) {
     return git(repoDir, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", range, "--", ...(path === undefined ? [] : [path])]);
 }
 
+// The patch of every commit in base..head, oldest first, without commit headers. A secret that a later commit removes
+// is still published, so the net diff is not enough to check it.
+export async function readPatches(repoDir, base, head) {
+    const { range } = await resolveRange(repoDir, base, head);
+    return git(repoDir, [
+        "-c", "core.quotePath=false", "log", "--reverse", "--patch", "--diff-merges=first-parent", "--format=", "--no-color",
+        "--no-ext-diff", "--no-textconv", "--text", "--no-renames", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", range, "--",
+    ]);
+}
+
 export function diffRows(text) {
     return text ? text.replace(/\n$/u, "").split("\n") : [];
 }

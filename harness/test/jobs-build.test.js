@@ -11,6 +11,10 @@ const branch = "agent/task-42";
 const installCmd = "node fixture.cjs install && mkdir -p node_modules && touch node_modules/.installed";
 const lock = '{"lockfileVersion":3}\n';
 const environment = "## Environment\nDependencies are already installed (node_modules is present). Do not run npm install, npm ci, or any other network command; run the tests with the existing scripts.";
+// Secret-shaped values are assembled from parts, so that no literal in this file looks like a credential.
+const github = ["ghp", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("_");
+const credentialUrl = ["https://user", "pw-example-1@host.example.test/x"].join(":");
+const blockedRemarks = "Possible secret in the change: secret.github-token in leak.js:1. Nothing was pushed and the change was removed from the branch.";
 
 async function setupInstalledBuild(t, command = installCmd) {
     const h = await setupJobs(t, { HARNESS_APP_INSTALL_CMD: command });
@@ -25,6 +29,12 @@ async function setupInstalledBuild(t, command = installCmd) {
         'brief=${brief%.}\n[ -f node_modules/.installed ]\nprintf \'%s\' "$brief" > "$result.brief"\n');
     writeFileSync(bin, fixture);
     return h;
+}
+
+// Adds one shell line to the fake Tirion script, to run after it has read its brief.
+function tirionRuns(h, line) {
+    const { bin } = h.config.tirion;
+    writeFileSync(bin, readFileSync(bin, "utf8").replace("brief=${brief%.}\n", () => `brief=\${brief%.}\n${line}\n`));
 }
 
 function tirionBrief(h, step) {
@@ -347,4 +357,101 @@ test("build version restart resets to the manifest start and writes only the new
     assert.deepEqual(h.artifacts.read(42, "build-1", "plan"), oldPlan);
     assert.equal(h.get("build", "plan").brief, "New thread brief");
     assert.deepEqual(buildCommits(h), ["Implement Nightshift plan"]);
+});
+
+test("a GitHub token written by Tirion stops the build before the Builder, and the change is removed", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, `printf '%s\\n' '${github}' > leak.js`);
+    const builder = h.agents.runBuilder;
+    let builderCalls = 0;
+    h.agents.runBuilder = (input) => {
+        builderCalls++;
+        return builder(input);
+    };
+    await h.dispatch("build");
+    assert.deepEqual([h.results[0].outcome, h.results[0].remarks], ["failed", blockedRemarks]);
+    assert.equal(builderCalls, 0);
+    assert.equal(h.get("build", "remarks"), null);
+    assert.equal(existsSync(join(h.workspace, "leak.js")), false);
+    assert.equal(git(h.workspace, "rev-parse", "HEAD"), git(h.workspace, "rev-parse", "refs/remotes/origin/agent/integration"));
+    assert.equal(existsSync(join(h.remote, "refs", "heads", branch)), false);
+    for (const record of [h.entries(), h.results, await h.state.journalFor(42).list()]) {
+        assert.ok(!JSON.stringify(record).includes(github));
+    }
+});
+
+test("a token that a later commit removes still stops the build", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, `case "$brief" in *"## Failures to fix"*) rm -f leak.js ;; *) printf '%s\\n' '${github}' > leak.js ;; esac`);
+    const planner = h.agents.runPlanner;
+    h.agents.runPlanner = (input) => {
+        markTestsFail(h);
+        return planner(input);
+    };
+    const builder = h.agents.runBuilder;
+    let builderCalls = 0;
+    h.agents.runBuilder = (input) => {
+        builderCalls++;
+        return builder(input);
+    };
+    await h.dispatch("build");
+    assert.deepEqual([h.results[0].outcome, h.results[0].remarks], ["failed", blockedRemarks]);
+    assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 2);
+    assert.equal(builderCalls, 0);
+    assert.equal(existsSync(join(h.workspace, "leak.js")), false);
+    assert.equal(git(h.workspace, "rev-parse", "HEAD"), git(h.workspace, "rev-parse", "refs/remotes/origin/agent/integration"));
+});
+
+test("a retry scans a commit that an earlier attempt left on the card branch", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, `printf '%s\\n' '${github}' > leak.js`);
+    let failChecks = true;
+    h.wrapJournal = (journal) => ({
+        list: journal.list.bind(journal), get: journal.get.bind(journal),
+        async save(record) {
+            if (failChecks && record.status === "succeeded" && record.stepId.includes(STEPS[3])) {
+                throw new Error("Simulated failure after the checks");
+            }
+            return journal.save(record);
+        },
+    });
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "failed");
+    assert.deepEqual(buildCommits(h), ["Implement Nightshift plan"]);
+    failChecks = false;
+    h.card.attempt = 2;
+    await h.dispatch("build");
+    assert.deepEqual([h.results[1].outcome, h.results[1].remarks], ["failed", blockedRemarks]);
+    assert.equal(git(h.workspace, "rev-parse", "HEAD"), git(h.workspace, "rev-parse", "refs/remotes/origin/agent/integration"));
+});
+
+test("a retry on a pushed card branch resets to the pushed commit, not to the integration branch", async (t) => {
+    const h = await setupInstalledBuild(t);
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    git(h.workspace, "push", "origin", `HEAD:refs/heads/${branch}`);
+    const pushed = git(h.workspace, "rev-parse", "HEAD");
+    tirionRuns(h, `printf '%s\\n' '${github}' > leak.js`);
+    h.card.attempt = 2;
+    await h.dispatch("build");
+    assert.deepEqual([h.results[1].outcome, h.results[1].remarks], ["failed", blockedRemarks]);
+    assert.equal(git(h.workspace, "rev-parse", "HEAD"), pushed);
+    assert.notEqual(pushed, git(h.workspace, "rev-parse", "refs/remotes/origin/agent/integration"));
+    assert.equal(git(h.dir, "--git-dir", h.remote, "rev-parse", `refs/heads/${branch}`), pushed);
+});
+
+test("a login in a URL is a weak finding: the build finishes and the Builder receives it as a flag", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, `printf '%s\\n' '${credentialUrl}' > link.txt`);
+    const builder = h.agents.runBuilder;
+    let flags;
+    h.agents.runBuilder = (input) => {
+        flags = input.secretScan("");
+        return builder(input);
+    };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    assert.deepEqual(flags.map(({ rule, file, line, block }) => ({ rule, file, line, block })), [
+        { rule: "secret.basic-auth-url", file: "link.txt", line: 1, block: false },
+    ]);
 });

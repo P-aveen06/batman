@@ -88,8 +88,9 @@ function flags({ dependencyChange, deletedRatio, configChanged, outsidePlan }, c
     if (outsidePlan.length) {
         codeFlags.push({ kind: "outside_plan_files", detail: outsidePlan.join(", ") });
     }
-    for (const { rule, line } of findings) {
-        codeFlags.push({ kind: "secret_like", detail: `${rule} at diff line ${line}` });
+    for (const { rule, file, line } of findings) {
+        const detail = file ? `${rule} in ${file}:${line}` : `${rule} at diff line ${line}`;
+        codeFlags.push({ kind: "secret_like", detail });
     }
     return codeFlags;
 }

@@ -9,10 +9,12 @@ import { runPlanner } from "../agents/planner.js";
 import { addTokens } from "../lib/agent-events.js";
 import { idempotencyKey } from "../lib/board-client.js";
 import { appEnv, readHarnessConfig } from "../lib/config.js";
-import { commitStep, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
+import { readPatches } from "../lib/git-range.js";
+import { commitStep, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, gitIn, headSha, prepareBranch, resetTo, trackedRemoteSha } from "../lib/git.js";
 import { installDependencies } from "../lib/install-dependencies.js";
 import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
+import { createSecretScan } from "../lib/secret-scan.js";
 import { reapStaleTirion, runTirion, tirionSessionTokens } from "../lib/tirion.js";
 
 export const VERSION = 1;
@@ -133,14 +135,48 @@ async function fix(run, config, planned, built, checked) {
     return { ...result, ...await checks(run, config, STEPS[4], planned) };
 }
 
-async function writeRemarks(run, card, data, builder, options) {
+// The commits a push could publish: the card's last pushed commit while it is still an ancestor of head, else the point
+// where the card branch left the integration branch. Commits that an earlier attempt left on the branch are included.
+async function publishedBase(workspace, { expectedRemoteSha }, head, integrationBranch) {
+    if (expectedRemoteSha && await mergeBase(workspace, expectedRemoteSha, head) === expectedRemoteSha) return expectedRemoteSha;
+    return mergeBase(workspace, head, `refs/remotes/origin/${integrationBranch}`);
+}
+
+async function mergeBase(workspace, one, other) {
+    return (await gitIn(workspace, ["merge-base", one, other])).trim();
+}
+
+async function scanPublished(run, { integrationBranch }, prepared, head, secretScan) {
+    const base = await publishedBase(run.workspace, prepared, head, integrationBranch);
+    const findings = (secretScan ?? createSecretScan(run.secrets))(await readPatches(run.workspace, base, head));
+    return { base, findings };
+}
+
+const LISTED_FINDINGS = 5;
+
+function blockedRemarks(blocking) {
+    const listed = blocking.slice(0, LISTED_FINDINGS).map(({ rule, file, line }) => `${rule} in ${file}:${line}`);
+    const more = blocking.length > LISTED_FINDINGS ? ` and ${blocking.length - LISTED_FINDINGS} more` : "";
+    return `Possible secret in the change: ${listed.join(", ")}${more}. Nothing was pushed and the change was removed from the branch.`;
+}
+
+async function writeRemarks(run, card, data, { builder, builderOptions, config, secretScan }) {
     const { prepared, planned, built, checked, fixed } = data;
     const last = fixed === "skipped" ? checked : fixed;
+    const headCommit = fixed.headCommit ?? built.headCommit;
+    const { base, findings } = await scanPublished(run, config, prepared, headCommit, secretScan);
+    const blocking = findings.filter(({ block }) => block);
+    if (blocking.length) {
+        // Also drop the commits, so that a retry does not build on top of the secret.
+        await resetTo({ workspace: run.workspace, sha: base });
+        return { outcome: "failed", remarks: blockedRemarks(blocking) };
+    }
     const { result, tokens } = await run.callAgent("builder", builder, {
         card, plan: planned.plan, repoDir: run.workspace,
-        startCommit: prepared.startCommit, headCommit: fixed.headCommit ?? built.headCommit,
+        startCommit: prepared.startCommit, headCommit,
         checks: { pass: last.pass, failures: last.failures },
-        tirionSummary: [built.finalText, fixed.finalText].filter(Boolean).join("\n\n"), ...options,
+        tirionSummary: [built.finalText, fixed.finalText].filter(Boolean).join("\n\n"), ...builderOptions,
+        secretScan: () => findings,
     });
     // H1 rewrites attempt manifests on adoption. Keep the push lease baseline with the build handoff.
     run.save("remarks", { ...result, expectedRemoteSha: prepared.expectedRemoteSha });
@@ -162,7 +198,7 @@ export function create({ journal, agents = {}, config = readHarnessConfig(), pro
         implement(run, config, STEPS[2], prepared.startCommit, planned.brief, "Implement Nightshift plan"));
     const check = step(3, (run, planned) => checks(run, config, STEPS[3], planned));
     const fixStep = step(4, (run, planned, built, checked) => fix(run, config, planned, built, checked));
-    const remarks = step(5, (run, card, data) => writeRemarks(run, card, data, builder, { ...builderOptions, secretScan }));
+    const remarks = step(5, (run, card, data) => writeRemarks(run, card, data, { builder, builderOptions, config, secretScan }));
 
     return entrypoint({ name: "build", journal }, async ({ card }) => {
         const prepared = await prepareStep(card);
