@@ -2,12 +2,22 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readBootId } from "./boot-id.js";
 import { appEnv, environmentSecrets, safeError, safeText, subprocessEnv } from "./config.js";
 
 const TERM_GRACE_MS = 10_000;
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
+const MARKER_BYTES = 256;
 const PRIVATE_READ = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const pgidFile = (workspace) => join(workspace, ".nightshift", "tirion.pgid");
+
+// Tirion runs through sudo as another user, so its group cannot be signalled, and it is still running.
+export class UnstoppableProcessError extends Error {
+    constructor() {
+        super("Tirion could not be stopped; the harness restarts to clear it");
+        this.name = "UnstoppableProcessError";
+    }
+}
 
 export function tirionArgv({ workspace, resultFile, alias, config }) {
     if (typeof alias !== "string" || !/^[A-Za-z0-9-]+$/u.test(alias)) {
@@ -29,13 +39,15 @@ function parsePgid(value) {
     return /^[1-9]\d*$/u.test(value) && pgid > 1 && pgid <= 0x7fffffff ? pgid : null;
 }
 
+// False once the group is gone. EPERM means a live group that this user may not signal.
 function signalGroup(pgid, signal) {
     try {
         process.kill(-pgid, signal);
         return true;
     } catch (error) {
-        if (error.code !== "ESRCH") throw error;
-        return false;
+        if (error.code === "ESRCH") return false;
+        if (error.code === "EPERM") throw new UnstoppableProcessError();
+        throw error;
     }
 }
 
@@ -47,14 +59,25 @@ function unlinkIfPresent(file) {
     }
 }
 
-function readPgid(file) {
+// The marker is `<pgid> <boot id>`. The old format has only the pgid, and a boot id is null where none is available.
+function parseMarker(text) {
+    const [pgidText, boot = "", ...extra] = text.trim().split(/\s+/u);
+    const pgid = parsePgid(pgidText);
+    return pgid && extra.length === 0 ? { pgid, boot: boot || null } : null;
+}
+
+function markerText(pgid, boot) {
+    return boot ? `${pgid} ${boot}\n` : `${pgid}\n`;
+}
+
+function readMarker(file) {
     let fd;
     try {
         fd = openSync(file, PRIVATE_READ);
         if (!fstatSync(fd).isFile()) return null;
-        const buffer = Buffer.alloc(32);
+        const buffer = Buffer.alloc(MARKER_BYTES);
         const size = readSync(fd, buffer, 0, buffer.length);
-        return size < buffer.length ? parsePgid(buffer.toString("utf8", 0, size).trim()) : null;
+        return size < buffer.length ? parseMarker(buffer.toString("utf8", 0, size)) : null;
     } catch (error) {
         if (error.code === "ENOENT" || error.code === "ELOOP") return null;
         throw error;
@@ -81,44 +104,71 @@ function isHarnessGroup(pgid) {
     return pgid === ownGroup;
 }
 
+// A marker from an earlier boot names a pid that the reboot has ended, so it is dropped without a signal.
+function fromEarlierBoot({ boot }) {
+    const current = readBootId();
+    return Boolean(boot && current && boot !== current);
+}
+
+function staleGroup(marker) {
+    if (!marker || fromEarlierBoot(marker)) return null;
+    const { pgid } = marker;
+    if (pgid === process.pid || pgid === process.ppid) return null;
+    return signalGroup(pgid, 0) && !isHarnessGroup(pgid) ? pgid : null;
+}
+
 export function reapStaleTirion(workspace, log) {
-    let pgid;
-    let killed = false;
+    let pgid = null;
     try {
         const dir = join(workspace, ".nightshift");
         const file = pgidFile(workspace);
         const info = lstatSync(dir, { throwIfNoEntry: false });
         if (!info) return false;
         if (!info.isDirectory()) throw new Error("Invalid Tirion state directory");
-        pgid = readPgid(file);
-        if (pgid && pgid !== process.pid && pgid !== process.ppid && signalGroup(pgid, 0) && !isHarnessGroup(pgid)) {
-            killed = signalGroup(pgid, "SIGKILL");
-        }
+        const stale = staleGroup(readMarker(file));
+        if (stale !== null && signalGroup(stale, "SIGKILL")) pgid = stale;
         unlinkIfPresent(file);
-    } catch {
+    } catch (error) {
+        if (error instanceof UnstoppableProcessError) throw error;
         // Native filesystem/child-process errors can contain paths or argv.
         throw new Error("Unable to reap stale Tirion process group");
     }
-    if (killed) {
+    if (pgid !== null) {
         try {
             log?.warn("recovery", { details: { reason: "stale_tirion", pgid } });
         } catch {
             throw new Error("Unable to log Tirion recovery");
         }
     }
-    return killed;
+    return pgid !== null;
 }
 
-async function stopGroup(pgid) {
-    if (!signalGroup(pgid, "SIGTERM")) return;
-    const deadline = performance.now() + TERM_GRACE_MS;
-    while (signalGroup(pgid, 0)) {
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) {
-            signalGroup(pgid, "SIGKILL");
-            return;
+async function closesWithin(closed, ms) {
+    const timer = new AbortController();
+    try {
+        return await Promise.race([closed.then(() => true), sleep(ms, false, { signal: timer.signal })]);
+    } finally {
+        timer.abort();
+    }
+}
+
+async function stopGroup(pgid, closed, graceMs) {
+    try {
+        if (!signalGroup(pgid, "SIGTERM")) return;
+        const deadline = performance.now() + graceMs;
+        while (signalGroup(pgid, 0)) {
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) {
+                signalGroup(pgid, "SIGKILL");
+                return;
+            }
+            await sleep(Math.min(50, remaining));
         }
-        await sleep(Math.min(50, remaining));
+    } catch (error) {
+        if (!(error instanceof UnstoppableProcessError)) throw error;
+        // Only the child itself can end a sudo run now. A service stop signals the whole cgroup, so wait for that.
+        if (await closesWithin(closed, graceMs)) return;
+        throw error;
     }
 }
 
@@ -139,7 +189,7 @@ function capture(stream) {
     };
 }
 
-async function launch({ command, args, marker, briefText, signal, env }) {
+async function launch({ command, args, marker, briefText, signal, env, graceMs }) {
     const child = spawn(command, args, { detached: true, env, stdio: ["pipe", "pipe", "pipe"] });
     let spawnFailed = false;
     const closed = new Promise((resolve) => {
@@ -158,7 +208,7 @@ async function launch({ command, args, marker, briefText, signal, env }) {
     const stopFailure = new Promise((_, reject) => { rejectStop = reject; });
     const onAbort = () => {
         if (!child.pid || aborting) return;
-        aborting = stopGroup(child.pid);
+        aborting = stopGroup(child.pid, closed, graceMs);
         aborting.catch(rejectStop);
     };
     try {
@@ -166,7 +216,7 @@ async function launch({ command, args, marker, briefText, signal, env }) {
             const fd = openSync(marker, "wx", 0o600);
             ownsMarker = true;
             try {
-                writeFileSync(fd, `${child.pid}\n`);
+                writeFileSync(fd, markerText(child.pid, readBootId()));
                 fsyncSync(fd);
             } finally {
                 closeSync(fd);
@@ -181,6 +231,8 @@ async function launch({ command, args, marker, briefText, signal, env }) {
         canRemoveMarker = true;
         return { exit, stdout, stderr };
     } catch (error) {
+        // A group that cannot be stopped is still running: keep its marker, and do not wait for it.
+        if (error instanceof UnstoppableProcessError) throw error;
         if (child.pid) {
             signalGroup(child.pid, "SIGKILL");
             await closed;
@@ -219,7 +271,7 @@ function missingResultReason(exit, signal) {
     return "missing_or_invalid_result";
 }
 
-async function collectRun({ workspace, briefText, resultFile, signal, log, config, card, job, attempt, step, alias }, argv, clean, redactions) {
+async function collectRun({ workspace, briefText, resultFile, signal, log, config, card, job, attempt, step, alias, graceMs = TERM_GRACE_MS }, argv, clean, redactions) {
     if (signal?.aborted) return { reason: "aborted_before_spawn" };
     let exit;
     let result;
@@ -239,7 +291,9 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         writeTirionLog(config.dataDir, {
             event: "tirion_started", ...scope, model: clean(config.tirion.model), reasoning: clean(config.tirion.reasoning),
         }, clean);
-        const run = await launch({ ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal, env: appEnv(config.dataDir) });
+        const run = await launch({
+            ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal, env: appEnv(config.dataDir), graceMs,
+        });
         exit = run.exit;
         try {
             result = readResult(resultFile);
@@ -251,6 +305,7 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         writeFileSync(stderrFile, clean(run.stderr()), { flag: "wx", mode: 0o600 });
         return { exit, result, stdout, reason: result ? undefined : missingResultReason(exit, signal) };
     } catch (error) {
+        if (error instanceof UnstoppableProcessError) throw error;
         return { exit, result, stdout, reason: safeError(error, redactions) };
     }
 }

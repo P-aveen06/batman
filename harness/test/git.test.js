@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import test from "node:test";
 import {
-    commitStep, commitsSince, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, gitIn, headSha, prepareBranch, pushBranch, resetTo, trackedRemoteSha,
+    clearStaleLocks, commitStep, commitsSince, createAskpass, ensureClone, ensureIntegrationBranch, findTrailerCommit, gitIn, headSha, prepareBranch, pushBranch, resetTo,
+    trackedRemoteSha,
 } from "../lib/git.js";
 import { createRunLog } from "../lib/run-log.js";
 
@@ -371,4 +372,78 @@ test("ensureIntegrationBranch refuses an integration branch outside the agent na
     const { workspace, remote, clone } = fixture(t);
     await clone();
     await assert.rejects(ensureIntegrationBranch({ workspace, integrationBranch: "main", baseBranch: "main", allowedRepo: remote }), /agent\//u);
+});
+
+// Puts a fake `git` first on PATH for the rest of the test, so that a Git inspection runs the given script.
+function stubGit(t, root, script) {
+    const bin = mkdtempSync(join(root, "stub-"));
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    const previous = process.env.PATH;
+    t.after(() => { process.env.PATH = previous; });
+    process.env.PATH = `${bin}${delimiter}${previous}`;
+}
+
+test("a Git inspection that hangs is stopped at its limit, and its process does not outlive it", async (t) => {
+    const { root, workspace, clone } = fixture(t);
+    await clone();
+    const pidFile = join(root, "hung-git.pid");
+    stubGit(t, root, `echo $$ > '${pidFile}'\nexec sleep 300`);
+    await assert.rejects(gitIn(workspace, ["log", "-1"], { timeoutMs: 200 }),
+        { name: "CommandTimeoutError", message: "Git inspection was stopped after 200 ms" });
+    assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" });
+});
+
+test("a Git inspection whose output passes the 16 MiB cap is stopped and fails without an exit status", async (t) => {
+    const { root, workspace, clone } = fixture(t);
+    await clone();
+    stubGit(t, root, "exec yes");
+    await assert.rejects(gitIn(workspace, ["log"]), { message: "Git inspection failed" });
+});
+
+test("clearStaleLocks removes a repository's stale lock files, counts them, and leaves the repository usable", async (t) => {
+    const { workspace, clone } = fixture(t);
+    await clone();
+    const gitDir = join(workspace, ".git");
+    const locks = ["index.lock", "HEAD.lock", join("refs", "heads", "agent", "task-42.lock"), join("logs", "refs", "heads", "main.lock")]
+        .map((name) => join(gitDir, name));
+    for (const lock of locks) {
+        mkdirSync(dirname(lock), { recursive: true });
+        writeFileSync(lock, "");
+    }
+    assert.throws(() => git(workspace, "commit", "--allow-empty", "--no-gpg-sign", "-m", "blocked"));
+    assert.equal(await clearStaleLocks(workspace), 4);
+    assert.ok(locks.every((lock) => !existsSync(lock)));
+    assert.equal(await clearStaleLocks(workspace), 0);
+    git(workspace, "commit", "--allow-empty", "--no-gpg-sign", "-m", "usable again");
+    assert.equal(git(workspace, "log", "-1", "--format=%s"), "usable again");
+    assert.ok(existsSync(join(gitDir, "config")));
+});
+
+test("clearStaleLocks does not follow links out of the repository", async (t) => {
+    const { root, workspace, clone } = fixture(t);
+    await clone();
+    const gitDir = join(workspace, ".git");
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "victim.lock"), "");
+    writeFileSync(join(outside, "target.txt"), "");
+    symlinkSync(outside, join(gitDir, "refs", "linked"));
+    symlinkSync(join(outside, "target.txt"), join(gitDir, "HEAD.lock"));
+    assert.equal(await clearStaleLocks(workspace), 0);
+    assert.ok(existsSync(join(outside, "victim.lock")));
+    assert.ok(existsSync(join(outside, "target.txt")));
+    assert.ok(lstatSync(join(gitDir, "HEAD.lock")).isSymbolicLink());
+});
+
+test("clearStaleLocks does nothing when .git is a link or the folder is not a repository", async (t) => {
+    const { root } = fixture(t);
+    const real = join(root, "real-git");
+    mkdirSync(real);
+    writeFileSync(join(real, "index.lock"), "");
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    symlinkSync(real, join(linked, ".git"));
+    assert.equal(await clearStaleLocks(linked), 0);
+    assert.equal(await clearStaleLocks(join(root, "not-a-repository")), 0);
+    assert.ok(existsSync(join(real, "index.lock")));
 });

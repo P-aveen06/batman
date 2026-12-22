@@ -33,6 +33,9 @@ async function readResponse(response, secrets) {
 }
 
 const TASKS_TIMEOUT_MS = 10_000;
+const POST_TIMEOUT_MS = 30_000;
+// The monitor beats every minute and skips a beat while one is pending, so a heartbeat retries once, soon.
+const HEARTBEAT = Object.freeze({ timeoutMs: 20_000, retryDelays: Object.freeze([5_000]) });
 
 const isCard = (card) => card !== null && typeof card === "object" && ["number", "string"].includes(typeof card.id);
 
@@ -46,7 +49,7 @@ function flattenTasks(body) {
 }
 
 export function createBoardClient({
-    boardUrl, token, fetch = globalThis.fetch, sleep = delay,
+    boardUrl, token, fetch = globalThis.fetch, sleep = delay, timeoutSignal = (ms) => AbortSignal.timeout(ms),
     retryDelaysMs = DEFAULT_RETRY_DELAYS_MS, log,
 }) {
     const base = trimBoardUrl(boardUrl);
@@ -65,35 +68,41 @@ export function createBoardClient({
         }
     }
 
-    async function post(route, body, epoch, signal) {
+    // Each attempt has its own timeout. A timeout is a network failure, so it is retried; a caller's abort is not.
+    function attemptSignal(timeoutMs, signal) {
+        const timeout = timeoutSignal(timeoutMs);
+        return signal ? AbortSignal.any([timeout, signal]) : timeout;
+    }
+
+    async function post(route, body, epoch, signal, { timeoutMs = POST_TIMEOUT_MS, retryDelays = retryDelaysMs } = {}) {
         const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
         if (epoch !== undefined) headers["X-Lease-Epoch"] = epoch;
-        const options = { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal };
         for (let attempt = 0; ; attempt++) {
+            const options = { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal: attemptSignal(timeoutMs, signal) };
             try {
                 return await send(prefix + route, options);
             } catch (error) {
-                if (signal?.aborted || error.status < 500 || attempt >= retryDelaysMs.length) throw error;
+                if (signal?.aborted || error.status < 500 || attempt >= retryDelays.length) throw error;
                 log?.warn("recovery", { details: { reason: "board_retry", status: error.status, retry: attempt + 1 } });
-                if (signal) await sleep(retryDelaysMs[attempt], undefined, { signal });
-                else await sleep(retryDelaysMs[attempt]);
+                if (signal) await sleep(retryDelays[attempt], undefined, { signal });
+                else await sleep(retryDelays[attempt]);
             }
         }
     }
 
     async function tasks(signal) {
-        const timeout = AbortSignal.timeout(TASKS_TIMEOUT_MS);
+        const timeout = timeoutSignal(TASKS_TIMEOUT_MS);
         // Public and unauthenticated: no token, and one attempt only.
         const options = { method: "GET", redirect: "error", signal: signal ? AbortSignal.any([timeout, signal]) : timeout };
         return flattenTasks(await send(`${base}/api/tasks`, options));
     }
 
-    const task = (id, epoch, route, body) => post(`/tasks/${encodeURIComponent(id)}/${route}`, body, epoch);
+    const task = (id, epoch, route, body, policy) => post(`/tasks/${encodeURIComponent(id)}/${route}`, body, epoch, undefined, policy);
     return {
         tasks,
         claim: (holder, projects) => post("/claim", projects === undefined || projects === null ? { holder } : { holder, projects }),
         health: (body, signal) => post("/health", body, undefined, signal),
-        heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}),
+        heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}, HEARTBEAT),
         result: (id, epoch, body) => task(id, epoch, "result", body),
         event: (id, epoch, body) => task(id, epoch, "events", body),
         saveAcceptanceChecks: (id, epoch, checks, key) => task(id, epoch, "acceptance-checks", {

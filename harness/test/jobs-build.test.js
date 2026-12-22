@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { STEPS } from "../jobs/build.js";
+import { runLoggedInstall, STEPS } from "../jobs/build.js";
 import { LeaseLostError } from "../lib/board-client.js";
 import { attachApis, fakeToken, git, markTestsFail, setupJobs, until } from "./fixtures/jobs-support.js";
 
@@ -454,4 +455,33 @@ test("a login in a URL is a weak finding: the build finishes and the Builder rec
     assert.deepEqual(flags.map(({ rule, file, line, block }) => ({ rule, file, line, block })), [
         { rule: "secret.basic-auth-url", file: "link.txt", line: 1, block: false },
     ]);
+});
+
+function installWorkspace(t) {
+    const dataDir = mkdtempSync(join(tmpdir(), "build-install-"));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    const workspace = join(dataDir, "workspace");
+    mkdirSync(workspace);
+    return { workspace, dataDir, log: join(workspace, ".nightshift", "install.log") };
+}
+
+test("a dependency install that runs past its limit is stopped and reported at that limit", async (t) => {
+    const { workspace, dataDir, log } = installWorkspace(t);
+    await assert.rejects(runLoggedInstall("echo started; exec sleep 300", workspace, dataDir, 200),
+        { name: "CommandTimeoutError", message: "Dependency install was stopped after 200 ms" });
+    assert.equal(readFileSync(log, "utf8"), "started\n");
+});
+
+test("a successful dependency install writes its log privately and passes", async (t) => {
+    const { workspace, dataDir, log } = installWorkspace(t);
+    assert.deepEqual(await runLoggedInstall("echo installed", workspace, dataDir), { pass: true });
+    assert.equal(readFileSync(log, "utf8"), "installed\n");
+    assert.equal(statSync(log).mode & 0o777, 0o600);
+});
+
+test("a failed dependency install fails with a pointer to its log and keeps the output in the log", async (t) => {
+    const { workspace, dataDir, log } = installWorkspace(t);
+    await assert.rejects(runLoggedInstall("echo registry refused; exit 4", workspace, dataDir),
+        { message: "Dependency install failed; see .nightshift/install.log" });
+    assert.equal(readFileSync(log, "utf8"), "registry refused\n");
 });

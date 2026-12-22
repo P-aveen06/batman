@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { prepareApp, withApp } from "../lib/checks/app-runner.js";
+import { COMMAND_LIMITS_MS } from "../lib/run-shell.js";
 import { runHttpCheck } from "../lib/checks/http-runner.js";
 import { runChecks } from "../lib/checks/index.js";
 import { validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
@@ -559,4 +560,20 @@ test("eval HTTP scoring requires each purpose to match on baseline and every che
     assert.equal(unavailable.buggy[0].runnerRetries, 1);
     assert.equal((await scoreChecks(testCase, [])).passed, false);
     assert.equal(await scoreChecks({ expected: { needsHuman: true } }), "skipped (needs human input)");
+});
+
+test("a build that runs past its limit fails with the stop line, and nothing it started keeps running", async (t) => {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-build-limit-"));
+    t.after(() => rm(repoDir, { recursive: true, force: true }));
+    const buildCmd = "echo $$ > build.pid; exec sleep 300";
+    await assert.rejects(prepareApp({ repoDir, revision: "slow-build", buildCmd, limits: { ...COMMAND_LIMITS_MS, build: 200 } }),
+        /failed \(Stopped after 200 ms: the command did not finish\.\)/u);
+    await assertProcessStopped(Number(await readFile(join(repoDir, "build.pid"), "utf8")));
+});
+
+test("an install that runs past its limit fails with the stop line", async (t) => {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-install-limit-"));
+    t.after(() => rm(repoDir, { recursive: true, force: true }));
+    await assert.rejects(prepareApp({ repoDir, revision: "slow-install", installCmd: "exec sleep 300", limits: { ...COMMAND_LIMITS_MS, install: 200 } }),
+        /failed \(Stopped after 200 ms: the command did not finish\.\)/u);
 });

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { entrypoint } from "@future-agi/omega-core";
+import { entrypoint, task as omegaTask } from "@future-agi/omega-core";
 import { createDispatcher, createMirror } from "../dispatcher.js";
 import { STEPS as shipSteps } from "../jobs/ship.js";
 import { STEPS as validationSteps } from "../jobs/validation.js";
@@ -19,6 +19,7 @@ import { readProjects } from "../lib/projects.js";
 import { loggedStep, withRunContext } from "../lib/run-context.js";
 import { createRunLog } from "../lib/run-log.js";
 import { createState, stepsFingerprint } from "../lib/state.js";
+import { UnstoppableProcessError } from "../lib/tirion.js";
 import { JOBS } from "./fixtures/fake-jobs.js";
 import { routeHealthFetch, setupHealthApis } from "./fixtures/health-support.js";
 
@@ -147,7 +148,7 @@ async function setupJob(t, name, steps) {
             });
         },
     };
-    h.dispatcher = createDispatcher({ ...h, jobs: { [name]: job } });
+    h.dispatcher = createDispatcher({ ...h, checkHealth: async () => [], jobs: { [name]: job } });
     return h;
 }
 
@@ -199,11 +200,11 @@ function installModules(workspace) {
 
 const modulePaths = (workspace) => [join(workspace, "node_modules"), join(workspace, "web", "node_modules")];
 
-function startChild(t, h, api) {
+function startChild(t, h, api, jobsModule = "./fixtures/fake-jobs.js") {
     const preload = `globalThis.fetch = (${routeHealthFetch.toString()})(${JSON.stringify(api.url)});`;
     const child = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`,
         fileURLToPath(new URL("../dispatcher.js", import.meta.url))], {
-        env: { ...process.env, ...h.env, NIGHTSHIFT_JOBS_MODULE: new URL("./fixtures/fake-jobs.js", import.meta.url).href },
+        env: { ...process.env, ...h.env, NIGHTSHIFT_JOBS_MODULE: new URL(jobsModule, import.meta.url).href },
         stdio: "ignore",
     });
     const exited = once(child, "exit");
@@ -545,12 +546,13 @@ test("stop keeps current state and a recovery transport error neither clears it 
     const saved = h.state.readCurrent();
     assert.equal(saved.threadId, "build-1");
     // Fault only the replacement's heartbeat; an in-flight heartbeat from the stopped process can still arrive.
-    let failRecovery = true;
+    // A heartbeat retries once, so the fault must hit both of its attempts; the retry pause is not waited for.
+    let failedHeartbeats = 0;
     const board = createBoardClient({
-        ...h.config, retryDelaysMs: [],
+        ...h.config, retryDelaysMs: [], sleep: async () => {},
         fetch(url, options) {
-            if (failRecovery && url.endsWith("/heartbeat")) {
-                failRecovery = false;
+            if (failedHeartbeats < 2 && url.endsWith("/heartbeat")) {
+                failedHeartbeats += 1;
                 throw new Error("Connection closed");
             }
             return fetch(url, options);
@@ -824,7 +826,7 @@ function projectsOf(h, list = PROJECTS) {
 }
 
 // A dispatcher whose fake build job records the config and the input it is given.
-function projectDispatcher(h, { projects, checkHealth = async () => [] }) {
+function projectDispatcher(h, { projects, checkHealth = async () => [], clock }) {
     const configs = [];
     const inputs = [];
     const build = JOBS.build;
@@ -833,7 +835,7 @@ function projectDispatcher(h, { projects, checkHealth = async () => [] }) {
         const workflow = build.create(args);
         return { invoke(input, options) { inputs.push(input); return workflow.invoke(input, options); } };
     } } };
-    return { dispatcher: createDispatcher({ ...h, jobs, projects, checkHealth }), configs, inputs };
+    return { dispatcher: createDispatcher({ ...h, jobs, projects, checkHealth, clock }), configs, inputs };
 }
 
 test("a claim sends the project ids when there is a projects file, and no list when there is none", async (t) => {
@@ -984,19 +986,21 @@ test("no project is claimed when a failure is shared by all projects", async (t)
     assert.deepEqual(h.fake.healthReports.at(-1), { healthy: false, failures });
 });
 
-// The card's workspace is removed first, so a workspace made by the run shows up.
-async function blockedCard(t, project) {
+const clockAt = (iso) => ({ now: () => Date.parse(iso) });
+
+// The card's workspace is removed first, so a workspace made by the run shows up. Without `fromFile`, the harness has no projects file.
+async function blockedCard(t, project, { fromFile = true, clock } = {}) {
     const h = await setup(t);
-    const projects = projectsOf(h);
+    const projects = fromFile ? projectsOf(h) : readProjects(h.config, {});
     rmSync(h.workspace, { recursive: true, force: true });
     h.fake.project = project;
-    const { dispatcher, configs } = projectDispatcher(h, { projects });
+    const { dispatcher, configs } = projectDispatcher(h, { projects, clock });
     await dispatcher.runOnce();
     return { h, configs };
 }
 
 test("a card of a project missing from the file fails with a repo_setup blocker, before any workspace or job work", async (t) => {
-    const { h, configs } = await blockedCard(t, { id: "gamma", repo: "owner/gamma" });
+    const { h, configs } = await blockedCard(t, { id: "gamma", repo: "owner/gamma" }, { clock: clockAt("2026-12-22T10:00:00.000Z") });
     assert.deepEqual(configs, []);
     assert.equal(existsSync(h.workspace), false);
     assert.deepEqual(h.trace(), []);
@@ -1006,17 +1010,133 @@ test("a card of a project missing from the file fails with a repo_setup blocker,
     assert.equal(body.job, "build");
     assert.equal(body.remarks, `This card's project "gamma" is not set up on the harness. Add it to projects.json, then run the card again.`);
     assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
-    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-0:failed"]]);
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:blocked-2026-12-22T10:00:00.000Z:failed"]]);
     assert.equal(h.state.readCurrent(), null);
 });
 
 test("a card whose repo differs from its project's repo fails with a repo_setup blocker, before any workspace or job work", async (t) => {
-    const { h, configs } = await blockedCard(t, { id: "beta", repo: "owner/elsewhere" });
+    const { h, configs } = await blockedCard(t, { id: "beta", repo: "owner/elsewhere" }, { clock: clockAt("2026-12-22T10:00:00.000Z") });
     assert.deepEqual(configs, []);
     assert.equal(existsSync(h.workspace), false);
     assert.deepEqual(h.trace(), []);
     const [body] = h.fake.resultRequests;
     assert.equal(body.remarks, `The board and the harness disagree about the repo of project "beta". Fix the project's repo, then run the card again.`);
     assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
-    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-0:failed"]]);
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:blocked-2026-12-22T10:00:00.000Z:failed"]]);
+});
+
+test("a blocked card's result key changes with each claim, so a later claim of the same attempt is not a replay", async (t) => {
+    const h = await setup(t);
+    const projects = projectsOf(h);
+    h.fake.project = { id: "gamma", repo: "owner/gamma" };
+    const first = projectDispatcher(h, { projects, clock: clockAt("2026-12-22T10:00:00.000Z") });
+    await first.dispatcher.runOnce();
+    h.fake.queued = true;
+    const second = projectDispatcher(h, { projects, clock: clockAt("2026-12-22T11:00:00.000Z") });
+    await second.dispatcher.runOnce();
+    assert.deepEqual(results(h), [
+        ["failed", "card-42:build-1:blocked-2026-12-22T10:00:00.000Z:failed"],
+        ["failed", "card-42:build-1:blocked-2026-12-22T11:00:00.000Z:failed"],
+    ]);
+    assert.equal(h.fake.resultRequests.length, 2);
+});
+
+test("without a projects file, a card whose project has no repo from the board fails as an unknown project", async (t) => {
+    const { h, configs } = await blockedCard(t, { id: "gamma" }, { fromFile: false });
+    assert.deepEqual(configs, []);
+    assert.equal(existsSync(h.workspace), false);
+    const [body] = h.fake.resultRequests;
+    assert.equal(body.remarks, `This card's project "gamma" is not set up on the harness. Add it to projects.json, then run the card again.`);
+    assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
+});
+
+test("without a projects file, a card of the env repo's project runs with the env settings and its project id", async (t) => {
+    const h = await setup(t);
+    h.fake.project = { id: "todo", repo: h.config.repo };
+    const { dispatcher, configs } = projectDispatcher(h, { projects: readProjects(h.config, {}) });
+    await dispatcher.runOnce();
+    assert.equal(configs[0].project, "todo");
+    assert.equal(configs[0].repo, h.config.repo);
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+});
+
+test("without a projects file, a card whose repo differs from the env repo is still refused by the repo check", async (t) => {
+    const { h, configs } = await blockedCard(t, { id: "todo", repo: "owner/elsewhere" }, { fromFile: false, clock: clockAt("2026-12-22T10:00:00.000Z") });
+    assert.deepEqual(configs, []);
+    const [body] = h.fake.resultRequests;
+    assert.equal(body.remarks, `The board and the harness disagree about the repo of project "todo". Fix the project's repo, then run the card again.`);
+    assert.deepEqual(body.blocker, { code: "repo_setup", detail: body.remarks });
+});
+
+test("a leftover that cannot be cleared is logged, and the card still runs its job", async (t) => {
+    const h = await setup(t);
+    writeFileSync(join(h.workspace, ".nightshift"), "a file where the state folder should be");
+    await h.dispatcher.runOnce();
+    const recovery = h.logs().find(({ event, details }) => event === "recovery" && details?.reason === "leftovers_not_cleared");
+    assert.equal(recovery?.level, "warn");
+    assert.equal(recovery?.details.error, "Unable to reap stale Tirion process group");
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+});
+
+test("an unstoppable Tirion rejects start(), keeps current.json, releases the lock, and posts no result", async (t) => {
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-decide"]);
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two") throw new UnstoppableProcessError();
+    };
+    await assert.rejects(h.dispatcher.start(), UnstoppableProcessError);
+    assert.equal(h.state.readCurrent()?.threadId, "build-1");
+    assert.equal(existsSync(join(h.dir, "state", "harness.pid")), false);
+    assert.equal(h.fake.resultRequests.length, 0);
+    assert.ok(h.logs().some(({ event, details }) => event === "recovery" && details?.reason === "tirion_unstoppable"));
+});
+
+test("a card that starts clears the stale Git locks of its repository and logs how many it removed", async (t) => {
+    const h = await setup(t);
+    const gitDir = join(h.workspace, ".git");
+    mkdirSync(join(gitDir, "refs", "heads"), { recursive: true });
+    writeFileSync(join(gitDir, "index.lock"), "");
+    writeFileSync(join(gitDir, "refs", "heads", "agent-task-42.lock"), "");
+    await h.dispatcher.runOnce();
+    assert.equal(existsSync(join(gitDir, "index.lock")), false);
+    assert.equal(existsSync(join(gitDir, "refs", "heads", "agent-task-42.lock")), false);
+    const recovery = h.logs().find(({ event, details }) => event === "recovery" && details?.reason === "stale_git_lock");
+    assert.deepEqual(recovery?.details, { reason: "stale_git_lock", count: 2 });
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+});
+
+test("an unstoppable Tirion thrown inside an Omega task reaches the dispatcher as the same error", async (t) => {
+    const h = await setup(t);
+    const unstoppable = new UnstoppableProcessError();
+    const step = omegaTask("01-one", async () => { throw unstoppable; });
+    const job = {
+        VERSION: "fake-v1", STEPS: ["01-one"],
+        create({ journal }) {
+            return entrypoint({ name: "build", journal }, async () => step());
+        },
+    };
+    h.dispatcher = createDispatcher({ ...h, checkHealth: async () => [], jobs: { build: job } });
+    await assert.rejects(h.dispatcher.start(), (error) => error === unstoppable);
+    assert.equal(h.fake.resultRequests.length, 0);
+});
+
+test("an unstoppable Tirion exits the harness with code 1 even while its child handle is open", { timeout: 20_000 }, async (t) => {
+    let pidFile;
+    // After hooks run in registration order: this must run before setup() removes the workspace that holds the pid file.
+    t.after(() => {
+        if (!pidFile || !existsSync(pidFile)) return;
+        try {
+            process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+        } catch (error) {
+            if (error.code !== "ESRCH") throw error;
+        }
+    });
+    const api = await setupHealthApis(t);
+    const h = await setup(t, api.env);
+    pidFile = join(h.workspace, "unstoppable.pid");
+    const { exited } = startChild(t, h, api, "./fixtures/unstoppable-jobs.js");
+    const [code] = await exited;
+    assert.equal(code, 1);
+    assert.ok(existsSync(pidFile));
+    assert.ok(h.logs().some(({ event, details }) => event === "recovery" && details?.reason === "tirion_unstoppable"));
+    assert.equal(h.fake.resultRequests.length, 0);
 });

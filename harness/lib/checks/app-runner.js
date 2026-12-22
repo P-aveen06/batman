@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { hasStaleDependencyInstall, installDependencies } from "../install-dependencies.js";
+import { COMMAND_LIMITS_MS, runShell, stoppedLine } from "../run-shell.js";
 
 const READY_MS = 20_000;
 const STOP_MS = 2_000;
@@ -45,9 +46,15 @@ function splitStartCommand(command) {
     return args;
 }
 
-function launch(command, args, options) {
-    const env = { ...process.env, ...options.env };
+// The app and its install and build never receive the OpenCode key.
+function processEnv(extra) {
+    const env = { ...process.env, ...extra };
     delete env.OPENCODE_API_KEY;
+    return env;
+}
+
+function launch(command, args, options) {
+    const env = processEnv(options.env);
     const spawnedAt = performance.now();
     const child = spawn(command, args, { ...options, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
@@ -66,18 +73,21 @@ function launch(command, args, options) {
     return { child, done, exited, output: () => output.trim() };
 }
 
-async function runCommand(command, cwd) {
+async function runCommand(command, cwd, timeoutMs) {
     if (!command) {
         return;
     }
-    const process = launch(command, [], { cwd, shell: true });
-    const { code, signal, error } = await process.done;
-    if (code !== 0) {
-        throw new Error(`${command} failed (${error?.message ?? signal ?? code}): ${process.output()}`);
+    let output = "";
+    const { code, signal, error, timedOut } = await runShell(command, {
+        cwd, env: processEnv(), timeoutMs, onOutput: (chunk) => { output = (output + chunk).slice(-4000); },
+    });
+    if (timedOut || code !== 0) {
+        const reason = timedOut ? stoppedLine(timeoutMs) : error?.message ?? signal ?? code;
+        throw new Error(`${command} failed (${reason}): ${output.trim()}`);
     }
 }
 
-export async function prepareApp({ repoDir = process.cwd(), revision, installCmd, buildCmd }) {
+export async function prepareApp({ repoDir = process.cwd(), revision, installCmd, buildCmd, limits = COMMAND_LIMITS_MS }) {
     const cwd = await realpath(repoDir);
     const head = revision ?? await git("git", ["rev-parse", "HEAD"], { cwd }).then(({ stdout }) => stdout.trim(), () => null);
     const key = JSON.stringify([cwd, head, installCmd, buildCmd]);
@@ -89,10 +99,10 @@ export async function prepareApp({ repoDir = process.cwd(), revision, installCmd
     if (!builds.has(key)) {
         builds.set(key, (async () => {
             await installDependencies(cwd, installCmd, async (command, workspace) => {
-                await runCommand(command, workspace);
+                await runCommand(command, workspace, limits.install);
                 return { pass: true };
             });
-            await runCommand(buildCmd, cwd);
+            await runCommand(buildCmd, cwd, limits.build);
         })().catch((error) => {
             builds.delete(key);
             throw error;

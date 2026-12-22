@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -60,13 +60,50 @@ test("lock refuses a live process and takes over a stale pid", (t) => {
     state.acquireLock();
     assert.throws(() => other.acquireLock(), /already held/u);
     other.releaseLock();
-    assert.equal(Number(readFileSync(path, "utf8")), process.pid);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, process.pid);
     state.releaseLock();
     assert.equal(existsSync(path), false);
     writeFileSync(path, "2147483647\n");
     other.acquireLock();
-    assert.equal(Number(readFileSync(path, "utf8")), process.pid);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, process.pid);
     other.releaseLock();
+    assert.equal(existsSync(path), false);
+});
+
+test("a lock from another boot is stale even when its pid is alive here", (t) => {
+    const { dir } = setup(t);
+    const path = join(dir, "state", "harness.pid");
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid, boot: "boot-old" })}\n`);
+    const state = createState(dir, { bootId: "boot-new" });
+    state.acquireLock();
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { pid: process.pid, boot: "boot-new" });
+    state.releaseLock();
+    assert.equal(existsSync(path), false);
+});
+
+test("a lock from this boot with a live pid is refused, and so is an old-format lock with a live pid", (t) => {
+    const { dir } = setup(t);
+    const path = join(dir, "state", "harness.pid");
+    mkdirSync(join(dir, "state"), { recursive: true });
+    const state = createState(dir, { bootId: "boot-now" });
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid, boot: "boot-now" })}\n`);
+    assert.throws(() => state.acquireLock(), /already held/u);
+    writeFileSync(path, `${process.pid}\n`);
+    assert.throws(() => state.acquireLock(), /already held/u);
+    assert.equal(readFileSync(path, "utf8"), `${process.pid}\n`);
+});
+
+test("without a boot id on either side the pid alone decides the lock", (t) => {
+    const { dir } = setup(t);
+    const path = join(dir, "state", "harness.pid");
+    mkdirSync(join(dir, "state"), { recursive: true });
+    const state = createState(dir, { bootId: null });
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid, boot: "boot-old" })}\n`);
+    assert.throws(() => state.acquireLock(), /already held/u);
+    writeFileSync(path, `${JSON.stringify({ pid: 2147483647, boot: "boot-old" })}\n`);
+    state.acquireLock();
+    state.releaseLock();
     assert.equal(existsSync(path), false);
 });
 

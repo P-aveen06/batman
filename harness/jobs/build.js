@@ -1,8 +1,7 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { entrypoint } from "@future-agi/omega-core";
 import { runBuilder } from "../agents/builder.js";
 import { runPlanner } from "../agents/planner.js";
@@ -15,28 +14,40 @@ import { installDependencies } from "../lib/install-dependencies.js";
 import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
 import { createSecretScan } from "../lib/secret-scan.js";
+import { COMMAND_LIMITS_MS, CommandTimeoutError, runShell } from "../lib/run-shell.js";
 import { reapStaleTirion, runTirion, tirionSessionTokens } from "../lib/tirion.js";
 
 export const VERSION = 1;
 export const STEPS = ["01-prepare-branch", "02-plan", "03-run-tirion", "04-check", "05-fix-if-needed", "06-remarks"];
 
-const exec = promisify(execFile);
 const ENVIRONMENT = "## Environment\nDependencies are already installed (node_modules is present). Do not run npm install, npm ci, or any other network command; run the tests with the existing scripts.";
 
-async function runLoggedInstall(command, workspace, dataDir) {
+// The install's output goes straight to install.log as it arrives, so it is never held in memory.
+export async function runLoggedInstall(command, workspace, dataDir, timeoutMs = COMMAND_LIMITS_MS.install) {
     const dir = join(workspace, ".nightshift");
-    const env = appEnv(dataDir);
     const logFile = join(dir, "install.log");
     await mkdir(dir, { recursive: true, mode: 0o2770 });
     await rm(logFile, { force: true });
     await writeFile(logFile, "", { flag: "wx", mode: 0o600 });
+    const fd = openSync(logFile, "a");
+    let logFailed = false;
+    let result;
     try {
-        await exec("/bin/sh", ["-c", 'exec /bin/sh -c "$1" > "$2" 2>&1', "nightshift-install", command, logFile], {
-            cwd: workspace, env,
+        result = await runShell(command, {
+            cwd: workspace, env: appEnv(dataDir), timeoutMs,
+            onOutput: (text) => {
+                try {
+                    writeSync(fd, text);
+                } catch {
+                    logFailed = true;
+                }
+            },
         });
-    } catch {
-        throw new Error("Dependency install failed; see .nightshift/install.log");
+    } finally {
+        closeSync(fd);
     }
+    if (result.timedOut) throw new CommandTimeoutError("Dependency install", timeoutMs);
+    if (logFailed || result.code !== 0) throw new Error("Dependency install failed; see .nightshift/install.log");
     return { pass: true };
 }
 

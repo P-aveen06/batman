@@ -94,6 +94,15 @@ test("without a projects file, only the env config exists, and any project id is
     assert.throws(() => projects.configFor("alpha"), UnknownProjectError);
 });
 
+test("without a projects file, a project id gets the env config with that id only when the board sent its repo", () => {
+    const projects = readProjects(config, {});
+    const card = projects.configFor("alpha", "fixture/base");
+    assert.equal(card.project, "alpha");
+    assert.equal(card.repo, config.repo);
+    assert.equal(config.project, undefined, "the env config is not changed");
+    assert.throws(() => projects.configFor("alpha", null), UnknownProjectError);
+});
+
 test("finds the projects file from HARNESS_PROJECTS_FILE, else from the systemd credentials folder", (t) => {
     const file = fileWith(t, { projects: [alpha] });
     assert.equal(projectsFile({ HARNESS_PROJECTS_FILE: "/etc/custom.json", CREDENTIALS_DIRECTORY: "/unused" }), "/etc/custom.json");

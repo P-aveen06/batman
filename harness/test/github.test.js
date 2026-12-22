@@ -303,3 +303,28 @@ test("a stalled log download is abandoned at the timeout without leaking the tok
     await assert.rejects(github.jobLog({ jobId: 7 }), (error) => error instanceof GitHubError && !error.stack.includes(token));
     assert.equal(calls[1].signal.aborted, true);
 });
+
+test("a request that gets no answer is abandoned at the request timeout and fails without a status", async () => {
+    const calls = [];
+    const fetch = (_href, init) => {
+        calls.push(init);
+        return stalledDownload(init.signal);
+    };
+    const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl, requestTimeoutMs: 20 });
+    await assert.rejects(github.findPull({ branch: "agent/task-1", base: "agent/integration" }),
+        (error) => error instanceof GitHubError && error.status === undefined && error.message === "GitHub: Request failed" && !error.stack.includes(token));
+    assert.equal(calls[0].signal.aborted, true);
+});
+
+test("a response whose body stalls is abandoned at the request timeout as a failed request", async () => {
+    const calls = [];
+    const fetch = (_href, init) => {
+        calls.push(init);
+        const body = new ReadableStream({ start: (controller) => stalledDownload(init.signal).catch((error) => controller.error(error)) });
+        return Promise.resolve(new Response(body, { status: 200 }));
+    };
+    const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl, requestTimeoutMs: 20 });
+    await assert.rejects(github.findPull({ branch: "agent/task-1", base: "agent/integration" }),
+        (error) => error instanceof GitHubError && error.status === undefined && error.message === "GitHub: Request failed");
+    assert.equal(calls[0].signal.aborted, true);
+});

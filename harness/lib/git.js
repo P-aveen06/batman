@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { environmentSecrets, subprocessEnv } from "./config.js";
+import { COMMAND_LIMITS_MS, CommandTimeoutError, runProcess } from "./run-shell.js";
 
-const exec = promisify(execFile);
+const MAX_STDOUT = 16 * 1024 * 1024;
+const LOCK_FILES = ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "shallow.lock", "ORIG_HEAD.lock"];
+const LOCK_TREES = ["refs", "logs"];
 const TRAILER = "Nightshift-Step";
 const CARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -47,18 +48,19 @@ function gitEnv(askpass) {
     return env;
 }
 
-async function run(workspace, args, { askpass, allowMissing = false, operation = args[0] } = {}) {
-    try {
-        const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
-            cwd: workspace, env: gitEnv(askpass), maxBuffer: 16 * 1024 * 1024,
-        });
-        return stdout;
-    } catch (error) {
-        if (allowMissing && error.code === 1) return null;
-        // Child errors can include argv, stderr, and credentials. Do not retain them as a cause.
-        const exit = Number.isInteger(error.code) ? ` (exit ${error.code})` : "";
-        throw new Error(`Git ${operation} failed${exit}`);
-    }
+async function run(workspace, args, { askpass, allowMissing = false, operation = args[0], timeoutMs = COMMAND_LIMITS_MS.git } = {}) {
+    let stdout = "";
+    const { code, timedOut, overflow, incomplete } = await runProcess("git", [...GIT_OPTIONS, ...args], {
+        cwd: workspace, env: gitEnv(askpass), timeoutMs, maxBuffer: MAX_STDOUT, onStdout: (chunk) => { stdout += chunk; },
+    });
+    if (timedOut) throw new CommandTimeoutError(`Git ${operation}`, timeoutMs);
+    // Output cut short by the size cap, or still arriving when the command ended, is never a result.
+    const cut = overflow || incomplete;
+    if (!cut && code === 0) return stdout;
+    if (!cut && allowMissing && code === 1) return null;
+    // Child errors can include argv, stderr, and credentials. Do not retain them as a cause.
+    const exit = Number.isInteger(code) && !incomplete ? ` (exit ${code})` : "";
+    throw new Error(`Git ${operation} failed${exit}`);
 }
 
 function assertRepoUrl(url, askpass) {
@@ -266,7 +268,35 @@ export async function commitsSince({ workspace, startCommit }) {
 }
 
 // For trusted local inspection only. Network operations must use the guarded helpers above.
-export async function gitIn(workspace, args) {
+export async function gitIn(workspace, args, { timeoutMs } = {}) {
     if (!Array.isArray(args) || !INSPECTION_COMMANDS.has(args[0])) throw new Error("Git inspection command is not allowed");
-    return run(workspace, args, { operation: "inspection" });
+    return run(workspace, args, { operation: "inspection", timeoutMs });
+}
+
+const statOrNull = (path) => lstat(path).catch(() => null);
+
+// Symbolic links are never followed, so only lock files inside the repository are listed.
+async function lockFilesUnder(dir) {
+    if (!(await statOrNull(dir))?.isDirectory()) return [];
+    const found = [];
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) found.push(...await lockFilesUnder(path));
+        else if (entry.isFile() && entry.name.endsWith(".lock")) found.push(path);
+    }
+    return found;
+}
+
+// A Git command killed mid-way leaves its lock file, and every later Git call then fails. Only the card's own repository
+// calls this, and only when nothing else runs in it.
+export async function clearStaleLocks(workspace) {
+    const gitDir = join(workspace, ".git");
+    if (!(await statOrNull(gitDir))?.isDirectory()) return 0;
+    const named = [];
+    for (const name of LOCK_FILES) {
+        if ((await statOrNull(join(gitDir, name)))?.isFile()) named.push(join(gitDir, name));
+    }
+    const trees = await Promise.all(LOCK_TREES.map((tree) => lockFilesUnder(join(gitDir, tree))));
+    const removed = await Promise.all([...named, ...trees.flat()].map((path) => rm(path).then(() => true, () => false)));
+    return removed.filter(Boolean).length;
 }

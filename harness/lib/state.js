@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { FileOmegaDurableTaskJournalStore } from "@future-agi/omega-core";
+import { readBootId } from "./boot-id.js";
 
 function readText(file) {
     try {
@@ -36,8 +37,18 @@ function atomicJson(file, value) {
     }
 }
 
-function isAlive(text) {
-    const pid = Number(text);
+// The lock holds { pid, boot }. The old format is a bare pid, which has no boot to compare.
+function parseLock(text) {
+    try {
+        const value = JSON.parse(text);
+        if (value !== null && typeof value === "object") return { pid: Number(value.pid), boot: value.boot ?? null };
+    } catch {
+        // Not JSON: the old format.
+    }
+    return { pid: Number(text), boot: null };
+}
+
+function isAlive(pid) {
     if (!Number.isInteger(pid) || pid <= 0 || pid > 2_147_483_647) return false;
     try {
         process.kill(pid, 0);
@@ -47,6 +58,13 @@ function isAlive(text) {
         if (error.code === "ESRCH") return false;
         throw error;
     }
+}
+
+// A lock from another boot is stale whatever its pid. Otherwise, or without a boot id on either side, the pid decides.
+function holderAlive(text, boot) {
+    const owner = parseLock(text);
+    if (owner.boot && boot && owner.boot !== boot) return false;
+    return isAlive(owner.pid);
 }
 
 function fileId(value) {
@@ -59,11 +77,11 @@ export function stepsFingerprint(stepNames) {
     return createHash("sha256").update(stepNames.join("\n")).digest("hex");
 }
 
-export function createState(dataDir) {
+export function createState(dataDir, { bootId = readBootId() } = {}) {
     const root = join(dataDir, "state");
     const current = join(root, "current.json");
     const lock = join(root, "harness.pid");
-    const pid = `${process.pid}\n`;
+    const lockText = `${JSON.stringify({ pid: process.pid, boot: bootId })}\n`;
     const journalPath = (card) => join(root, "journal", `card-${fileId(card)}.jsonl`);
     const manifestPath = (card, threadId) => join(root, "attempts", `card-${fileId(card)}-${fileId(threadId)}.json`);
     let locked = false;
@@ -72,13 +90,13 @@ export function createState(dataDir) {
         mkdirSync(root, { recursive: true });
         for (;;) {
             try {
-                writeFileSync(lock, pid, { flag: "wx", mode: 0o600 });
+                writeFileSync(lock, lockText, { flag: "wx", mode: 0o600 });
                 locked = true;
                 return;
             } catch (error) {
                 if (error.code !== "EEXIST") throw error;
                 const owner = readText(lock);
-                if (owner === "" || isAlive(owner)) throw new Error("Harness lock is already held");
+                if (owner === "" || (owner !== null && holderAlive(owner, bootId))) throw new Error("Harness lock is already held");
                 if (owner !== null && readText(lock) === owner) rmSync(lock, { force: true });
             }
         }
@@ -86,7 +104,7 @@ export function createState(dataDir) {
 
     function releaseLock() {
         if (!locked) return;
-        if (readText(lock) === pid) rmSync(lock, { force: true });
+        if (readText(lock) === lockText) rmSync(lock, { force: true });
         locked = false;
     }
 

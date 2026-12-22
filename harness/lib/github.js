@@ -7,6 +7,7 @@ const MARK_READY = `mutation MarkPullReady($id: ID!) {
 }`;
 const LOG_BYTES = 2 * 1024 * 1024;
 const LOG_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 const REDIRECTS = [301, 302, 303, 307, 308];
 const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
 
@@ -57,7 +58,10 @@ async function readCapped(body, max) {
     return Buffer.concat(chunks).subarray(0, max).toString("utf8");
 }
 
-export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "https://api.github.com", baseBranch = "main", integrationBranch = "agent/integration", logTimeoutMs = LOG_TIMEOUT_MS }) {
+export function createGitHub({
+    token, repo, fetch = globalThis.fetch, apiUrl = "https://api.github.com", baseBranch = "main", integrationBranch = "agent/integration",
+    logTimeoutMs = LOG_TIMEOUT_MS, requestTimeoutMs = REQUEST_TIMEOUT_MS,
+}) {
     const [, owner, name] = /^([\w-]+)\/([\w.-]+)$/u.exec(repo) ?? [];
     if (!name || name === "." || name === "..") throw new GitHubError(undefined, "Expected an owner/name repository");
     const root = apiRoot(apiUrl);
@@ -114,15 +118,18 @@ export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "
 
     async function request(path, { method = "GET", body, query, signal } = {}) {
         const url = requestUrl(path, query);
+        const timeout = AbortSignal.timeout(requestTimeoutMs);
         const response = await send(url.href, {
             method, redirect: "error", headers: body ? { ...headers, "Content-Type": "application/json" } : { ...headers },
-            ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}),
+            ...(body ? { body: JSON.stringify(body) } : {}), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         const { status } = response;
         let data;
         try {
             data = await response.json();
         } catch {
+            // A body that stalls past the timeout is a failed request, as if it had never answered.
+            if (timeout.aborted) throw new GitHubError(undefined, "Request failed");
             throw new GitHubError(status, "Invalid JSON response");
         }
         if (!response.ok || (path === "graphql" && data?.errors?.length)) {

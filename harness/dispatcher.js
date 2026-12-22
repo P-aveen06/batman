@@ -4,11 +4,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadJobs } from "./jobs/index.js";
 import { createBoardClient, idempotencyKey, LeaseLostError } from "./lib/board-client.js";
 import { environmentSecrets, readHarnessConfig, safeError, safeText } from "./lib/config.js";
+import { clearStaleLocks } from "./lib/git.js";
 import { createHealthCheck, monitorHealth } from "./lib/health.js";
 import { assertProjectRepo, ProjectMismatchError, readProjects, UnknownProjectError } from "./lib/projects.js";
 import { runContext, withRunContext } from "./lib/run-context.js";
 import { createRunLog, harnessSha } from "./lib/run-log.js";
 import { createState, stepsFingerprint } from "./lib/state.js";
+import { reapStaleTirion, UnstoppableProcessError } from "./lib/tirion.js";
 import { cardStopped, cleanWorkspace, sweepWorkspaces } from "./lib/workspace-cleanup.js";
 
 const finalOutcomes = ["done", "red", "failed"];
@@ -193,11 +195,21 @@ async function invokeJob(run, job, config) {
     return { outcome, remarks: message, branch: clean(branch), pr_url: clean(pr_url), pr_number };
 }
 
+// A card that starts or resumes owns its workspace, so a run killed midway can leave Tirion or a Git lock behind.
+async function clearLeftovers({ ctx, fields }) {
+    const { workspace, log } = ctx;
+    reapStaleTirion(workspace, log);
+    const locks = await clearStaleLocks(workspace);
+    if (locks > 0) log.warn("recovery", { ...fields, details: { reason: "stale_git_lock", count: locks } });
+}
+
 async function jobResult(run, job, config) {
     try {
         return await invokeJob(run, job, config);
     } catch (error) {
         if (error instanceof LeaseLostError) run.loseLease();
+        // The live Tirion is not a card result: the restart clears it, and the next start adopts the card.
+        if (error instanceof UnstoppableProcessError) throw error;
         if (run.signal.reason === "hold") return { outcome: "paused" };
         return { outcome: "failed", remarks: safeError(error, run.ctx.secrets) };
     }
@@ -238,7 +250,7 @@ function repoSetup(sentence, secrets) {
 // Runs before any workspace or git work, so a card can never run in another project's repo.
 function resolveProject(projects, current, secrets) {
     try {
-        const config = projects.configFor(current.project);
+        const config = projects.configFor(current.project, current.projectRepo);
         assertProjectRepo(config, current.projectRepo);
         return { config };
     } catch (error) {
@@ -248,19 +260,29 @@ function resolveProject(projects, current, secrets) {
     }
 }
 
-function resultBody(ctx, current, result) {
-    const key = idempotencyKey({
-        card: ctx.card, threadId: ctx.threadId, step: `result-${current.invocation ?? 0}`, kind: result.outcome,
-    });
+// A blocked result is keyed by the claim's start, so a later claim of the same attempt is not a replay of it.
+function resultBody(ctx, current, result, step = `result-${current.invocation ?? 0}`) {
+    const key = idempotencyKey({ card: ctx.card, threadId: ctx.threadId, step, kind: result.outcome });
     return { ...result, job: ctx.job, idempotency_key: key };
+}
+
+// A leftover that cannot be cleared must not repeat for ever: the job runs, and its own steps decide what happens.
+async function clearLeftoversOrLog(run) {
+    try {
+        await clearLeftovers(run);
+    } catch (error) {
+        if (error instanceof UnstoppableProcessError) throw error;
+        run.ctx.log.warn("recovery", { ...run.fields, details: { reason: "leftovers_not_cleared", error: safeError(error, run.ctx.secrets) } });
+    }
 }
 
 async function prepareResult(run, job, settings) {
     const { ctx, current } = run;
     if (current.pendingResult) return current.pendingResult;
     const project = resolveProject(settings.projects, current, ctx.secrets);
-    if (project.blocked) return resultBody(ctx, current, project.blocked);
+    if (project.blocked) return resultBody(ctx, current, project.blocked, `blocked-${current.startedAt}`);
     ctx.workspace = ctx.state.workspaceFor(ctx.card);
+    await clearLeftoversOrLog(run);
     await prepareThread(run, job);
     const result = await jobResult(run, job, project.config);
     return resultBody(ctx, current, result);
@@ -403,6 +425,11 @@ export function createDispatcher({
             try {
                 await runOnce();
             } catch (error) {
+                // Stop claiming: the live Tirion stays until the harness restarts, and start() rejects.
+                if (error instanceof UnstoppableProcessError) {
+                    log.error("recovery", { details: { reason: "tirion_unstoppable" } });
+                    throw error;
+                }
                 log.warn("recovery", { details: { reason: "cycle_failed", error: safeError(error, secrets) } });
             }
             await wait(intervals.claimMs);
@@ -503,6 +530,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         await main();
     } catch (error) {
         console.error(safeError(error, environmentSecrets()));
+        // An unstoppable Tirion keeps child handles open, so do not wait for the event loop to drain.
+        if (error instanceof UnstoppableProcessError) process.exit(1);
         process.exitCode = 1;
     }
 }

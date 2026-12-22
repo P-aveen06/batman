@@ -172,12 +172,14 @@ function projectConfig(base, entry) {
     });
 }
 
+// Without a file the env repo is the only repo. A project id needs the repo the board sent, and the dispatcher checks it.
 function withoutFile(base) {
     return Object.freeze({
         ids: null,
-        configFor(id) {
-            if (!isNone(id)) throw new UnknownProjectError();
-            return base;
+        configFor(id, repo) {
+            if (isNone(id)) return base;
+            if (isNone(repo)) throw new UnknownProjectError();
+            return Object.freeze({ ...base, project: id });
         },
     });
 }

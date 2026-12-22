@@ -36,6 +36,11 @@ if [ "$mode" = sleep ]; then
     wait "$!"
     exit 0
 fi
+if [ "$mode" = linger ]; then
+    # Closes by itself after a moment, however it is signalled.
+    sleep 0.5
+    exit 0
+fi
 
 # stdout is a JSONL event stream, as `tirion --format jsonl` writes it. The result itself is only in the result file.
 printf '{"type":"stream_header","format":"jsonl","session_id":"%s"}\n' "$alias"

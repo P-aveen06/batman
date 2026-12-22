@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readBootId } from "../lib/boot-id.js";
 import { createRunLog } from "../lib/run-log.js";
-import { reapStaleTirion, runTirion, tirionArgv } from "../lib/tirion.js";
+import { reapStaleTirion, runTirion, tirionArgv, UnstoppableProcessError } from "../lib/tirion.js";
 import { assertProcessStopped } from "./fixtures/assert-process-stopped.js";
 
 const fixture = new URL("./fixtures/fake-tirion.sh", import.meta.url);
@@ -304,7 +305,8 @@ test("lease abort escalates to KILL even when the leader exits and the child clo
     let pgid;
     try {
         await waitUntil(() => existsSync(readyFile) && existsSync(childFile));
-        pgid = Number(readFileSync(marker, "utf8"));
+        // The marker is `<pgid> <boot id>`.
+        pgid = Number(readFileSync(marker, "utf8").split(" ")[0]);
         const descendant = Number(readFileSync(childFile, "utf8"));
         assert.ok(pgid > 1 && descendant > 1 && pgid !== descendant);
         assert.equal(statSync(marker).mode & 0o777, 0o600);
@@ -326,4 +328,112 @@ test("lease abort escalates to KILL even when the leader exits and the child clo
         if (pgid && existsSync(marker)) killForCleanup(pgid);
         await run;
     }
+});
+
+const markerLine = (pgid, boot) => (boot ? `${pgid} ${boot}\n` : `${pgid}\n`);
+const markerReady = (marker) => existsSync(marker) && readFileSync(marker, "utf8").endsWith("\n");
+const pgidOf = (marker) => Number(readFileSync(marker, "utf8").split(" ")[0]);
+
+// Makes the kernel refuse signals to one group, as it does for a process that another user runs under sudo.
+function denyGroup(t, pgid) {
+    const real = process.kill;
+    return t.mock.method(process, "kill", (pid, signal) => {
+        if (pid === -pgid) throw Object.assign(new Error("Operation not permitted"), { code: "EPERM" });
+        return real.call(process, pid, signal);
+    });
+}
+
+test("an EPERM stop ends normally when the child closes by itself within the grace time", async (t) => {
+    const { options, readEvents, marker } = setup(t);
+    process.env.FAKE_TIRION_MODE = "linger";
+    const controller = new AbortController();
+    const run = runTirion({ ...options, signal: controller.signal, graceMs: 5_000 });
+    await waitUntil(() => markerReady(marker));
+    denyGroup(t, pgidOf(marker));
+    controller.abort();
+    const outcome = await run;
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.exitClassification, null);
+    assert.equal(existsSync(marker), false);
+    const { details } = assertSingleRun(readEvents);
+    assert.equal(details.reason, "aborted");
+});
+
+test("a child that cannot be stopped and does not close makes the run reject, and its marker stays", async (t) => {
+    const { options, marker } = setup(t);
+    process.env.FAKE_TIRION_MODE = "sleep";
+    const controller = new AbortController();
+    const outcome = runTirion({ ...options, signal: controller.signal, graceMs: 200 }).then(() => null, (error) => error);
+    let pgid;
+    let kill;
+    try {
+        await waitUntil(() => markerReady(marker));
+        pgid = pgidOf(marker);
+        const boot = readBootId();
+        kill = denyGroup(t, pgid);
+        controller.abort();
+        const error = await outcome;
+        assert.ok(error instanceof UnstoppableProcessError);
+        assert.equal(error.name, "UnstoppableProcessError");
+        assert.equal(error.message, "Tirion could not be stopped; the harness restarts to clear it");
+        assert.equal(readFileSync(marker, "utf8"), markerLine(pgid, boot));
+        assert.equal(processRunning(pgid), true);
+    } finally {
+        controller.abort();
+        kill?.mock.restore();
+        if (pgid) killForCleanup(pgid);
+    }
+});
+
+test("a live group of this boot that cannot be signalled is UnstoppableProcessError, and its marker stays", async (t) => {
+    const { options, marker, privateDir } = setup(t);
+    mkdirSync(privateDir, { mode: 0o700 });
+    const child = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" });
+    const kill = denyGroup(t, child.pid);
+    // Restore the real kill before cleanup: the mock would refuse the cleanup signal too.
+    t.after(() => {
+        kill.mock.restore();
+        killForCleanup(child.pid);
+    });
+    writeFileSync(marker, markerLine(child.pid, readBootId()), { mode: 0o600 });
+    assert.throws(() => reapStaleTirion(options.workspace, options.log), UnstoppableProcessError);
+    assert.equal(existsSync(marker), true);
+    assert.equal(processRunning(child.pid), true);
+});
+
+test("a marker of this boot reaps its group, and a marker with extra fields is dropped without a signal", async (t) => {
+    const { options, readEvents, marker, privateDir } = setup(t);
+    mkdirSync(privateDir, { mode: 0o700 });
+    const child = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" });
+    const exited = once(child, "exit");
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) killForCleanup(child.pid); });
+    writeFileSync(marker, markerLine(child.pid, readBootId()), { mode: 0o600 });
+    assert.equal(reapStaleTirion(options.workspace, options.log), true);
+    assert.deepEqual(await exited, [null, "SIGKILL"]);
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(readEvents()[0].details, { reason: "stale_tirion", pgid: child.pid });
+
+    const kill = t.mock.method(process, "kill");
+    writeFileSync(marker, `${child.pid} ${readBootId()} extra\n`, { mode: 0o600 });
+    assert.equal(reapStaleTirion(options.workspace, options.log), false);
+    assert.equal(existsSync(marker), false);
+    assert.equal(kill.mock.calls.some(({ arguments: [pid] }) => pid === -child.pid), false);
+});
+
+test("a marker from another boot is removed without signalling the group it names", async (t) => {
+    const boot = readBootId();
+    if (!boot) {
+        t.skip("This system has no boot id");
+        return;
+    }
+    const { options, marker, privateDir } = setup(t);
+    mkdirSync(privateDir, { mode: 0o700 });
+    const child = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) killForCleanup(child.pid); });
+    writeFileSync(marker, `${child.pid} ${boot}-earlier\n`, { mode: 0o600 });
+    const kill = t.mock.method(process, "kill");
+    assert.equal(reapStaleTirion(options.workspace, options.log), false);
+    assert.equal(existsSync(marker), false);
+    assert.equal(kill.mock.calls.some(({ arguments: [pid] }) => pid === -child.pid), false);
+    assert.equal(processRunning(child.pid), true);
 });
