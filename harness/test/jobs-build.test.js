@@ -562,6 +562,24 @@ test("frozen checks that can't pass are replaced once, and the new ones hold for
     assert.deepEqual(inputs.slice(3).map(({ attempt, previous }) => [attempt, previous.acceptanceChecks]), [[3, replacement]]);
 });
 
+test("rules without a check are named in the log and on the card, and the card goes on", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };
+    const planner = h.agents.runPlanner;
+    const uncheckedRules = [{ rule: "A failed load shows an error", reason: "No check can make a request fail" }];
+    h.agents.runPlanner = async (input) => {
+        const result = await planner(input);
+        return { ...result, plan: { ...result.plan, uncheckedRules } };
+    };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    const named = [...h.events.values()].filter(({ kind }) => kind === "rules_without_check");
+    assert.deepEqual(named.map(({ summary, details }) => [summary, details]),
+        [["Not checked in the running app, only by unit tests: A failed load shows an error", { rules: uncheckedRules }]]);
+    const logged = h.entries().filter(({ details }) => details?.reason === "rules_without_check");
+    assert.deepEqual(logged.map(({ level, details }) => [level, details.rules]), [["warn", uncheckedRules]]);
+});
+
 test("a retry still asks a person when the plan from scratch needs one too", async (t) => {
     const h = await setupInstalledBuild(t);
     h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };

@@ -124,6 +124,28 @@ async function reportReplacedChecks(run, card, checks) {
     });
 }
 
+// No check says anything about these rules, so the card and the log name them: a green check result must not hide them.
+async function reportUncheckedRules(run, card, rules) {
+    const details = { rules: rules.map(({ rule, reason }) => ({ rule: run.clean(rule), reason: run.clean(reason) })) };
+    run.log.warn("recovery", { details: { reason: "rules_without_check", ...details } });
+    const kind = "rules_without_check";
+    const names = details.rules.map(({ rule }) => rule).join("; ");
+    await run.board.event(card.id, run.leaseEpoch, {
+        kind, summary: `Not checked in the running app, only by unit tests: ${names}`, details,
+        actor: "harness", idempotency_key: idempotencyKey({ card, threadId: run.threadId, step: STEPS[1], kind }),
+    });
+}
+
+async function reportPlan(run, card, planned) {
+    if (card.attempt === 1) {
+        const key = idempotencyKey({ card, threadId: run.threadId, step: STEPS[1], kind: "acceptance_checks" });
+        await run.board.saveAcceptanceChecks(card.id, run.leaseEpoch, planned.acceptanceChecks, key);
+    } else if (planned.replacedChecks === card.attempt) {
+        await reportReplacedChecks(run, card, planned.acceptanceChecks);
+    }
+    if (planned.plan.uncheckedRules?.length > 0) await reportUncheckedRules(run, card, planned.plan.uncheckedRules);
+}
+
 async function planStep(run, card, planner, options) {
     let planned = run.readOwn("plan");
     if (planned === null) {
@@ -143,12 +165,7 @@ async function planStep(run, card, planner, options) {
     } else {
         addTokens(run.usage, planned.tokens);
     }
-    if (card.attempt === 1) {
-        const key = idempotencyKey({ card, threadId: run.threadId, step: STEPS[1], kind: "acceptance_checks" });
-        await run.board.saveAcceptanceChecks(card.id, run.leaseEpoch, planned.acceptanceChecks, key);
-    } else if (planned.replacedChecks === card.attempt) {
-        await reportReplacedChecks(run, card, planned.acceptanceChecks);
-    }
+    await reportPlan(run, card, planned);
     return planned;
 }
 

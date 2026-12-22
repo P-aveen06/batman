@@ -25,6 +25,8 @@ export function renderBrief(plan, card, attempt) {
     const files = plan.files.map(({ path, change, why }) => `\`${path}\` (${change}) — ${why}`);
     const steps = plan.steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
     const tests = plan.tests.map(({ file, cases }) => `\`${file}\` — ${cases.join("; ")}`);
+    const unchecked = (plan.uncheckedRules ?? []).map(({ rule, reason }) => `${rule} (${reason})`);
+    const uncheckedSection = unchecked.length ? [`## Rules without an acceptance check (cover each one with a unit test)\n${items(unchecked)}`] : [];
     return [
         `# ${card.id}: ${card.title} (attempt ${attempt})`,
         `## Goal\n${plan.summary}${needsHuman}`,
@@ -33,6 +35,7 @@ export function renderBrief(plan, card, attempt) {
         `## Steps\n${steps}`,
         `## Tests to add\n${items(tests)}`,
         `## Acceptance checks (read-only, the harness runs them)\n${items(checks)}${repeats}`,
+        ...uncheckedSection,
         `## Constraints\n${items(plan.constraints)}`,
         `## Out of scope\n${items(plan.outOfScope)}`,
         `## Rules\n${RULES}`,

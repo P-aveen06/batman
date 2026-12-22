@@ -536,6 +536,42 @@ test("new checks for impossible ones must keep every check ID", async (t) => {
     await assert.rejects(run(script(async () => answer(plan))), (error) => isFailedPlan(error));
 });
 
+const rulesCard = { ...card, kind: "feature", acceptance_criteria: [{ id: "AC1", text: "Blank titles return 400" }, { id: "AC2", text: "A failed load shows an error" }] };
+const gaveUp = { ...plan, kind: "feature", acceptanceChecks: [], needsHuman: { value: true, reason: "A failed load can't be simulated" } };
+const uncheckedRules = [{ rule: "A failed load shows an error", reason: "No check can make a request fail" }];
+
+test("a Planner that gives up over one rule is asked once to check the others and list that rule", async (t) => {
+    const { run } = await fixture(t, { card: rulesCard });
+    const partly = { ...plan, kind: "feature", uncheckedRules };
+    const notes = [];
+    const result = await run(script(async (request) => {
+        if (notes.push(request.messages.at(-1).content) === 1) return answer(gaveUp);
+        return answer(partly);
+    }));
+    assert.match(notes[1], /set needsHuman to false, write checks for those rules, list only the others in uncheckedRules/u);
+    assert.deepEqual([result.plan.needsHuman.value, result.acceptanceChecks, result.plan.uncheckedRules], [false, [check], uncheckedRules]);
+    assert.match(result.brief, /## Rules without an acceptance check \(cover each one with a unit test\)\n- A failed load shows an error \(No check can make a request fail\)/u);
+    assert.doesNotMatch(renderBrief(plan, card, 1), /Rules without an acceptance check/u);
+});
+
+test("a card that really can't be checked still asks a person after that one question", async (t) => {
+    const { run } = await fixture(t, { card: rulesCard });
+    let calls = 0;
+    const result = await run(script(async () => { calls++; return answer(gaveUp); }));
+    assert.deepEqual([calls, result.plan.needsHuman, result.acceptanceChecks], [2, gaveUp.needsHuman, []]);
+});
+
+test("a rule without a check needs a unit test", async (t) => {
+    const { run } = await fixture(t, { card: rulesCard });
+    const inputs = [];
+    const result = await run(script(async (request) => {
+        inputs.push(request.messages.at(-1).content);
+        return answer({ ...plan, kind: "feature", uncheckedRules, tests: inputs.length === 1 ? [] : plan.tests });
+    }));
+    assert.match(inputs[1], /Every rule in uncheckedRules needs a unit test/u);
+    assert.deepEqual(result.plan.tests, plan.tests);
+});
+
 test("freezes retry checks and preserves needsHuman when repaired JSON succeeds", async (t) => {
     const { events, pidLog, run } = await fixture(t, {
         selfCheckApp: true, attempt: 2, previous: { plan, acceptanceChecks: [check], diffStat: "1 file", fixBrief: "Try again" },
