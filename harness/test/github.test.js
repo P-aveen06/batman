@@ -280,12 +280,24 @@ test("a log redirect must be https (loopback http only) and may not carry the to
     }
 });
 
+// Like a real download's socket, a ref'd timer keeps the event loop alive while the fetch is pending, and it is
+// cleared as soon as the signal aborts. An unref'd AbortSignal.timeout alone leaves nothing holding the loop open.
+function stalledDownload(signal) {
+    return new Promise((_, reject) => {
+        const handle = setTimeout(() => reject(new Error("the download was never aborted")), 3_000);
+        signal.addEventListener("abort", () => {
+            clearTimeout(handle);
+            reject(signal.reason);
+        }, { once: true });
+    });
+}
+
 test("a stalled log download is abandoned at the timeout without leaking the token", async () => {
     const calls = [];
     const fetch = (_href, init) => {
         calls.push(init);
         if (calls.length === 1) return Promise.resolve(new Response(null, { status: 302, headers: { location: "https://logs.example.test/job-7.txt" } }));
-        return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+        return stalledDownload(init.signal);
     };
     const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl, logTimeoutMs: 20 });
     await assert.rejects(github.jobLog({ jobId: 7 }), (error) => error instanceof GitHubError && !error.stack.includes(token));
