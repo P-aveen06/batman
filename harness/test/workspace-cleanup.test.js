@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { installDependencies } from "../lib/install-dependencies.js";
+import { cardStopped, removeDependencies, sweepWorkspaces } from "../lib/workspace-cleanup.js";
+
+function scratch(t) {
+    const dir = mkdtempSync(join(tmpdir(), "nightshift-cleanup-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+}
+
+function write(root, path, text = "") {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+}
+
+function present(path) {
+    try {
+        lstatSync(path);
+        return true;
+    } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+    }
+}
+
+function installModules(workspace) {
+    write(workspace, "node_modules/pkg/index.js");
+    write(workspace, "web/node_modules/pkg/index.js");
+}
+
+function recorder() {
+    const events = [];
+    const record = (level) => (event, fields) => events.push({ level, event, ...fields });
+    return { events, info: record("info"), warn: record("warn") };
+}
+
+test("removeDependencies deletes root and nested node_modules and keeps the rest of the workspace", async (t) => {
+    const ws = join(scratch(t), "card-1");
+    write(ws, "package.json", "{}");
+    write(ws, "src/index.js", "code");
+    write(ws, "node_modules/a/index.js");
+    write(ws, "web/node_modules/b/index.js");
+    write(ws, "server/src/node_modules/c.js");
+    write(ws, ".git/node_modules/keep.txt");
+    write(ws, ".nightshift/install.sha", "hash\n");
+    write(ws, ".nightshift/state.json", "{}");
+    write(ws, ".nightshift/node_modules/keep.txt");
+
+    assert.equal(await removeDependencies(ws), 3);
+    for (const path of ["node_modules", "web/node_modules", "server/src/node_modules", ".nightshift/install.sha"]) {
+        assert.equal(present(join(ws, path)), false, path);
+    }
+    for (const path of ["package.json", "src/index.js", ".git/node_modules/keep.txt", ".nightshift/state.json", ".nightshift/node_modules/keep.txt"]) {
+        assert.equal(present(join(ws, path)), true, path);
+    }
+});
+
+test("a symlink named node_modules is unlinked and its target is left alone", async (t) => {
+    const root = scratch(t);
+    const ws = join(root, "card-2");
+    const target = join(root, "shared");
+    write(target, "keep.txt", "shared");
+    mkdirSync(join(ws, "server"), { recursive: true });
+    symlinkSync(target, join(ws, "server", "node_modules"));
+
+    assert.equal(await removeDependencies(ws), 1);
+    assert.equal(present(join(ws, "server", "node_modules")), false);
+    assert.ok(existsSync(join(target, "keep.txt")));
+});
+
+test("symlinks that are not named node_modules are not followed, even inside node_modules", async (t) => {
+    const root = scratch(t);
+    const ws = join(root, "card-3");
+    const outside = join(root, "outside");
+    write(outside, "node_modules/keep.txt", "outside");
+    write(ws, "node_modules/x.js");
+    symlinkSync(outside, join(ws, "linked"));
+    symlinkSync(outside, join(ws, "node_modules", "inner"));
+
+    assert.equal(await removeDependencies(ws), 1);
+    assert.equal(present(join(ws, "node_modules")), false);
+    assert.equal(present(join(ws, "linked")), true);
+    assert.ok(existsSync(join(outside, "node_modules", "keep.txt")));
+});
+
+test("a missing workspace removes nothing and is not created", async (t) => {
+    const ws = join(scratch(t), "card-4");
+    assert.equal(await removeDependencies(ws), 0);
+    assert.equal(present(ws), false);
+});
+
+test("a folder that cannot be deleted does not stop the others, and the stamp is still removed", async (t) => {
+    if (process.getuid?.() === 0) return t.skip("root ignores directory permissions");
+    const ws = join(scratch(t), "card-5");
+    write(ws, "node_modules/locked/file.js");
+    const locked = join(ws, "node_modules", "locked");
+    write(ws, "web/node_modules/b.js");
+    write(ws, ".nightshift/install.sha", "hash\n");
+    chmodSync(locked, 0o555);
+    try {
+        await assert.rejects(removeDependencies(ws), (error) => ["EACCES", "EPERM"].includes(error.code));
+        assert.equal(present(join(ws, "web", "node_modules")), false);
+        assert.equal(present(join(ws, ".nightshift", "install.sha")), false);
+        assert.equal(present(join(locked, "file.js")), true);
+    } finally {
+        chmodSync(locked, 0o755);
+    }
+});
+
+test("after removeDependencies the next installDependencies runs the installer again", async (t) => {
+    const ws = join(scratch(t), "card-6");
+    write(ws, "package-lock.json", "{}");
+    write(ws, "src/index.js");
+    let installs = 0;
+    const install = async (_command, workspace) => {
+        installs++;
+        mkdirSync(join(workspace, "node_modules"), { recursive: true });
+        return { pass: true, output: "" };
+    };
+    await installDependencies(ws, "npm ci", install);
+    await installDependencies(ws, "npm ci", install);
+    assert.equal(installs, 1);
+
+    await removeDependencies(ws);
+    assert.equal(present(join(ws, "node_modules")), false);
+    await installDependencies(ws, "npm ci", install);
+    assert.equal(installs, 2);
+});
+
+test("cardStopped is true only for the stopped job results", () => {
+    const cases = [
+        [{ job: "build", outcome: "failed", to: "build" }, true],
+        [{ job: "validation", outcome: "failed", to: "validation" }, true],
+        [{ job: "ship", outcome: "failed", to: "in_pr" }, true],
+        [{ job: "build", outcome: "failed", to: "on_hold" }, false],
+        [{ job: "build", outcome: "failed", to: "on_hold", held: true }, false],
+        [{ job: "ship", outcome: "done", to: "in_pr" }, true],
+        [{ job: "ship", outcome: "done", to: "in_pr", held: true }, true],
+        [{ job: "validation", outcome: "red", to: "on_hold" }, true],
+        [{ job: "validation", outcome: "red", to: "on_hold", held: false }, true],
+        [{ job: "validation", outcome: "red", to: "on_hold", held: true }, false],
+        [{ job: "validation", outcome: "red", to: "build" }, false],
+        [{ job: "build", outcome: "done", to: "validation" }, false],
+        [{ job: "build", outcome: "done", to: "in_pr" }, false],
+        [{ job: "validation", outcome: "done", to: "in_pr" }, false],
+        [{ job: "build", outcome: "done", to: "build" }, false],
+        [{ job: "build", outcome: "paused", to: "build" }, false],
+        [{ job: "build", outcome: "lease_lost", to: "build" }, false],
+        [{ job: "validation", outcome: "failed", to: "archive" }, false],
+        [{ job: "validation", outcome: "failed", to: undefined }, false],
+        [{ job: "ship", outcome: "done", to: undefined }, false],
+    ];
+    for (const [input, expected] of cases) {
+        assert.equal(cardStopped(input), expected, JSON.stringify(input));
+    }
+});
+
+test("sweepWorkspaces cleans stopped cards and keeps every other workspace", async (t) => {
+    const dataDir = scratch(t);
+    const workspace = (id) => join(dataDir, "workspaces", `card-${id}`);
+    for (const id of [1, 2, 3, 4, 5, 6, 9]) installModules(workspace(id));
+    const log = recorder();
+    const cards = [
+        { id: 1, column: "build", run_status: "needs_you" },
+        { id: 2, column: "in_pr", run_status: "done" },
+        { id: 3, column: "in_pr", run_status: "queued" },
+        { id: 4, column: "build", run_status: "running" },
+        { id: 5, column: "validation", run_status: "paused" },
+        { id: 6, column: "build", run_status: "needs_you" },
+        { id: 7, column: "build", run_status: "needs_you" },
+    ];
+    await sweepWorkspaces({ cards, dataDir, current: 6, signal: new AbortController().signal, log, secrets: [] });
+    assert.deepEqual([1, 2].map((id) => present(join(workspace(id), "node_modules"))), [false, false]);
+    assert.deepEqual([3, 4, 5, 6].map((id) => present(join(workspace(id), "node_modules"))), [true, true, true, true]);
+    assert.equal(present(join(workspace(9), "node_modules")), true);
+    assert.equal(present(workspace(7)), false);
+    assert.deepEqual(log.events, [
+        { level: "info", event: "workspace_cleanup", card: 1, details: { removed: 2, reason: "startup_sweep" } },
+        { level: "info", event: "workspace_cleanup", card: 2, details: { removed: 2, reason: "startup_sweep" } },
+    ]);
+});
+
+test("one failing or invalid card does not stop the rest of the sweep", async (t) => {
+    const dataDir = scratch(t);
+    const workspace = (id) => join(dataDir, "workspaces", `card-${id}`);
+    installModules(workspace(1));
+    installModules(workspace(2));
+    // A directory where the install stamp belongs makes card 1 fail before anything is deleted.
+    mkdirSync(join(workspace(1), ".nightshift", "install.sha"), { recursive: true });
+    const log = recorder();
+    const cards = [
+        { id: 1, column: "build", run_status: "needs_you" },
+        { id: "../escape", column: "build", run_status: "needs_you" },
+        { id: 2, column: "in_pr", run_status: "done" },
+    ];
+    await sweepWorkspaces({ cards, dataDir, signal: new AbortController().signal, log, secrets: [] });
+    assert.equal(present(join(workspace(1), "node_modules")), true);
+    assert.equal(present(join(workspace(2), "node_modules")), false);
+    assert.deepEqual(log.events.map(({ level, card }) => [level, card]), [["warn", 1], ["warn", "../escape"], ["info", 2]]);
+});
+
+test("sweepWorkspaces stops between cards once shutdown is signalled", async (t) => {
+    const dataDir = scratch(t);
+    installModules(join(dataDir, "workspaces", "card-1"));
+    const controller = new AbortController();
+    controller.abort();
+    await sweepWorkspaces({
+        cards: [{ id: 1, column: "build", run_status: "needs_you" }], dataDir, signal: controller.signal, log: recorder(), secrets: [],
+    });
+    assert.equal(present(join(dataDir, "workspaces", "card-1", "node_modules")), true);
+});

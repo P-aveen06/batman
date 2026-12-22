@@ -8,6 +8,7 @@ import { createHealthCheck, monitorHealth } from "./lib/health.js";
 import { runContext, withRunContext } from "./lib/run-context.js";
 import { createRunLog, harnessSha } from "./lib/run-log.js";
 import { createState, stepsFingerprint } from "./lib/state.js";
+import { cardStopped, cleanWorkspace, sweepWorkspaces } from "./lib/workspace-cleanup.js";
 
 const finalOutcomes = ["done", "red", "failed"];
 
@@ -203,7 +204,7 @@ async function runCard(run, job, settings, holdStatus) {
         // The result POST checks the lease epoch and may release the lease before its acknowledgment arrives.
         stopBeating();
     }
-    await reportResult(run, body, settings.shutdown);
+    await reportResult(run, body, settings);
 }
 
 async function prepareResult(run, job) {
@@ -218,15 +219,23 @@ async function prepareResult(run, job) {
     return { ...result, job: ctx.job, idempotency_key: key };
 }
 
-async function reportResult(run, body, shutdown) {
+async function cleanStoppedWorkspace(run, body, saved, { dataDir }) {
+    const { ctx } = run;
+    const to = saved?.details?.to;
+    if (!cardStopped({ job: body.job, outcome: body.outcome, to, held: ctx.holdSignal.aborted })) return;
+    await cleanWorkspace({ card: ctx.card, dataDir, reason: "card_stopped", log: ctx.log, secrets: ctx.secrets });
+}
+
+async function reportResult(run, body, settings) {
     const { ctx, current } = run;
     if (ctx.leaseSignal.aborted) return finish(run, "lease_lost");
-    if (shutdown.aborted) return;
+    if (settings.shutdown.aborted) return;
     // Keep the exact result across a lost response or a crash during the POST.
     current.pendingResult = body;
     ctx.state.writeCurrent(current);
+    let saved;
     try {
-        await ctx.board.result(ctx.card, ctx.leaseEpoch, body);
+        saved = await ctx.board.result(ctx.card, ctx.leaseEpoch, body);
     } catch (error) {
         if (!(error instanceof LeaseLostError)) throw error;
         run.loseLease();
@@ -236,6 +245,8 @@ async function reportResult(run, body, shutdown) {
         const manifest = ctx.state.readManifest(ctx.card, ctx.threadId);
         ctx.state.writeManifest(ctx.card, ctx.threadId, { ...manifest, resultPosted: true });
     }
+    // Before finish(): a crash here leaves pendingResult, so the next claim replays the result and finishes the clean-up.
+    await cleanStoppedWorkspace(run, body, saved, settings);
     finish(run, body.outcome);
 }
 
@@ -259,7 +270,7 @@ export function createDispatcher({
     const shutdownController = new AbortController();
     const shutdown = shutdownController.signal;
     const secrets = [config.token, ...environmentSecrets()];
-    const settings = { clock, timers, intervals, shutdown };
+    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir };
     let idleSince;
     let active;
     let lifetime;
@@ -275,7 +286,7 @@ export function createDispatcher({
             if (!(error instanceof LeaseLostError)) throw error;
             // A committed result releases its lease, but the board still accepts its idempotent replay.
             if (run.current.pendingResult) {
-                await reportResult(run, run.current.pendingResult, shutdown);
+                await reportResult(run, run.current.pendingResult, settings);
                 return true;
             }
             run.loseLease();
@@ -296,6 +307,18 @@ export function createDispatcher({
         if (now - idleSince < intervals.idleLogMs) return;
         log.info("idle");
         idleSince = now;
+    }
+
+    async function sweepStartup() {
+        if (shutdown.aborted) return;
+        try {
+            const cards = await board.tasks(shutdown);
+            await sweepWorkspaces({
+                cards, dataDir: config.dataDir, current: state.readCurrent()?.card, signal: shutdown, log, secrets,
+            });
+        } catch (error) {
+            log.warn("workspace_cleanup", { details: { reason: "startup_sweep", error: safeError(error, secrets) } });
+        }
     }
 
     async function cycle() {
@@ -341,6 +364,7 @@ export function createDispatcher({
         try {
             log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
             canClaim = false;
+            await sweepStartup();
             const health = monitorHealth({
                 check: checkHealth, report: board.health, log, intervalMs: intervals.healthMs, wait, signal: shutdown,
                 setHealthy: (healthy) => { canClaim = healthy; },

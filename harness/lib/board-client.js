@@ -32,16 +32,30 @@ async function readResponse(response, secrets) {
     return response.json();
 }
 
+const TASKS_TIMEOUT_MS = 10_000;
+
+const isCard = (card) => card !== null && typeof card === "object" && ["number", "string"].includes(typeof card.id);
+
+function flattenTasks(body) {
+    const isColumns = body !== null && typeof body === "object" && !Array.isArray(body);
+    const columns = isColumns ? Object.values(body) : [];
+    if (!isColumns || !columns.every((cards) => Array.isArray(cards) && cards.every(isCard))) {
+        throw new BoardError(undefined, "Unexpected task list");
+    }
+    return columns.flat();
+}
+
 export function createBoardClient({
     boardUrl, token, fetch = globalThis.fetch, sleep = delay,
     retryDelaysMs = DEFAULT_RETRY_DELAYS_MS, log,
 }) {
-    const prefix = `${trimBoardUrl(boardUrl)}/api/harness`;
+    const base = trimBoardUrl(boardUrl);
+    const prefix = `${base}/api/harness`;
     const secrets = [token, ...environmentSecrets()];
 
-    async function send(route, options) {
+    async function send(url, options) {
         try {
-            const response = await fetch(prefix + route, options);
+            const response = await fetch(url, options);
             // Release unused response bodies before retrying; never include them in an error.
             if (response.status >= 500 || response.status === 409) await response.body?.cancel().catch(() => {});
             return await readResponse(response, secrets);
@@ -57,7 +71,7 @@ export function createBoardClient({
         const options = { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal };
         for (let attempt = 0; ; attempt++) {
             try {
-                return await send(route, options);
+                return await send(prefix + route, options);
             } catch (error) {
                 if (signal?.aborted || error.status < 500 || attempt >= retryDelaysMs.length) throw error;
                 log?.warn("recovery", { details: { reason: "board_retry", status: error.status, retry: attempt + 1 } });
@@ -67,8 +81,16 @@ export function createBoardClient({
         }
     }
 
+    async function tasks(signal) {
+        const timeout = AbortSignal.timeout(TASKS_TIMEOUT_MS);
+        // Public and unauthenticated: no token, and one attempt only.
+        const options = { method: "GET", redirect: "error", signal: signal ? AbortSignal.any([timeout, signal]) : timeout };
+        return flattenTasks(await send(`${base}/api/tasks`, options));
+    }
+
     const task = (id, epoch, route, body) => post(`/tasks/${encodeURIComponent(id)}/${route}`, body, epoch);
     return {
+        tasks,
         claim: (holder) => post("/claim", { holder }),
         health: (body, signal) => post("/health", body, undefined, signal),
         heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}),

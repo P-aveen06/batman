@@ -72,6 +72,48 @@ test("409 and other client errors are not retried and server messages are redact
     assert.deepEqual(delays, []);
 });
 
+test("tasks reads the public task list without a token and returns the cards as one array", async () => {
+    const cards = [{ id: 1, column: "todo", run_status: "idle" }, { id: 2, column: "build", run_status: "queued" }];
+    const { board, requests, delays } = mock([json(200, { todo: [cards[0]], build: [cards[1]], on_hold: [] })]);
+    assert.deepEqual(await board.tasks(), cards);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "http://127.0.0.1:1/api/tasks");
+    assert.equal(requests[0].method, "GET");
+    assert.equal(requests[0].redirect, "error");
+    assert.equal(requests[0].headers, undefined);
+    assert.ok(requests[0].signal instanceof AbortSignal);
+    assert.deepEqual(delays, []);
+});
+
+test("tasks rejects a body that is not an object of card arrays", async () => {
+    const bodies = [[], null, "cards", { build: {} }, { build: [null] }, { build: [{ column: "build" }] }];
+    for (const body of bodies) {
+        const { board } = mock([json(200, body)]);
+        await assert.rejects(board.tasks(), { name: "BoardError", message: "Unexpected task list" });
+    }
+});
+
+test("tasks makes one attempt and reports HTTP and transport errors like other calls", async () => {
+    const { board, requests, delays } = mock([json(503, { error: token }), new Error(token)]);
+    await assert.rejects(board.tasks(), { name: "BoardError", status: 503, message: "Board HTTP 503: Server error" });
+    await assert.rejects(board.tasks(), { name: "BoardError", message: "Board request failed" });
+    assert.equal(requests.length, 2);
+    assert.deepEqual(delays, []);
+});
+
+test("tasks stops when the caller aborts", async () => {
+    const board = createBoardClient({
+        boardUrl, token,
+        fetch: (_url, request) => new Promise((_resolve, reject) => {
+            request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+        }),
+    });
+    const controller = new AbortController();
+    const pending = board.tasks(controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { name: "BoardError", message: "Board request failed" });
+});
+
 test("exhausted transport and server retries throw sanitized errors", async () => {
     const { board, delays } = mock([new Error(token), new Error(token), json(500, { error: token }), json(501, { error: token })], {
         retryDelaysMs: [17],

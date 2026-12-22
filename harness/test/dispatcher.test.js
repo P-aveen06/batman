@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +36,20 @@ function healthReply(fake, req, res, body) {
     return reply(res, 200, body);
 }
 
+function saveResult(fake, res, body, fault) {
+    const saved = fake.resultTo ? { ...body, details: { to: fake.resultTo } } : body;
+    fake.results.set(body.idempotency_key, saved);
+    fake.lease = undefined;
+    return reply(res, fault === "commit-503" ? 503 : 200, saved);
+}
+
+function routeFake(fake, req, res, body) {
+    if (req.method === "GET" && req.url === "/api/tasks") {
+        return fake.tasksFault ? reply(res, fake.tasksFault, {}) : reply(res, 200, fake.tasks);
+    }
+    return routeBoard(fake, req, res, body);
+}
+
 function routeBoard(fake, req, res, body) {
     if (req.method !== "POST" || req.headers.authorization !== `Bearer ${token}`) return reply(res, 401, {});
     if (req.url === "/api/harness/health") return healthReply(fake, req, res, body);
@@ -67,9 +81,7 @@ function routeBoard(fake, req, res, body) {
             fake.events.set(body.idempotency_key, body);
             return reply(res, 200, body);
         case "result":
-            fake.results.set(body.idempotency_key, body);
-            fake.lease = undefined;
-            return reply(res, fault === "commit-503" ? 503 : 200, body);
+            return saveResult(fake, res, body, fault);
         default:
             return reply(res, 404, {});
     }
@@ -78,12 +90,13 @@ function routeBoard(fake, req, res, body) {
 async function setup(t, overrides = {}, mirror) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-dispatcher-"));
     const fake = { job: "build", queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [],
-        faults: new Map(), claims: 0, healthReports: [] };
+        faults: new Map(), claims: 0, healthReports: [], calls: [], tasks: {} };
     const server = createServer(async (req, res) => {
         let text = "";
         for await (const chunk of req) text += chunk;
+        fake.calls.push(`${req.method} ${req.url}`);
         if (fake.beforeHeartbeat && req.url.endsWith("/heartbeat")) await fake.beforeHeartbeat();
-        routeBoard(fake, req, res, JSON.parse(text || "{}"));
+        routeFake(fake, req, res, JSON.parse(text || "{}"));
     });
     t.after(() => {
         server.closeAllConnections();
@@ -119,7 +132,10 @@ async function setupJob(t, name, steps) {
         await h.fake.beforeStep?.(step);
         return step;
     }));
-    const decide = loggedStep(steps.at(-1), () => ({ outcome: h.fake.outcome ?? "done" }));
+    const decide = loggedStep(steps.at(-1), async () => {
+        await h.fake.beforeDecide?.();
+        return { outcome: h.fake.outcome ?? "done" };
+    });
     const job = {
         VERSION: "fake-v1", STEPS: steps,
         create({ journal }) {
@@ -171,6 +187,15 @@ function gateStep(h, step = "02-two") {
 function results(h) {
     return [...h.fake.results.values()].map(({ outcome, idempotency_key }) => [outcome, idempotency_key]);
 }
+
+function installModules(workspace) {
+    for (const path of modulePaths(workspace)) {
+        mkdirSync(join(path, "pkg"), { recursive: true });
+        writeFileSync(join(path, "pkg", "index.js"), "");
+    }
+}
+
+const modulePaths = (workspace) => [join(workspace, "node_modules"), join(workspace, "web", "node_modules")];
 
 function startChild(t, h, api) {
     const preload = `globalThis.fetch = (${routeHealthFetch.toString()})(${JSON.stringify(api.url)});`;
@@ -634,4 +659,152 @@ test("logs idle on the configured cadence and clears a lost recovery lease", asy
     await dispatcher.runOnce();
     await dispatcher.runOnce();
     assert.deepEqual(h.logs().map(({ event }) => event), ["lease_lost", "card_moved", "idle"]);
+});
+
+test("a failed build removes its workspace dependencies after the result is posted", async (t) => {
+    const h = await setup(t);
+    installModules(h.workspace);
+    writeFileSync(join(h.workspace, "fail-03-three"), "Last step failed");
+    h.fake.resultTo = "build";
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-1:failed"]]);
+    assert.equal(modulePaths(h.workspace).some(existsSync), false);
+    const cleanup = h.logs().find(({ event }) => event === "workspace_cleanup");
+    assert.equal(cleanup.level, "info");
+    assert.equal(cleanup.card, task.id);
+    assert.deepEqual(cleanup.details, { removed: 2, reason: "card_stopped" });
+    assert.equal(h.state.readCurrent(), null);
+});
+
+test("a shipped card removes its workspace dependencies", async (t) => {
+    const h = await setupJob(t, "ship", shipSteps);
+    installModules(h.workspace);
+    h.fake.resultTo = "in_pr";
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["done", "card-42:ship-1:result-1:done"]]);
+    assert.equal(modulePaths(h.workspace).some(existsSync), false);
+});
+
+test("a build that moves on to validation keeps its workspace dependencies", async (t) => {
+    const h = await setup(t);
+    installModules(h.workspace);
+    h.fake.resultTo = "validation";
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+    assert.equal(modulePaths(h.workspace).every(existsSync), true);
+});
+
+test("a red validation sent back to build keeps its workspace dependencies", async (t) => {
+    const h = await setupJob(t, "validation", validationSteps);
+    installModules(h.workspace);
+    h.fake.outcome = "red";
+    h.fake.resultTo = "build";
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["red", "card-42:validation-1:result-1:red"]]);
+    assert.equal(modulePaths(h.workspace).every(existsSync), true);
+});
+
+test("a hold that lands during a red validation keeps its workspace dependencies", async (t) => {
+    const h = await setupJob(t, "validation", validationSteps);
+    installModules(h.workspace);
+    const { promise: gate, resolve: release } = Promise.withResolvers();
+    t.after(release);
+    h.fake.outcome = "red";
+    h.fake.resultTo = "on_hold";
+    h.fake.beforeDecide = () => gate;
+    const running = h.dispatcher.runOnce();
+    await until(() => h.logs().some(({ event, step }) => event === "step_started" && step === validationSteps.at(-1)));
+    h.fake.hold = true;
+    await until(() => h.logs().some(({ event }) => event === "hold_requested"));
+    release();
+    await running;
+    assert.deepEqual(results(h), [["red", "card-42:validation-1:result-1:red"]]);
+    assert.equal(modulePaths(h.workspace).every(existsSync), true);
+});
+
+test("a result reply without details keeps the workspace dependencies", async (t) => {
+    const h = await setup(t);
+    installModules(h.workspace);
+    writeFileSync(join(h.workspace, "fail-03-three"), "Last step failed");
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-1:failed"]]);
+    assert.equal(modulePaths(h.workspace).every(existsSync), true);
+    assert.ok(!h.logs().some(({ event }) => event === "workspace_cleanup"));
+});
+
+test("a clean-up failure logs a warning and still finishes the card", async (t) => {
+    const h = await setup(t);
+    writeFileSync(join(h.workspace, "fail-03-three"), "Last step failed");
+    h.fake.resultTo = "build";
+    // A directory where the install stamp belongs makes the first clean-up step fail.
+    mkdirSync(join(h.workspace, ".nightshift", "install.sha"), { recursive: true });
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-1:failed"]]);
+    assert.equal(h.state.readCurrent(), null);
+    assert.deepEqual(h.logs().find(({ event }) => event === "card_moved").details, { outcome: "failed" });
+    const warning = h.logs().find(({ event }) => event === "workspace_cleanup");
+    assert.equal(warning.level, "warn");
+    assert.equal(warning.details.reason, "card_stopped");
+    assert.ok(warning.details.error);
+});
+
+test("a crash after the result POST is finished by the next claim", async (t) => {
+    const h = await setup(t);
+    installModules(h.workspace);
+    writeFileSync(join(h.workspace, "fail-03-three"), "Last step failed");
+    h.fake.resultTo = "build";
+    const { writeManifest } = h.state;
+    h.state.writeManifest = (card, threadId, value) => {
+        if (!value.resultPosted) return writeManifest(card, threadId, value);
+        h.state.writeManifest = writeManifest;
+        throw new Error("simulated crash");
+    };
+    await assert.rejects(h.dispatcher.runOnce(), /simulated crash/u);
+    assert.equal(h.state.readCurrent().pendingResult.outcome, "failed");
+    assert.equal(modulePaths(h.workspace).some(existsSync), true);
+
+    await h.dispatcher.runOnce();
+    assert.equal(h.fake.resultRequests.length, 2);
+    assert.deepEqual(results(h), [["failed", "card-42:build-1:result-1:failed"]]);
+    assert.equal(modulePaths(h.workspace).some(existsSync), false);
+    assert.equal(h.state.readCurrent(), null);
+});
+
+test("runOnce does not sweep workspaces", async (t) => {
+    const h = await setup(t);
+    await h.dispatcher.runOnce();
+    assert.ok(!h.fake.calls.includes("GET /api/tasks"));
+});
+
+test("startup sweeps finished workspaces before the first claim", async (t) => {
+    const h = await setup(t);
+    const finished = h.state.workspaceFor(7);
+    installModules(finished);
+    h.fake.tasks = { build: [], validation: [], in_pr: [{ id: 7, column: "in_pr", run_status: "done" }], on_hold: [] };
+    const started = h.dispatcher.start();
+    try {
+        await until(() => h.fake.results.size === 1);
+    } finally {
+        await h.dispatcher.stop();
+        await started;
+    }
+    assert.ok(h.fake.calls.indexOf("GET /api/tasks") < h.fake.calls.indexOf("POST /api/harness/claim"));
+    assert.equal(modulePaths(finished).some(existsSync), false);
+    assert.equal(h.logs().find(({ event }) => event === "workspace_cleanup").details.reason, "startup_sweep");
+});
+
+test("a failed startup sweep logs a warning and the harness still starts and claims", async (t) => {
+    const h = await setup(t);
+    h.fake.tasksFault = 503;
+    const started = h.dispatcher.start();
+    try {
+        await until(() => h.fake.results.size === 1);
+    } finally {
+        await h.dispatcher.stop();
+        await started;
+    }
+    assert.deepEqual(results(h), [["done", "card-42:build-1:result-1:done"]]);
+    const warning = h.logs().find(({ event }) => event === "workspace_cleanup");
+    assert.equal(warning.level, "warn");
+    assert.equal(warning.details.reason, "startup_sweep");
 });

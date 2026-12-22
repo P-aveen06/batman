@@ -7,7 +7,7 @@ import { environmentSecrets, safeText } from "./config.js";
 export const RUN_EVENTS = Object.freeze([
     "harness_start", "recovery", "claim", "step_started", "step_succeeded", "step_failed", "step_replayed",
     "hold_requested", "paused", "resumed", "lease_lost", "card_moved", "limit_hit", "model_call", "tool_call",
-    "tirion_run", "idle", "shutdown", "health_check_failed", "health_check_recovered",
+    "tirion_run", "idle", "shutdown", "health_check_failed", "health_check_recovered", "workspace_cleanup",
 ]);
 
 const LEVELS = new Set(["info", "warn", "error"]);
