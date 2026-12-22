@@ -50,10 +50,12 @@ export function reportLog(changes = {}) {
     };
 }
 
+const coverage = (status) => [{ metric: "new_coverage", actual: status === "failed" ? "74.1" : "91.0", threshold: "80", ok: status !== "failed" }];
+
 const project = (id, name, status) => ({
     id, name, repo: `owner/${id}`, state: "running", state_changed_at: null, description: "",
     counts: { modules: 1, modules_done: 0, tasks: 10, merged: 2, todo: 7, active: 0, needs_you: 1, open: 8, autopilot: 8 },
-    gates: { integration: status ? { status, checked_at: at(100), conditions: [] } : null, main: null },
+    gates: { integration: status ? { status, checked_at: at(100), conditions: coverage(status) } : null, main: null },
 });
 
 export const reportProjects = [project("shelf", "Shelf", "passed"), project("desk", "Desk", "failed"), project("old", "Old app", null)];

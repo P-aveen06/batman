@@ -201,6 +201,7 @@ export function projectSummaries(log, projects) {
             average: row.average_ms == null ? null : formatDuration(row.average_ms),
             done: project ? { merged: project.counts.merged, total: project.counts.tasks } : null,
             gate: project?.gates?.integration ?? null,
+            mainGate: project?.gates?.main ?? null,
         };
     });
     const order = orderedIds(rows.map((row) => row.id));

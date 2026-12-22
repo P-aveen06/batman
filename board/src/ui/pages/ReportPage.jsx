@@ -3,6 +3,7 @@ import { getProjects, getRunLog, getTask } from "../api.js";
 import { ErrorNote } from "../components/ErrorNote.jsx";
 import { FilterButton } from "../components/FilterButton.jsx";
 import { BuiltCard } from "../components/report/BuiltCard.jsx";
+import { GatesCard } from "../components/report/GatesCard.jsx";
 import { NeedsYouCard } from "../components/report/NeedsYouCard.jsx";
 import { OutcomeCard } from "../components/report/OutcomeCard.jsx";
 import { ProjectsCard } from "../components/report/ProjectsCard.jsx";
@@ -69,6 +70,7 @@ function ReportBody({ log, summary, projects, now, youRef }) {
                     {!hasNeedsYou && trouble}
                 </div>
             </div>
+            <GatesCard rows={rows} nowIso={now.toISOString()} />
             <TirionStrip strip={tirionStrip(log)} period={windowText(summary.window, now)} />
             <BuiltCard projects={builtByProject(log)} />
         </>

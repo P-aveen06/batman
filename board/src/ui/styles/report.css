@@ -496,6 +496,35 @@
 .trouble-list h3 { font-size: 15px; letter-spacing: -0.01em; }
 .trouble-list p { margin-top: 4px; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 
+/* ---------- Sonar quality gate ---------- */
+
+.gate-columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+    gap: 24px;
+}
+
+.gate-column { display: flex; flex-direction: column; gap: 8px; }
+.gate-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.gate-head h3 { font-size: 15px; }
+.gate-column dl { margin: 0; }
+
+.gate-column dl > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+}
+
+.gate-column dd { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.gate-column .is-failed dt,
+.gate-column .is-failed b { color: var(--link); font-weight: 600; }
+.gate-miss { padding: 1px 6px; border-radius: var(--radius-small); background: var(--orange); font-size: 12px; font-weight: 600; }
+.gate-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: auto; }
+
 /* ---------- Tirion strip ---------- */
 
 .strip { border-collapse: separate; }

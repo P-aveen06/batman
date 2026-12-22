@@ -60,6 +60,9 @@ describe("Morning report page", () => {
         expect(summary).toHaveTextContent("3 subtasks merged, 1 needs you, and it stopped 2 times.");
         expect(await card("How they ended")).toHaveTextContent("Merged after more tries1");
         expect(within(await card("Projects")).getByRole("row", { name: /Desk ?Sonar: failed 1 25 min/ })).toBeInTheDocument();
+        const gates = await card("Sonar quality gate");
+        expect(gates).toHaveTextContent("1 of 2 passed");
+        expect(within(gates).getByText("Not met")).toBeInTheDocument();
         expect(await card("Time per subtask")).toHaveTextContent("14 min on average");
         expect(await card("What went wrong")).toHaveTextContent("It stopped 2 times, 40 min in total");
         expect(within(await card("What was built")).getByRole("link", { name: "Card a" })).toHaveAttribute("href", "#/tasks/a");
