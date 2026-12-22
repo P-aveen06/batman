@@ -2,6 +2,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { href, navigate, useRoute } from "../../src/ui/router.js";
 
+const T = "2026-12-22T22:00:00.000Z";
+
 describe("router", () => {
     beforeEach(() => {
         window.location.hash = "";
@@ -22,6 +24,7 @@ describe("router", () => {
         ["#/tasks/t%2F1", { name: "task", params: { task: "t/1" } }],
         ["#/tasks/%E0%A4%A", { name: "task", params: { task: "%E0%A4%A" } }],
         ["#/run-log", { name: "runLog", params: {} }],
+        ["#/run-log?from=2026-12-22T22:00:00Z", { name: "runLog", params: { from: "2026-12-22T22:00:00Z" } }],
         ["#/unknown/place", { name: "projects", params: {} }],
         ["#/projects", { name: "projects", params: {} }],
     ])("reads %s", (hash, expected) => {
@@ -39,6 +42,7 @@ describe("router", () => {
         expect(href("newTask", { project: "a b" })).toBe("#/new-task?project=a+b");
         expect(href("task", { task: "t/1" })).toBe("#/tasks/t%2F1");
         expect(href("runLog")).toBe("#/run-log");
+        expect(href("runLog", { from: T })).toBe("#/run-log?from=2026-12-22T22%3A00%3A00.000Z");
         expect(href("nothing")).toBe("#/");
     });
 

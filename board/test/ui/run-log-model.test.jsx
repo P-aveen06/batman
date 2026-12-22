@@ -13,6 +13,7 @@ import {
     sessionCounts,
     sessionRow,
     subtaskRows,
+    timeSplit,
     tirionTime,
     tokenStats,
     totalsTiles,
@@ -79,23 +80,47 @@ describe("totals", () => {
         longest: { ms: HOUR, started_at: T0, ended_at: null }, merged: 1, needs_you: 0,
     };
 
-    it("builds the five tiles from totals and leaves out missing values", () => {
-        const tiles = totalsTiles(totals, T0, NOW);
-        expect(tiles.map((t) => t.id)).toEqual(["played", "unplugged", "stops", "longest", "finished"]);
+    it("builds the six tiles from totals and leaves out missing values", () => {
+        const tiles = totalsTiles({ totals, started_at: T0, now: NOW });
+        expect(tiles.map((t) => t.id)).toEqual(["played", "unplugged", "waiting", "stops", "longest", "finished"]);
         expect(tiles[0].value).toBe("2 h");
         expect(tiles[0].sub).toMatch(/^of 4 h since it started, /);
         expect(tiles[1].value).toBe(NOT_RECORDED);
-        expect(tiles[2]).toMatchObject({ value: "1 time", sub: "it stopped and continued" });
-        expect(tiles[3].value).toBe("1 h");
-        expect(tiles[4]).toMatchObject({ value: "1 subtask", sub: null });
+        expect(tiles[3]).toMatchObject({ value: "1 time", sub: "it stopped and continued" });
+        expect(tiles[4].value).toBe("1 h");
+        expect(tiles[5]).toMatchObject({ value: "1 subtask", sub: null });
     });
 
     it("uses plural forms and Not recorded for an absent longest run", () => {
-        const tiles = totalsTiles({ ...totals, stops: 4, longest: null, needs_you: 2 }, null, NOW);
-        expect(tiles[2]).toMatchObject({ value: "4 times", sub: "it stopped and continued" });
-        expect(tiles[3]).toMatchObject({ value: NOT_RECORDED, sub: null });
+        const tiles = totalsTiles({ totals: { ...totals, stops: 4, longest: null, needs_you: 2 }, started_at: null, now: NOW });
+        expect(tiles[3]).toMatchObject({ value: "4 times", sub: "it stopped and continued" });
+        expect(tiles[4]).toMatchObject({ value: NOT_RECORDED, sub: null });
         expect(tiles[0].sub).toBeNull();
-        expect(tiles[4].sub).toBe("2 need you");
+        expect(tiles[5].sub).toBe("2 need you");
+    });
+
+    it("shows the time that was neither played nor unplugged, so the times add up to the total", () => {
+        const MIN = 60000;
+        const data = {
+            totals: { ...totals, played_ms: 119 * MIN + 50000, unplugged_ms: 10 * MIN + 40000 },
+            timeline: [{ kind: "work", started_at: T0 }], started_at: T0, now: "2026-12-22T10:24:10.000Z",
+        };
+        const tiles = totalsTiles(data);
+        expect(tiles[0]).toMatchObject({ value: "1 h 59 min", sub: expect.stringMatching(/^of 2 h 24 min /) });
+        expect(tiles[1].value).toBe("10 min");
+        expect(tiles[2]).toMatchObject({ label: "Waiting", value: "15 min", sub: "nothing to build, or between subtasks" });
+    });
+
+    it("says the rest can be other projects' work when one project is shown", () => {
+        const tile = totalsTiles({ totals, started_at: T0, now: NOW }, true)[2];
+        expect(tile).toMatchObject({ label: "Other time", value: "2 h", sub: "other projects, or nothing to build" });
+    });
+
+    it("counts from a pause that came before the first work, and never goes below zero", () => {
+        const data = { totals, timeline: [{ kind: "pause", started_at: T0 }, { kind: "work", started_at: T1 }], started_at: T1, now: NOW };
+        expect(timeSplit(data)).toMatchObject({ startedAt: T0, totalMs: 4 * HOUR, waitingMs: 2 * HOUR });
+        expect(timeSplit({ ...data, totals: { ...totals, played_ms: 5 * HOUR } }).waitingMs).toBe(0);
+        expect(timeSplit({ totals, started_at: null, now: NOW })).toEqual({ startedAt: null, totalMs: null, waitingMs: null });
     });
 });
 

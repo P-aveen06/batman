@@ -1,7 +1,8 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readRunStart, saveRunStart, toInputValue } from "../../src/ui/run-start.js";
 import RunLogPage from "../../src/ui/pages/RunLogPage.jsx";
 
 const NOW = "2026-12-22T12:00:00.000Z";
@@ -94,6 +95,8 @@ async function renderPage() {
 }
 
 beforeEach(() => {
+    window.localStorage.clear();
+    window.location.hash = "";
     vi.useRealTimers();
 });
 
@@ -179,5 +182,61 @@ describe("RunLogPage", () => {
         const toggle = screen.getAllByRole("button", { name: "Show 1 subtasks" })[0];
         await user.click(toggle);
         expect(screen.getByRole("button", { name: "Hide 1 subtasks" })).toHaveAttribute("aria-expanded", "true");
+    });
+});
+
+describe("RunLogPage from a chosen time", () => {
+    const START = "2026-12-22T09:05:00.000Z";
+    const lastRequest = (fetchMock) => decodeURIComponent(fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/run-log")).at(-1)[0]);
+
+    it("counts from the time in the address and remembers it", async () => {
+        const fetchMock = stubFetch();
+        render(<RunLogPage params={{ from: "2026-12-22T09:05:00Z" }} />);
+        await screen.findByRole("region", { name: "Totals" });
+        expect(lastRequest(fetchMock)).toBe(`/api/run-log?from=${START}`);
+        expect(readRunStart()).toBe(START);
+        expect(screen.getByLabelText("Count from")).toHaveValue(toInputValue(START));
+    });
+
+    it("counts from a typed time, puts it in the address, and clears it again", async () => {
+        const fetchMock = stubFetch();
+        const user = userEvent.setup();
+        await renderPage();
+        await user.click(screen.getByRole("button", { name: "From a time" }));
+        fireEvent.change(screen.getByLabelText("Count from"), { target: { value: toInputValue(START) } });
+        await user.click(screen.getByRole("button", { name: "Show" }));
+        await waitFor(() => expect(lastRequest(fetchMock)).toBe(`/api/run-log?from=${START}`));
+        expect(window.location.hash).toContain("from=2026-12-22T09%3A05");
+        await user.click(screen.getByRole("button", { name: "Clear" }));
+        await waitFor(() => expect(lastRequest(fetchMock)).toBe("/api/run-log"));
+        expect(readRunStart()).toBeNull();
+        expect(window.location.hash).toBe("#/run-log");
+    });
+
+    it("still shows everything recorded when asked, without forgetting the time", async () => {
+        saveRunStart(START);
+        const fetchMock = stubFetch();
+        const user = userEvent.setup();
+        await renderPage();
+        await user.click(screen.getByRole("button", { name: "Since the start" }));
+        await waitFor(() => expect(lastRequest(fetchMock)).toBe("/api/run-log"));
+        expect(readRunStart()).toBe(START);
+    });
+
+    it("ignores a time that isn't a date, and says when nothing has run since the time", async () => {
+        const fetchMock = stubFetch({ log: { ...runLog, started_at: null, timeline: [] } });
+        render(<RunLogPage params={{ from: "soon" }} />);
+        await waitFor(() => expect(lastRequest(fetchMock)).toBe("/api/run-log"));
+        cleanup();
+        saveRunStart(START);
+        await renderPage();
+        expect(await screen.findByText(/^Nothing has run since /)).toBeInTheDocument();
+    });
+
+    it("works when the browser blocks storage", () => {
+        const blocked = () => { throw new Error("blocked"); };
+        vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked, removeItem: blocked });
+        expect(() => saveRunStart(START)).not.toThrow();
+        expect(readRunStart()).toBeNull();
     });
 });

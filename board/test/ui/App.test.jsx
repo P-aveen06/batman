@@ -23,7 +23,7 @@ const working = {
 const runLog = {
     now: minutesAgo(0), from: null, started_at: minutesAgo(600),
     totals: {
-        played_ms: ((9 * 60) + 5) * 60000, unplugged_ms: ((1 * 60) + 20) * 60000, stops: 3,
+        played_ms: ((9 * 60) + 5) * 60000, unplugged_ms: 40 * 60000, stops: 3,
         longest: null, merged: 2, needs_you: 1,
     },
     timeline: [], projects: [], tasks: [], sessions: [],
@@ -75,9 +75,18 @@ describe("App shell", () => {
         expect(within(bar).getByText("Alpha Shop, Module three. In Build for 7 min. Tirion is writing the code.")).toBeInTheDocument();
         expect(within(bar).queryByText("Next: Second subtask, on Gamma Clinic")).toBeNull();
         expect(await within(bar).findByText("3 times")).toBeInTheDocument();
-        expect(within(bar).getByText("Played 9 h 5 min, unplugged 1 h 20 min.")).toBeInTheDocument();
+        expect(within(bar).getByText("Played 9 h 5 min, unplugged 40 min, waiting 15 min.")).toBeInTheDocument();
         expect(within(bar).getByText("Gamma Clinic, Module two: Second subtask")).toBeInTheDocument();
         expect(within(bar).getByText("6 subtasks waiting in To Do")).toBeInTheDocument();
+    });
+
+    it("counts from the chosen start time and says so", async () => {
+        window.localStorage.setItem("batman-run-start", minutesAgo(60));
+        const fetchMock = stubApi(routes());
+        render(<App />);
+        const bar = screen.getByRole("region", { name: "Harness status" });
+        expect(await within(bar).findByText(/^Counted from /)).toBeInTheDocument();
+        expect(JSON.stringify(fetchMock.mock.calls)).toContain("/run-log?from=");
     });
 
     it("says every project is off when all are switched off and nothing runs", async () => {

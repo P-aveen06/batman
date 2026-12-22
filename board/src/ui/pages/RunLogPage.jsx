@@ -1,6 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getProjects, getRunLog } from "../api.js";
 import { ErrorNote } from "../components/ErrorNote.jsx";
+import { FilterButton } from "../components/FilterButton.jsx";
+import { RunPeriod } from "../components/RunPeriod.jsx";
+import { formatDayClock } from "../format.js";
+import { navigate } from "../router.js";
+import { saveRunStart, toIso, useRunStart } from "../run-start.js";
 import { usePoll } from "../use-poll.js";
 import { RunFlow } from "../components/RunFlow.jsx";
 import { RunTotals } from "../components/RunTotals.jsx";
@@ -11,27 +16,10 @@ import { SubtaskTable } from "../components/SubtaskTable.jsx";
 import { buildFlow, projectRows, projectNames, totalsTiles } from "../run-log-model.js";
 import "../styles/run-log.css";
 
-const RANGES = [
-    { id: "since", label: "Since the start" },
-    { id: "today", label: "Today" },
-];
-
 function startOfToday() {
     const midnight = new Date();
     midnight.setHours(0, 0, 0, 0);
     return midnight.toISOString();
-}
-
-function filterClass(on) {
-    return on ? "run-filter is-on" : "run-filter";
-}
-
-function FilterButton({ on, onClick, children }) {
-    return (
-        <button type="button" className={filterClass(on)} aria-pressed={on} onClick={onClick}>
-            {children}
-        </button>
-    );
 }
 
 function gateRows(projects, selected) {
@@ -40,14 +28,24 @@ function gateRows(projects, selected) {
         .map((p) => ({ id: p.id, name: p.name, integration: p.gates?.integration ?? null, main: p.gates?.main ?? null }));
 }
 
-function EmptyLog() {
-    return <p className="card run-empty">Nothing recorded yet. The Run log starts with the first subtask that runs.</p>;
+// The time the page asks the API to count from; undefined means everything recorded.
+function rangeFrom(range, start) {
+    if (range === "today") return startOfToday();
+    if (range === "chosen") return start ?? undefined;
+    return undefined;
+}
+
+function EmptyLog({ since }) {
+    const text = since
+        ? `Nothing has run since ${formatDayClock(since)}.`
+        : "Nothing recorded yet. The Run log starts with the first subtask that runs.";
+    return <p className="card run-empty">{text}</p>;
 }
 
 function LogBody({ data, projects, selected }) {
     const names = projectNames(data.projects);
     const flow = buildFlow(data.timeline, data.projects, data.now);
-    const tiles = totalsTiles(data.totals, data.started_at, data.now);
+    const tiles = totalsTiles(data, selected != null);
     return (
         <>
             <RunTotals tiles={tiles} />
@@ -64,13 +62,25 @@ function LogBody({ data, projects, selected }) {
     );
 }
 
-export default function RunLogPage() {
+export default function RunLogPage({ params }) {
+    const linked = toIso(params?.from);
+    const saved = useRunStart();
+    const start = linked ?? saved;
     const [project, setProject] = useState(null);
-    const [range, setRange] = useState("since");
+    const [range, setRange] = useState(start ? "chosen" : "since");
+    const from = rangeFrom(range, start);
     const log = usePoll(
-        () => getRunLog({ project: project ?? undefined, from: range === "today" ? startOfToday() : undefined }),
-        { intervalMs: 30000, deps: [project, range] },
+        () => getRunLog({ project: project ?? undefined, from }),
+        { intervalMs: 30000, deps: [project, range, start] },
     );
+    useEffect(() => {
+        if (linked) saveRunStart(linked);
+    }, [linked]);
+    const chooseStart = (iso) => {
+        saveRunStart(iso);
+        if (!iso) setRange("since");
+        navigate("runLog", { from: iso });
+    };
     const projectsPoll = usePoll(getProjects, { intervalMs: 30000 });
     const projects = projectsPoll.data ?? [];
 
@@ -85,16 +95,12 @@ export default function RunLogPage() {
                             <FilterButton key={p.id} on={project === p.id} onClick={() => setProject(p.id)}>{p.name}</FilterButton>
                         ))}
                     </div>
-                    <div role="group" aria-label="Period" className="run-filter-group">
-                        {RANGES.map((r) => (
-                            <FilterButton key={r.id} on={range === r.id} onClick={() => setRange(r.id)}>{r.label}</FilterButton>
-                        ))}
-                    </div>
+                    <RunPeriod range={range} start={start} onRange={setRange} onStart={chooseStart} />
                 </div>
             </div>
             <ErrorNote message={log.error} />
             {log.isLoading && !log.data && <p className="muted">Loading…</p>}
-            {log.data && log.data.started_at == null && <EmptyLog />}
+            {log.data && log.data.started_at == null && <EmptyLog since={from} />}
             {log.data && log.data.started_at != null && <LogBody data={log.data} projects={projects} selected={project} />}
         </div>
     );

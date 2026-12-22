@@ -155,14 +155,39 @@ function longestSub(longest, nowIso) {
     return `${formatDayClock(longest.started_at, new Date(nowIso))} to ${end}`;
 }
 
-export function totalsTiles(totals, startedAt, nowIso) {
+const wholeMinutes = (value) => Math.floor((value ?? 0) / 60000);
+
+// Time since the first thing in the log, and the part of it that was neither played nor unplugged.
+// It is taken from the whole minutes shown on the page, so the three times add up to the total there.
+export function timeSplit(data) {
+    const { totals, timeline, now } = data;
+    const startedAt = timeline?.[0]?.started_at ?? data.started_at;
+    if (!startedAt) return { startedAt: null, totalMs: null, waitingMs: null };
+    const totalMs = spanMs(startedAt, null, now);
+    const waiting = wholeMinutes(totalMs) - wholeMinutes(totals.played_ms) - wholeMinutes(totals.unplugged_ms);
+    return { startedAt, totalMs, waitingMs: Math.max(0, waiting) * 60000 };
+}
+
+// One project's view can't tell waiting from work on the other projects, so its label says both.
+function waitingTile(waitingMs, oneProject) {
+    return {
+        id: "waiting",
+        label: oneProject ? "Other time" : "Waiting",
+        value: durationOrNull(waitingMs),
+        sub: oneProject ? "other projects, or nothing to build" : "nothing to build, or between subtasks",
+    };
+}
+
+export function totalsTiles(data, oneProject = false) {
+    const { totals, now: nowIso } = data;
     const { stops, longest } = totals;
+    const { startedAt, totalMs, waitingMs } = timeSplit(data);
     return [
         {
             id: "played",
             label: "Played",
             value: durationOrNull(totals.played_ms),
-            sub: startedAt ? `of ${formatDuration(spanMs(startedAt, null, nowIso))} since it started, ${formatDayClock(startedAt, new Date(nowIso))}` : null,
+            sub: startedAt ? `of ${formatDuration(totalMs)} since it started, ${formatDayClock(startedAt, new Date(nowIso))}` : null,
         },
         {
             id: "unplugged",
@@ -170,6 +195,7 @@ export function totalsTiles(totals, startedAt, nowIso) {
             value: durationOrNull(totals.unplugged_ms),
             sub: "by a stop, a limit or a lost connection",
         },
+        waitingTile(waitingMs, oneProject),
         {
             id: "stops",
             label: "Plug and play count",

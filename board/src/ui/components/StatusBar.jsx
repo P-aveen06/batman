@@ -1,22 +1,26 @@
 import { getRunLog } from "../api.js";
-import { formatDuration, plural } from "../format.js";
+import { formatDayClock, formatDuration, plural } from "../format.js";
 import { href } from "../router.js";
+import { timeSplit } from "../run-log-model.js";
+import { useRunStart } from "../run-start.js";
 import { statusView } from "../status-view.js";
 import { usePoll } from "../use-poll.js";
 import { ErrorNote } from "./ErrorNote.jsx";
 
-function PlugAndPlay({ runLog }) {
+function PlugAndPlay({ runLog, start }) {
     if (!runLog?.started_at) return null;
     const { totals } = runLog;
     const played = formatDuration(totals.played_ms);
     const unplugged = formatDuration(totals.unplugged_ms);
+    const waiting = formatDuration(timeSplit(runLog).waitingMs);
     return (
         <section className="status-block" aria-labelledby="plug-and-play-heading">
             <h2 id="plug-and-play-heading" className="status-label">Plug and play count</h2>
             <p className="status-count">{plural(totals.stops, "time", "times")}</p>
             {played && unplugged && (
-                <p className="status-text">Played {played}, unplugged {unplugged}.</p>
+                <p className="status-text">Played {played}, unplugged {unplugged}, waiting {waiting}.</p>
             )}
+            {start && <p className="status-text">Counted from {formatDayClock(start)}.</p>}
             <a className="status-link" href={href("runLog")}>Run log</a>
         </section>
     );
@@ -41,7 +45,8 @@ function NextInLine({ status }) {
 }
 
 export function StatusBar({ status, projects, error, isLoading }) {
-    const runLog = usePoll(() => getRunLog(), { intervalMs: 60000 });
+    const start = useRunStart();
+    const runLog = usePoll(() => getRunLog({ from: start ?? undefined }), { intervalMs: 60000, deps: [start] });
     const view = statusView(status, new Date(), projects);
     let body = null;
     if (view) {
@@ -61,7 +66,7 @@ export function StatusBar({ status, projects, error, isLoading }) {
     return (
         <section className="status-bar" aria-label="Harness status">
             <div className="status-main">{body}</div>
-            <PlugAndPlay runLog={runLog.data} />
+            <PlugAndPlay runLog={runLog.data} start={start} />
             <NextInLine status={status} />
         </section>
     );

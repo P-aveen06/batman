@@ -20,7 +20,7 @@ function parseHash(hash) {
     if (parts[0] === "new-module") return { name: "newModule", params: { project: query.get("project") } };
     if (parts[0] === "new-task") return { name: "newTask", params: { project: query.get("project") } };
     if (parts[0] === "tasks" && parts[1]) return { name: "task", params: { task: parts[1] } };
-    if (parts[0] === "run-log") return { name: "runLog", params: {} };
+    if (parts[0] === "run-log") return { name: "runLog", params: query.get("from") ? { from: query.get("from") } : {} };
     return { name: "projects", params: {} };
 }
 
@@ -42,7 +42,7 @@ export function href(name, params = {}) {
         case "newModule": return `#${withQuery("/new-module", { project: params.project })}`;
         case "newTask": return `#${withQuery("/new-task", { project: params.project })}`;
         case "task": return `#/tasks/${task}`;
-        case "runLog": return "#/run-log";
+        case "runLog": return `#${withQuery("/run-log", { from: params.from })}`;
         default: return "#/";
     }
 }

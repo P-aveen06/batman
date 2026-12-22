@@ -72,22 +72,17 @@
 
 :where(.run-log) .run-totals {
     padding: 22px 24px;
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
     gap: 18px 32px;
-    align-items: flex-end;
+    align-items: end;
 }
 
 :where(.run-log) .run-tile {
-    flex: 1 1 200px;
     display: flex;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-}
-
-:where(.run-log) .run-tile-main {
-    flex: 1 1 300px;
 }
 
 :where(.run-log) .run-tile-label,
@@ -416,4 +411,27 @@
     :where(.run-log) .run-flow-time {
         font-size: 12px;
     }
+}
+
+:where(.run-log) .run-period,
+:where(.run-log) .run-start {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+:where(.run-log) .run-start-label {
+    font-size: 13px;
+    color: var(--muted);
+}
+
+:where(.run-log) .run-start-input {
+    min-height: 40px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--card);
+    color: var(--ink);
+    font: 500 14px Inter, ui-sans-serif, system-ui, sans-serif;
 }
