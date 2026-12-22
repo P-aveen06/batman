@@ -546,7 +546,7 @@ export function createDispatcher({
         let stopAliveClock;
         try {
             // Read before this start writes anything: the later of the two is when the run before it ended.
-            const since = [lastLogTime(runLogFile(config.dataDir)), state.readAlive()].filter(Boolean).sort().at(-1);
+            const since = [lastLogTime(runLogFile(config.dataDir)), state.readAlive()].filter(Boolean).sort((a, b) => a.localeCompare(b)).at(-1);
             stopAliveClock = startAliveClock({ state, timers, clock });
             log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
             claimable = { all: false, failed: [] };
