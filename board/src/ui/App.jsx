@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { getHealth, getProjects, getStatus } from "./api.js";
 import { HealthBanner } from "./components/HealthBanner.jsx";
 import { Header } from "./components/Header.jsx";
 import { KeyDialog } from "./components/KeyDialog.jsx";
 import { StatusBar } from "./components/StatusBar.jsx";
+import { useHeightVariable } from "./use-height-variable.js";
 import { useRoute } from "./router.js";
 import { usePoll } from "./use-poll.js";
 
@@ -37,6 +38,8 @@ export function App() {
     const projects = usePoll(getProjects, { intervalMs: 30000 });
     const status = usePoll(getStatus, { intervalMs: 15000 });
     const health = usePoll(getHealth, { intervalMs: 15000 });
+    const topRef = useRef(null);
+    useHeightVariable(topRef, "--app-top-height");
 
     useEffect(() => {
         const openKey = () => setKeyOpen(true);
@@ -47,8 +50,10 @@ export function App() {
     return (
         <div className="app">
             <a className="skip-link" href="#main">Skip to content</a>
-            <Header projects={projects.data} route={route} usage={status.data?.usage} />
-            <StatusBar status={status.data} projects={projects.data} error={status.error} isLoading={status.isLoading} />
+            <div className="app-top" ref={topRef}>
+                <Header projects={projects.data} route={route} usage={status.data?.usage} />
+                <StatusBar status={status.data} projects={projects.data} error={status.error} isLoading={status.isLoading} />
+            </div>
             <main id="main" className="page-frame" tabIndex={-1}>
                 <HealthBanner health={health.data} projects={projects.data} />
                 <Suspense fallback={<p className="page muted">Loading…</p>}>

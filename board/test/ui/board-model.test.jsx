@@ -25,6 +25,14 @@ describe("columns and card placement", () => {
         expect(columns[2].emptyMessage).toBe("Nothing is being checked right now.");
     });
 
+    it("gives the Build and Code Validation columns their tools, in order, and the others none", () => {
+        expect(columns.filter(({ tools }) => tools).map(({ key, tools }) => [key, tools])).toEqual([
+            ["build", ["Tirion CLI", "Omega Agent"]],
+            ["validation", ["Sonar", "Omega Agent"]],
+        ]);
+        expect(columns.filter(({ tools }) => !tools).map(({ key }) => key)).toEqual(["todo", "in_pr", "on_hold"]);
+    });
+
     it("turns API columns into cards in position order without changing the input", () => {
         const late = { id: "late", position: 4 };
         const early = { id: "early", position: 1 };

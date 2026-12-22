@@ -84,6 +84,20 @@ describe("BoardPage", () => {
         expect(within(column("Code Validation")).getByText("Nothing is being checked right now.")).toBeInTheDocument();
     });
 
+    it("shows the tags in the Build and Code Validation columns, with Omega Agent in both", async () => {
+        renderPage();
+        await screen.findByRole("heading", { level: 2, name: "Build" });
+        const buildTags = within(column("Build")).getAllByRole("listitem");
+        expect(buildTags.map((tag) => tag.textContent)).toEqual(["Tirion CLI", "Omega Agent"]);
+        expect(within(column("Build")).getByText("Tirion CLI")).toHaveClass("board-column-tool");
+        const validationTags = within(column("Code Validation")).getAllByRole("listitem");
+        expect(validationTags.map((tag) => tag.textContent)).toEqual(["Sonar", "Omega Agent"]);
+        expect(within(column("Code Validation")).getByText("Sonar")).toHaveClass("board-column-tool");
+        expect(screen.getAllByText("Tirion CLI")).toHaveLength(1);
+        expect(screen.getAllByText("Sonar")).toHaveLength(1);
+        expect(screen.getAllByText("Omega Agent")).toHaveLength(2);
+    });
+
     it("links each card to its task page and labels it", async () => {
         renderPage();
         const next = await screen.findByRole("link", { name: "Next task" });

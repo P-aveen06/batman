@@ -5,11 +5,12 @@ export const MERGED_LIMIT = 10;
 
 export const columns = [
     { key: "todo", title: "To Do", caption: "Waits its turn" },
-    { key: "build", title: "Build", caption: "Plans and writes the code" },
+    { key: "build", title: "Build", caption: "Plans and writes the code", tools: ["Tirion CLI", "Omega Agent"] },
     {
         key: "validation",
         title: "Code Validation",
         caption: "Runs tests and the Sonar gate",
+        tools: ["Sonar", "Omega Agent"],
         emptyMessage: "Nothing is being checked right now.",
     },
     { key: "in_pr", title: "In PR", caption: "Merges into the integration branch" },

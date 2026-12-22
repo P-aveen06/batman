@@ -40,6 +40,13 @@ function ColumnHeader({ column, count, note }) {
             </div>
             <p className="board-column-caption">{column.caption}</p>
             {note && <p className="board-column-note">{note}</p>}
+            {column.tools && (
+                <ul className="board-column-tools">
+                    {column.tools.map((tool) => (
+                        <li key={tool} className="board-column-tool">{tool}</li>
+                    ))}
+                </ul>
+            )}
         </div>
     );
 }

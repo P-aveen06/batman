@@ -134,6 +134,41 @@
     font-size: 13px;
 }
 
+:where(.board-page) .board-column-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+:where(.board-page) .board-column-tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    background: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+}
+
+:where(.board-page) .board-column-tool::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: none;
+    background: var(--ink);
+}
+
+:where(.board-page) .board-column-tool:first-child::before {
+    background: var(--orange);
+}
+
 :where(.board-page) .board-card {
     display: flex;
     flex-direction: column;
@@ -440,5 +475,24 @@
 @media (prefers-reduced-motion: reduce) {
     :where(.board-page) .board-card {
         transition: none;
+    }
+}
+
+/* Wide screens: all five columns fit, so the page scrolls and the column heads stay pinned under the top bar. */
+@media (min-width: 1240px) and (min-height: 700px) {
+    :where(.board-page) .board-scroll {
+        overflow: visible;
+    }
+
+    :where(.board-page) .board-column-head {
+        padding-bottom: 8px;
+        background: var(--paper);
+    }
+
+    /* The library wraps the head in .column-title, and the head starts 14px above that wrapper. */
+    :where(.board-page) .board-scroll .column-title {
+        position: sticky;
+        top: calc(var(--app-top-height, 0px) + 14px);
+        z-index: 2;
     }
 }

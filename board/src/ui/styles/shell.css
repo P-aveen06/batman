@@ -380,6 +380,23 @@
 
 .section-head h2 { font-size: 22px; }
 
+/* Desktop with room: the header and status card stay pinned at the top while the page scrolls. */
+@media (min-width: 901px) and (min-height: 700px) {
+    .app-top {
+        position: sticky;
+        top: 0;
+        z-index: 35;
+        background: var(--paper);
+        padding-bottom: 16px;
+    }
+
+    html { scroll-padding-top: var(--app-top-height, 0px); }
+
+    .status-bar { margin-top: 16px; }
+
+    .page { padding-top: 12px; }
+}
+
 @media (max-width: 900px) {
     .status-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .status-main {
