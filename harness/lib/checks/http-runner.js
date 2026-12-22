@@ -26,6 +26,14 @@ function expandBody(value, captures) {
     return value;
 }
 
+function expandExpect(expect, captures) {
+    return {
+        ...expect,
+        ...(expect.bodyMatches !== undefined && { bodyMatches: expandBody(expect.bodyMatches, captures) }),
+        ...(expect.bodyEquals !== undefined && { bodyEquals: expandBody(expect.bodyEquals, captures) }),
+    };
+}
+
 function pickCapture(body, path) {
     const segments = path.replace(/^\$\.?/, "").replaceAll(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean);
     let current = body;
@@ -140,7 +148,7 @@ async function runStep(step, baseUrl, captures, requestTimeoutMs) {
             const detail = signal.aborted ? `Request timed out after ${requestTimeoutMs} ms.` : error.message;
             return { request, response: null, passed: false, detail, runnerError: true };
         }
-        const detail = verify(step.expect, response.status, response.json);
+        const detail = verify(expandExpect(step.expect, captures), response.status, response.json);
         if (detail !== null) {
             return { request, response, passed: false, assertionFailed: true, detail };
         }

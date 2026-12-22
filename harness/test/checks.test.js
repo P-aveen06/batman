@@ -17,6 +17,8 @@ const app = { startCmd, readyPath: "/ready" };
 const check = (steps, id = "AC1", purpose = "reproduces") => ({ id, title: "Check app behavior", type: "http", purpose, steps });
 const get = (path, expect = { status: 200 }) => ({ method: "GET", path, expect });
 const post = { method: "POST", path: "/todos", body: { title: "example" }, expect: { status: 201, bodyHas: ["id"] }, capture: { id: "$.id" } };
+const createTodo = (body, capture = {}, expect = { status: 201 }) => ({ method: "POST", path: "/todos", body, expect, capture });
+const projectCapture = { projectId: "$.todo.projectId" };
 
 test("executes status, bodyHas, nested capture substitution, exact JSON, and unique ID assertions", async () => {
     const steps = [
@@ -81,6 +83,164 @@ test("bodyMatches allows extra object keys, requires equal array lengths and ord
         const nonJson = await runHttpCheck(check([get("/redirect", { status: 302, bodyMatches: null })]), base);
         assert.equal(nonJson.passed, false);
         assert.match(nonJson.steps[0].detail, /bodyMatches/u);
+    });
+});
+
+test("fills earlier captures into bodyMatches and bodyEquals placeholders, keeping numbers inside arrays of objects", async () => {
+    const steps = [
+        createTodo({ title: "Review plan", projectId: 1 }, projectCapture),
+        get("/todos", { status: 200, bodyMatches: [{ title: "Review plan", projectId: "{{projectId}}" }] }),
+        createTodo({ title: "Review plan", projectId: 1 }, {}, { status: 201, bodyEquals: { id: 1, todo: { title: "Review plan", projectId: "{{projectId}}" } } }),
+    ];
+    assert.equal(validateChecks([check(steps)]).valid, true);
+    await withApp(app, async (base) => {
+        const result = await runHttpCheck(check(steps), base);
+        assert.equal(result.passed, true, JSON.stringify(result));
+        assert.equal(result.steps.length, steps.length);
+    });
+});
+
+test("a to-do from another project fails bodyMatches and bodyEquals placeholders", async () => {
+    const otherProjectMatches = [
+        createTodo({ title: "Review plan", projectId: 1 }, projectCapture),
+        createTodo({ title: "Review plan", projectId: 2 }),
+        get("/todos", { status: 200, bodyMatches: [{ title: "Review plan", projectId: "{{projectId}}" }] }),
+    ];
+    const otherProjectEquals = [
+        createTodo({ title: "Review plan", projectId: 1 }, projectCapture),
+        createTodo({ title: "Review plan", projectId: 2 }, {}, { status: 201, bodyEquals: { id: 1, todo: { title: "Review plan", projectId: "{{projectId}}" } } }),
+    ];
+    await withApp(app, async (base) => {
+        for (const [steps, detail] of [
+            [otherProjectMatches, "JSON body did not match bodyMatches."],
+            [otherProjectEquals, "JSON body did not exactly match bodyEquals."],
+        ]) {
+            const result = await runHttpCheck(check(steps), base);
+            assert.equal(result.passed, false);
+            assert.equal(result.error, undefined);
+            assert.equal(result.steps.at(-1).assertionFailed, true);
+            assert.equal(result.steps.at(-1).detail, detail);
+        }
+    });
+});
+
+test("keeps captured JSON types, so number 1 does not match string \"1\"", async () => {
+    const numberCapture = [
+        createTodo({ title: "Review plan", projectId: 1 }, projectCapture),
+        createTodo({ title: "Review plan", projectId: "1" }),
+        get("/todos", { status: 200, bodyMatches: [{ projectId: "{{projectId}}" }] }),
+    ];
+    const stringCapture = [
+        createTodo({ title: "Review plan", projectId: "1" }, projectCapture),
+        createTodo({ title: "Review plan", projectId: 1 }),
+        get("/todos", { status: 200, bodyMatches: [{ projectId: "{{projectId}}" }] }),
+    ];
+    await withApp(app, async (base) => {
+        for (const steps of [numberCapture, stringCapture]) {
+            const result = await runHttpCheck(check(steps), base);
+            assert.equal(result.passed, false, JSON.stringify(result));
+            assert.equal(result.steps.at(-1).assertionFailed, true);
+        }
+    });
+});
+
+test("turns a placeholder inside longer text into a string", async () => {
+    const plan = [
+        createTodo({ title: "Project 1 plan", projectId: 1 }, projectCapture),
+        get("/todos", { status: 200, bodyMatches: [{ title: "Project {{projectId}} plan" }] }),
+        createTodo({ title: "Project 1 plan", projectId: 1 }, {}, { status: 201, bodyEquals: { id: 1, todo: { title: "Project {{projectId}} plan", projectId: "{{projectId}}" } } }),
+    ];
+    const otherPlan = [
+        createTodo({ title: "Project 1 plan", projectId: 1 }, projectCapture),
+        createTodo({ title: "Project 2 plan", projectId: 2 }),
+        get("/todos", { status: 200, bodyMatches: [{ title: "Project {{projectId}} plan" }] }),
+    ];
+    await withApp(app, async (base) => {
+        const result = await runHttpCheck(check(plan), base);
+        assert.equal(result.passed, true, JSON.stringify(result));
+        const mismatch = await runHttpCheck(check(otherPlan), base);
+        assert.equal(mismatch.passed, false);
+        assert.equal(mismatch.steps.at(-1).assertionFailed, true);
+    });
+});
+
+test("uses falsy captures (empty string, 0, false, null) as their JSON values", async () => {
+    const captures = { title: "$.todo.title", count: "$.todo.count", done: "$.todo.done", note: "$.todo.note" };
+    const create = createTodo({ title: "", count: 0, done: false, note: null }, captures);
+    const steps = [create, get("/todos", { status: 200, bodyMatches: [{ title: "{{title}}", count: "{{count}}", done: "{{done}}", note: "{{note}}" }] })];
+    const falseIsNotZero = [create, get("/todos", { status: 200, bodyMatches: [{ count: "{{done}}" }] })];
+    await withApp(app, async (base) => {
+        const result = await runHttpCheck(check(steps), base);
+        assert.equal(result.passed, true, JSON.stringify(result));
+        const wrong = await runHttpCheck(check(falseIsNotZero), base);
+        assert.equal(wrong.passed, false);
+        assert.equal(wrong.steps.at(-1).assertionFailed, true);
+    });
+});
+
+test("does not show a step's own capture to its expect", async () => {
+    const own = createTodo({ title: "Review plan", projectId: 1 }, projectCapture, { status: 201, bodyMatches: { todo: { projectId: "{{projectId}}" } } });
+    const earlier = [
+        createTodo({ title: "Review plan", projectId: 2 }, projectCapture),
+        createTodo({ title: "Review plan", projectId: 1 }, projectCapture, { status: 201, bodyMatches: { todo: { projectId: "{{projectId}}" } } }),
+    ];
+    await withApp(app, async (base) => {
+        const result = await runHttpCheck(check([own]), base);
+        assert.equal(result.passed, false);
+        assert.equal(result.error, undefined);
+        assert.equal(result.steps.length, 1);
+        assert.equal(result.steps[0].detail, "No capture named projectId.");
+        assert.deepEqual(result.steps[0].response, { status: 201, json: { id: 1, todo: { title: "Review plan", projectId: 1 } } });
+        assert.equal(result.steps[0].assertionFailed, undefined);
+        const outcome = await runHttpCheck(check(earlier), base);
+        assert.equal(outcome.steps.at(-1).assertionFailed, true);
+        assert.equal(outcome.steps.at(-1).detail, "JSON body did not match bodyMatches.");
+    });
+});
+
+test("a placeholder with no earlier capture fails the step, keeps its response, and stops the check", async () => {
+    const steps = [get("/todos", { status: 200, bodyMatches: [{ projectId: "{{projectId}}" }] }), get("/ready")];
+    await withApp(app, async (base) => {
+        const result = await runHttpCheck(check(steps), base);
+        assert.equal(result.passed, false);
+        assert.equal(result.error, undefined);
+        assert.equal(result.steps.length, 1);
+        assert.equal(result.steps[0].detail, "No capture named projectId.");
+        assert.deepEqual(result.steps[0].response, { status: 200, json: [] });
+        assert.equal(result.steps[0].assertionFailed, undefined);
+        assert.equal(result.steps[0].runnerError, undefined);
+    });
+});
+
+test("leaves checks unchanged, so later attempts fill placeholders from their own captures", async () => {
+    const latest = check([
+        { ...get("/todos"), capture: { projectId: "$[0].projectId" } },
+        get("/todos", { status: 200, bodyMatches: [{ projectId: "{{projectId}}" }] }),
+    ]);
+    const original = structuredClone(latest);
+    await withApp(app, async (base) => {
+        for (const projectId of [1, 2, 1]) {
+            const created = await runHttpCheck(check([createTodo({ title: "Review plan", projectId })]), base);
+            assert.equal(created.passed, true, JSON.stringify(created));
+            const first = await runHttpCheck(latest, base);
+            assert.equal(first.passed, true, JSON.stringify(first));
+            assert.deepEqual(await runHttpCheck(latest, base), first);
+        }
+    });
+    assert.deepEqual(latest, original);
+});
+
+test("keeps absent body expectations absent and compares an explicit null as null", async () => {
+    const create = createTodo({ title: "Review plan", projectId: 1 }, projectCapture);
+    await withApp(app, async (base) => {
+        const absent = await runHttpCheck(check([create, get("/todos", { status: 200 })]), base);
+        assert.equal(absent.passed, true, JSON.stringify(absent));
+        const nullMatches = await runHttpCheck(check([create, get("/todos", { status: 200, bodyMatches: null })]), base);
+        assert.equal(nullMatches.passed, false);
+        assert.equal(nullMatches.steps.at(-1).detail, "JSON body did not match bodyMatches.");
+        const nullEquals = await runHttpCheck(check([create, createTodo({ title: "Review plan", projectId: 1 }, {}, { status: 201, bodyEquals: null })]), base);
+        assert.equal(nullEquals.passed, false);
+        assert.equal(nullEquals.steps.at(-1).detail, "JSON body did not exactly match bodyEquals.");
     });
 });
 
