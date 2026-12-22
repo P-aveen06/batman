@@ -534,6 +534,17 @@ test("threads explicit tool, byte, and token limits through the structured run",
     assert.deepEqual(events.filter(({ type }) => type === "limit_hit").map(({ limit }) => limit).sort(), ["bytes", "tool_calls"]);
 });
 
+test("default tool byte budget is 80 KB on the first attempt and 32 KB on a retry", async (t) => {
+    for (const [attempt, max] of [[1, 80 * 1024], [2, 32 * 1024]]) {
+        const { events, repoDir, run } = await fixture(t, { attempt, previous: attempt === 1 ? undefined : { acceptanceChecks: [check] }, limits: { maxToolCalls: 12 } });
+        await writeFile(join(repoDir, "big.js"), `${"x".repeat(60)}\n`.repeat(400));
+        const reads = Array.from({ length: 12 }, (_, index) => ({ id: `read${index}`, name: "read_file", arguments: { path: "big.js", startLine: 1, endLine: 200 } }));
+        let calls = 0;
+        await run(script(async () => (++calls === 1 ? toolTurn(...reads) : answer())));
+        assert.equal(events.find(({ type, limit }) => type === "limit_hit" && limit === "bytes")?.max, max);
+    }
+});
+
 test("blocks an over-budget token request before paid dispatch", async (t) => {
     const { events, run } = await fixture(t, { limits: { maxRunTokens: 100 } });
     await assert.rejects(run(script(async () => assert.fail("Provider must not run"))), { dimension: "tokens" });

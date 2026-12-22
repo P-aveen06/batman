@@ -147,6 +147,8 @@ export async function prepareBranch({ workspace, cardId, attempt, integrationBra
     const branch = `agent/task-${cardId}`;
     const local = await branchRef(workspace, branch);
     const remote = `refs/remotes/origin/${branch}`;
+    // Drop uncommitted leftovers of a failed run before switching; the card's commits stay.
+    await resetTo({ workspace, sha: await headSha(workspace) });
     if (attempt === 1) {
         await run(workspace, ["switch", "--no-track", "-C", branch, `refs/remotes/origin/${integrationBranch}`]);
     } else if (await refSha(workspace, local, { allowMissing: true })) {

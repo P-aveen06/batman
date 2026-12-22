@@ -92,8 +92,17 @@ function branchName(value, name) {
     return value;
 }
 
+function readLimits(env) {
+    return Object.freeze({
+        maxRunTokens: integer(env.HARNESS_MAX_RUN_TOKENS, "HARNESS_MAX_RUN_TOKENS", 60_000),
+        maxTurns: integer(env.HARNESS_MAX_TURNS, "HARNESS_MAX_TURNS", 6),
+        maxToolCalls: integer(env.HARNESS_MAX_TOOL_CALLS, "HARNESS_MAX_TOOL_CALLS", 10, 0),
+    });
+}
+
 export function readHarnessConfig(env = process.env) {
     const repoUrl = env.HARNESS_REPO_URL || DEFAULT_REPO_URL;
+    const limits = readLimits(env);
     return Object.freeze({
         repoUrl,
         repo: repoName(repoUrl),
@@ -122,10 +131,10 @@ export function readHarnessConfig(env = process.env) {
             timeoutSeconds: integer(env.TIRION_TIMEOUT_S, "TIRION_TIMEOUT_S", 1500),
         }),
         intervals: readIntervals(env),
-        limits: Object.freeze({
-            maxRunTokens: integer(env.HARNESS_MAX_RUN_TOKENS, "HARNESS_MAX_RUN_TOKENS", 60_000),
-            maxTurns: integer(env.HARNESS_MAX_TURNS, "HARNESS_MAX_TURNS", 6),
-            maxToolCalls: integer(env.HARNESS_MAX_TOOL_CALLS, "HARNESS_MAX_TOOL_CALLS", 10, 0),
+        limits,
+        // The build job's Planner and Builder agents get double the shared limits; Gatekeeper and Shipper keep `limits`.
+        buildLimits: Object.freeze({
+            maxRunTokens: limits.maxRunTokens * 2, maxTurns: limits.maxTurns * 2, maxToolCalls: limits.maxToolCalls * 2,
         }),
     });
 }

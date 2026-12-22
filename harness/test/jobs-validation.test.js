@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { STEPS } from "../jobs/validation.js";
@@ -22,6 +22,7 @@ test("validation judges review checks, publishes the exact head, and reuses an e
     const judge = h.agents.judgeReviewCheck;
     h.agents.judgeReviewCheck = (input) => {
         assert.equal(input.check.id, review.id);
+        assert.deepEqual(input.limits, h.config.limits);
         assert.match(input.diff, /diff --git/u);
         return judge(input);
     };
@@ -104,6 +105,7 @@ async function resumeRetryBuild(h) {
 
 test("a blocked workspace reports the unwritable directory before validation can install or push", { skip: process.getuid() === 0 }, async (t) => {
     const { h, api } = await setup(t);
+    writeFileSync(join(h.workspace, ".git", "info", "exclude"), "node_modules/\n");
     h.config.app = { ...h.config.app, installCmd: "echo install-must-not-run; exit 1" };
     const vite = join(h.workspace, "web", "node_modules", ".vite");
     mkdirSync(vite, { recursive: true });

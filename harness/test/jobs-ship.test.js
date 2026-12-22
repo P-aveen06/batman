@@ -14,6 +14,7 @@ test("ships the validated draft using agent facts and fallback copy, then posts 
     const shipper = h.agents.runShipper;
     h.agents.runShipper = (input) => {
         assert.equal(input.plan.summary, "Add feature");
+        assert.deepEqual(input.limits, h.config.limits);
         assert.equal(input.remarks, "Builder review: [redacted]");
         assert.equal(input.commits[0].subject, "Implement Nightshift plan");
         assert.deepEqual(input.diffFacts.diffStat, []);

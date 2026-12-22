@@ -178,3 +178,16 @@ test("Builder falls back on repeated bad output, turn limits, or token limits wi
     }
     await assert.rejects(runBuilder({ card, plan }), TypeError);
 });
+
+test("Builder's git_diff budget is 48 KB by default and a caller's limit replaces it", async (t) => {
+    const body = Array.from({ length: 2000 }, (_, index) => `const value${index} = "${"x".repeat(24)}";`).join("\n");
+    const pages = [1, 301, 601, 901, 1201, 1501].map((fromLine, index) => ({ id: `page${index}`, name: "git_diff", arguments: { fromLine } }));
+    for (const [limits, max] of [[{ maxToolCalls: 6 }, 48 * 1024], [{ maxToolCalls: 6, maxToolBytes: 20 * 1024 }, 20 * 1024]]) {
+        const range = await gitFixture(t, { [path]: "const length = 0;\n" }, { [path]: `${body}\n` });
+        const capture = captureEvents();
+        let calls = 0;
+        await runBuilder({ ...range, card, plan, checks, tirionSummary: "Tirion summary", onEvent: capture.onEvent, limits,
+            provider: script(async () => (++calls === 1 ? { content: "", usage, toolCalls: pages } : answer(good))) });
+        assert.equal(capture.events.find(({ type, limit }) => type === "limit_hit" && limit === "bytes")?.max, max);
+    }
+});

@@ -99,6 +99,58 @@ test("clones once, starts at origin/integration, and prefers a local then tracke
     await assert.rejects(prepareBranch({ workspace, cardId: 123, attempt: 2 }), /Git switch failed/u);
 });
 
+function excludeNodeModules(workspace) {
+    mkdirSync(join(workspace, ".git", "info"), { recursive: true });
+    writeFileSync(join(workspace, ".git", "info", "exclude"), "node_modules/\n");
+}
+
+function leftEdits(workspace) {
+    writeFileSync(join(workspace, "README.md"), "conflicting edit\n");
+    writeFileSync(join(workspace, "old.txt"), "edited\n");
+    writeFileSync(join(workspace, "staged.txt"), "staged\n");
+    git(workspace, "add", "staged.txt");
+    writeFileSync(join(workspace, "untracked.txt"), "untracked\n");
+    mkdirSync(join(workspace, ".nightshift"));
+    writeFileSync(join(workspace, ".nightshift", "record"), "state\n");
+    mkdirSync(join(workspace, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(workspace, "node_modules", "pkg", "index.js"), "installed\n");
+}
+
+function assertLeftEditsDiscarded(workspace, readme) {
+    assert.equal(readFileSync(join(workspace, "README.md"), "utf8"), readme);
+    assert.equal(readFileSync(join(workspace, "old.txt"), "utf8"), "delete me\n");
+    assert.ok(!existsSync(join(workspace, "staged.txt")));
+    assert.ok(!existsSync(join(workspace, "untracked.txt")));
+    assert.equal(readFileSync(join(workspace, ".nightshift", "record"), "utf8"), "state\n");
+    assert.equal(readFileSync(join(workspace, "node_modules", "pkg", "index.js"), "utf8"), "installed\n");
+    assert.equal(git(workspace, "status", "--porcelain"), "?? .nightshift/");
+}
+
+test("attempt 1 discards leftover edits, even one that blocks the switch, and starts at the integration tip", async (t) => {
+    const { workspace, startCommit } = await startBranch(t);
+    excludeNodeModules(workspace);
+    await writeStep(workspace, "card-one");
+    leftEdits(workspace);
+    assert.deepEqual(await prepareBranch({ workspace, cardId: 42, attempt: 1 }), { branch: BRANCH, startCommit });
+    assert.equal(git(workspace, "rev-parse", REF), startCommit);
+    assertLeftEditsDiscarded(workspace, "original\n");
+});
+
+test("attempt 2 switches back to the card's branch, keeps its commits, and discards leftover edits", async (t) => {
+    const { workspace, startCommit } = await startBranch(t);
+    excludeNodeModules(workspace);
+    const one = await writeStep(workspace, "card-one");
+    const two = await writeStep(workspace, "card-two");
+    git(workspace, "switch", "main");
+    leftEdits(workspace);
+    assert.deepEqual(await prepareBranch({ workspace, cardId: 42, attempt: 2 }), { branch: BRANCH, startCommit: two });
+    assert.equal(git(workspace, "rev-parse", REF), two);
+    assert.deepEqual(await commitsSince({ workspace, startCommit }), [
+        { sha: one, subject: "Step card-one" }, { sha: two, subject: "Step card-two" },
+    ]);
+    assertLeftEditsDiscarded(workspace, "card-two\n");
+});
+
 test("commits all worktree changes except internal data and finds only exact, newest trailers in the range", async (t) => {
     const { workspace, startCommit } = await startBranch(t);
     mkdirSync(join(workspace, ".nightshift"));

@@ -102,8 +102,8 @@ function checkOutputValidator(card, selfCheck, observe) {
 
 function runLimits(attempt, overrides) {
     const defaults = attempt === 1
-        ? { maxTurns: 6, maxToolCalls: 8, maxToolBytes: 40 * 1024, maxRunTokens: 60_000 }
-        : { maxTurns: 3, maxToolCalls: 4, maxToolBytes: 16 * 1024, maxRunTokens: 30_000 };
+        ? { maxTurns: 6, maxToolCalls: 8, maxToolBytes: 80 * 1024, maxRunTokens: 60_000 }
+        : { maxTurns: 3, maxToolCalls: 4, maxToolBytes: 32 * 1024, maxRunTokens: 30_000 };
     const limits = { ...defaults, ...overrides };
     for (const key of Object.keys(defaults)) {
         if (!Number.isSafeInteger(limits[key]) || limits[key] < (key === "maxToolBytes" || key === "maxToolCalls" ? 0 : 1)) {
