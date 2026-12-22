@@ -126,7 +126,7 @@ async function tirionAttempt(run, config, step, earlier) {
     try {
         outcome.tirion = await runTirion({
             workspace, briefText: `${step.briefText}\n\n${ENVIRONMENT}`, resultFile, alias: session.session_id, signal: leaseSignal, config, log,
-            card: run.card, job: run.job, attempt: run.attempt, step: step.stepId,
+            card: run.card, project: run.project, job: run.job, attempt: run.attempt, step: step.stepId,
         });
         const tokens = tirionSessionTokens(outcome.tirion.usage.session);
         addTokens(run.usage, tokens);

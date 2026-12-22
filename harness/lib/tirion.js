@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readBootId } from "./boot-id.js";
 import { appEnv, environmentSecrets, safeError, safeText, subprocessEnv } from "./config.js";
+import { createEventReader } from "./tirion-events.js";
 
 const TERM_GRACE_MS = 10_000;
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
@@ -201,7 +202,7 @@ function capture(stream) {
     };
 }
 
-async function launch({ command, args, marker, briefText, signal, env, graceMs }) {
+async function launch({ command, args, marker, briefText, signal, env, graceMs, reader }) {
     const child = spawn(command, args, { detached: true, env, stdio: ["pipe", "pipe", "pipe"] });
     let spawnFailed = false;
     const closed = new Promise((resolve) => {
@@ -210,6 +211,14 @@ async function launch({ command, args, marker, briefText, signal, env, graceMs }
     });
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);
+    // Events are logged as they arrive. The log is best effort, so an exception here must not end the run.
+    child.stdout.on("data", (chunk) => {
+        try {
+            reader.push(chunk);
+        } catch {
+            // Intentionally ignored: see above.
+        }
+    });
     // Tirion may terminate before consuming its full prompt.
     child.stdin.on("error", () => {});
 
@@ -283,11 +292,10 @@ function missingResultReason(exit, signal) {
     return "missing_or_invalid_result";
 }
 
-async function collectRun({ workspace, briefText, resultFile, signal, log, config, card, job, attempt, step, alias, graceMs = TERM_GRACE_MS }, argv, clean, redactions) {
+async function collectRun({ workspace, briefText, resultFile, signal, log, config, scope, reader, graceMs = TERM_GRACE_MS }, argv, clean, redactions) {
     if (signal?.aborted) return { reason: "aborted_before_spawn" };
     let exit;
     let result;
-    let stdout;
     try {
         if ([argv.command, ...argv.args].some((value) => clean(value) !== value)) {
             throw new Error("Credentials are not permitted in Tirion arguments");
@@ -299,12 +307,11 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         const stdoutFile = `${resultFile}.stdout.log`;
         const stderrFile = `${resultFile}.stderr.log`;
         for (const file of [resultFile, stdoutFile, stderrFile]) unlinkIfPresent(file);
-        const scope = { card, job, attempt, step, session_alias: alias };
         writeTirionLog(config.dataDir, {
             event: "tirion_started", ...scope, model: clean(config.tirion.model), reasoning: clean(config.tirion.reasoning),
         }, clean);
         const run = await launch({
-            ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal, env: appEnv(config.dataDir), graceMs,
+            ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal, env: appEnv(config.dataDir), graceMs, reader,
         });
         exit = run.exit;
         try {
@@ -312,14 +319,14 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         } catch {
             // Do not forward parser or native I/O errors that can contain raw output.
         }
-        stdout = run.stdout();
+        const stdout = run.stdout();
         writeFileSync(stdoutFile, clean(stdout), { flag: "wx", mode: 0o600 });
         const stderr = run.stderr();
         writeFileSync(stderrFile, clean(stderr), { flag: "wx", mode: 0o600 });
-        return { exit, result, stdout, stderr, reason: result ? undefined : missingResultReason(exit, signal) };
+        return { exit, result, stderr, reason: result ? undefined : missingResultReason(exit, signal) };
     } catch (error) {
         if (error instanceof UnstoppableProcessError) throw error;
-        return { exit, result, stdout, reason: safeError(error, redactions) };
+        return { exit, result, reason: safeError(error, redactions) };
     }
 }
 
@@ -330,7 +337,8 @@ export function tirionSessionTokens(session) {
 }
 
 // Append-only Tirion event log (state/logs/tirion.jsonl). Errors are swallowed: a log failure must never fail a step.
-function writeTirionLog(dataDir, entry, clean) {
+// Events skip the fsync, since there can be many: a killed process has already handed its lines to the OS.
+function writeTirionLog(dataDir, entry, clean, { sync = true } = {}) {
     try {
         const file = join(dataDir, "state", "logs", "tirion.jsonl");
         // Scrub each string value and key, not the serialized line: a regex match inside JSON can swallow the closing quotes.
@@ -339,7 +347,7 @@ function writeTirionLog(dataDir, entry, clean) {
         const fd = openSync(file, "a", 0o600);
         try {
             writeFileSync(fd, `${line}\n`);
-            fsyncSync(fd);
+            if (sync) fsyncSync(fd);
         } finally {
             closeSync(fd);
         }
@@ -348,73 +356,88 @@ function writeTirionLog(dataDir, entry, clean) {
     }
 }
 
-// stdout is a JSONL event stream. Lines are parsed raw and their strings scrubbed by writeTirionLog; non-object lines are counted.
-export function parseTirionEvents(stdout) {
-    const events = [];
-    let unparsed = 0;
-    for (const raw of (stdout ?? "").split(/\r?\n/u)) {
-        if (!raw.trim()) continue;
-        try {
-            const value = JSON.parse(raw);
-            if (value && typeof value === "object" && !Array.isArray(value)) events.push(value);
-            else unparsed += 1;
-        } catch {
-            unparsed += 1;
-        }
-    }
-    return { events, unparsed };
-}
-
 // Usage limits show in the error fields of a run, as a message or a reason. The final text is the model's own words and never counts.
 const LIMIT_TEXT = /usage[ _-]?limit|rate[ _-]?limit|quota|too many requests|\b429\b|limit (?:reached|exceeded)/iu;
+// A provider that answered with an error is service_down. A connection that failed is network.
+const SERVICE_DOWN_TEXT = /overloaded|service unavailable|bad gateway|gateway timeout/iu;
+const NETWORK_TEXT = /could not resolve|dns error|connection (?:refused|reset|closed|failed|timed out)|network is unreachable|network error|error sending request|stream disconnected/iu;
 const OUTAGE_CATEGORIES = new Set(["transport", "network", "timeout", "overloaded"]);
-const FAILURE_EVENT = /error|retry|failed|notice/iu;
-const RECOVERY_EXHAUSTED = "recovery_exhausted";
+const SETTLED_OUTCOMES = new Set(["recovered", "completed"]);
+const TRUSTED_CLASSIFICATIONS = new Set(["success", "incomplete", "timed_out"]);
+// An event is a failure when its name says error, retry, fail or recovery. A tool, job, subagent, permission, approval or
+// assistant event never is, whatever its message says, and neither is a notice or a warning.
+const FAILURE_EVENT = /error|retry|fail|recovery/iu;
+const RETRY_EVENT = /retry|recovery/iu;
+const IGNORED_PREFIX = /^(?:tool|job|subagent|permission|approval|assistant)/iu;
+const IGNORED_EVENT = /notice|warning/iu;
 
-// The reason, category and message of an error, and the category of its last failure. No other field is read.
-function errorRecord(value) {
-    if (typeof value === "string") return { text: value, reason: value };
-    if (!value || typeof value !== "object") return { text: "" };
-    const last = value.recovery?.last_failure;
-    const parts = [value.reason, value.category, value.message, last?.category];
+const strings = (...values) => values.filter((value) => typeof value === "string");
+const objectOrEmpty = (value) => (value !== null && typeof value === "object" ? value : {});
+const eventNames = (event) => strings(event?.type, event?.kind);
+const isFailureEvent = (event) => {
+    const names = eventNames(event);
+    const ignored = names.some((name) => IGNORED_PREFIX.test(name) || IGNORED_EVENT.test(name));
+    return !ignored && names.some((name) => FAILURE_EVENT.test(name));
+};
+const isRetryEvent = (event) => eventNames(event).some((name) => RETRY_EVENT.test(name));
+// The data of an event, or the payload of a session file. A body that is not an object, such as a string, has no fields to read.
+const eventBody = (event) => objectOrEmpty(event?.data ?? event?.payload);
+
+// While events arrive, only the last retry or recovery and the last other failure are kept. Those two decide the failure.
+function keepFailure(kept, event) {
+    if (!isFailureEvent(event)) return kept;
+    return isRetryEvent(event) ? { ...kept, retry: event } : { ...kept, other: event };
+}
+
+// The reasons, categories and text of an error. A bare string is a reason.
+function readRecord(value) {
+    if (typeof value === "string") return { text: value, reasons: [value], categories: [] };
+    const fields = objectOrEmpty(value);
+    const reasons = strings(fields.reason, fields.last_reason);
     return {
-        text: parts.filter((part) => typeof part === "string").join("\n"),
-        category: [last?.category, value.category].find((part) => typeof part === "string"),
-        reason: value.reason,
-        exhausted: value.recovery?.exhausted === true,
+        text: strings(...reasons, fields.category, fields.code, fields.message).join("\n"),
+        reasons,
+        categories: strings(fields.recovery?.last_failure?.category, fields.recovery?.cause?.category, fields.category),
     };
 }
 
-const isFailureEvent = (event) => [event?.kind, event?.type].some((name) => typeof name === "string" && FAILURE_EVENT.test(name));
-const isOutageRecord = (record) => OUTAGE_CATEGORIES.has(record.category);
+// A retry is open until its outcome or its recovery says it was settled. A settled retry never counts.
+const isOpen = (body) => !SETTLED_OUTCOMES.has(body.outcome) && body.recovery?.state !== "recovered";
 
-// Only the last failure event of each reason counts: an early try that a later try got past is not the failure.
-function lastFailures(failures) {
-    const byReason = new Map();
-    for (const event of failures) byReason.set(event.payload?.reason, event);
-    return [...byReason.values()];
+// The outage that a record names by its category, or by an idle timeout. Null when it names none.
+function categoryOutage({ categories, reasons }) {
+    const category = categories.find((name) => OUTAGE_CATEGORIES.has(name));
+    if (category !== undefined) return category === "overloaded" ? "service_down" : "network";
+    return reasons.includes("idle_timeout") ? "network" : null;
 }
 
-// Without an outage in the run's own error fields, the last failure event can name one, but only when the recovery is
-// exhausted or the run wrote no result: a blip that the run got past says nothing about why it stopped.
-function lastOutage(result, runRecords, failures) {
-    const last = failures.at(-1);
-    if (!last) return null;
-    const record = errorRecord(last.payload);
-    const exhausted = !result || record.exhausted || runRecords.some(({ reason }) => reason === RECOVERY_EXHAUSTED);
-    return exhausted && (isOutageRecord(record) || record.reason === "idle_timeout") ? record : null;
+// The outage that the text of an error names. Null when it names none.
+function textOutage({ text }) {
+    if (SERVICE_DOWN_TEXT.test(text)) return "service_down";
+    return NETWORK_TEXT.test(text) ? "network" : null;
 }
+
+// stderr counts only when the run wrote no result, or its result does not say that the run ended incomplete or timed out.
+const stderrCounts = (result) => !result || !TRUSTED_CLASSIFICATIONS.has(result.exit_classification);
 
 // The failure of a Tirion run that did not succeed: a usage limit, or an outage that a later try may outlast. Null otherwise.
+// A limit outranks an outage. recovery_exhausted names no outage by itself: the check failed after one more request.
 export function tirionFailure({ exit, result, stderr = "", events = [], aborted = false }) {
     if (aborted || (exit?.code === 0 && result?.exit_classification === "success")) return null;
-    const runRecords = [result?.stop_reason, result?.outcome?.reason, result?.incomplete, result?.error].map(errorRecord);
-    const failures = events.filter(isFailureEvent);
-    const counted = lastFailures(failures).flatMap((event) => [errorRecord(event), errorRecord(event.payload)]);
-    if ([...runRecords, { text: stderr }, ...counted].some((record) => LIMIT_TEXT.test(record.text))) return { kind: "limit", code: "usage_limit" };
-    const outage = runRecords.find(isOutageRecord) ?? lastOutage(result, runRecords, failures);
-    if (!outage) return null;
-    return { kind: "outage", code: outage.category === "overloaded" ? "service_down" : "network" };
+    const { retry, other } = events.reduce(keepFailure, {});
+    const runError = readRecord(result?.error);
+    const lastRecord = other ? readRecord(eventBody(other)) : null;
+    const stderrRecord = stderrCounts(result) ? readRecord({ message: stderr }) : null;
+    const openRetry = retry && isOpen(eventBody(retry)) ? readRecord(eventBody(retry)) : null;
+    const records = [
+        ...[result?.stop_reason, result?.outcome?.reason, result?.incomplete].map(readRecord),
+        runError, openRetry, lastRecord, stderrRecord,
+    ].filter(Boolean);
+    if (records.some(({ text }) => LIMIT_TEXT.test(text))) return { kind: "limit", code: "usage_limit" };
+    // The text of the error, the last other failure and stderr names an outage only when no record names one by its category or idle timeout.
+    const textRecords = [runError, lastRecord, stderrRecord].filter(Boolean);
+    const code = records.map(categoryOutage).find(Boolean) ?? textRecords.map(textOutage).find(Boolean);
+    return code ? { kind: "outage", code } : null;
 }
 
 // Tirion's completed tool calls by kind. Only the tool names are counted: arguments and output never leave the harness.
@@ -424,16 +447,24 @@ const TOOL_KINDS = new Map([
     ...["apply_patch", "write_file", "edit"].map((tool) => [tool, "edit"]),
 ]);
 
-function countActions(events) {
-    const counts = { read: 0, command: 0, edit: 0, other: 0 };
-    for (const { type, data } of events) {
-        if (type === "tool_call_completed") counts[TOOL_KINDS.get(data?.tool_name) ?? "other"] += 1;
-    }
-    return counts;
+function countAction(counts, { type, data }) {
+    if (type === "tool_call_completed") counts[TOOL_KINDS.get(data?.tool_name) ?? "other"] += 1;
+}
+
+// The counts of a run's events, and the last retry and the last other failure among them. The events themselves are only written to the log.
+function eventTally({ dataDir, scope, clean }) {
+    const tally = { seen: 0, actions: { read: 0, command: 0, edit: 0, other: 0 }, failures: {} };
+    const onEvent = (event) => {
+        writeTirionLog(dataDir, { event: "tirion_event", ...scope, data: event }, clean, { sync: false });
+        tally.seen += 1;
+        countAction(tally.actions, event);
+        tally.failures = keepFailure(tally.failures, event);
+    };
+    return { tally, onEvent };
 }
 
 export async function runTirion(input) {
-    const { config, log, signal, card, job, attempt, step } = input;
+    const { config, log, signal, card, job, attempt, step, project } = input;
     const startedAt = new Date().toISOString();
     const started = performance.now();
     const argv = tirionArgv(input);
@@ -443,7 +474,11 @@ export async function runTirion(input) {
     const redactions = [...new Set(secrets.flatMap((text) => [text, JSON.stringify(text).slice(1, -1)]))]
         .sort((a, b) => b.length - a.length);
     const clean = (value) => typeof value === "string" ? safeText(value, redactions) : null;
-    const { exit, result, stdout, stderr, reason } = await collectRun(input, argv, clean, redactions);
+    const scope = { card, job, attempt, step, session_alias: clean(input.alias), project };
+    const { tally, onEvent } = eventTally({ dataDir: config.dataDir, scope, clean });
+    const reader = createEventReader({ onEvent });
+    const { exit, result, stderr, reason } = await collectRun({ ...input, scope, reader }, argv, clean, redactions);
+    const { unparsed } = reader.end();
     const endedAt = new Date().toISOString();
     const rawClassification = result?.exit_classification;
     const exitClassification = clean(rawClassification);
@@ -454,12 +489,11 @@ export async function runTirion(input) {
     };
     const tokens = tirionSessionTokens(usage.session);
     const duration_ms = Math.round(performance.now() - started);
-    const scope = { card, job, attempt, step, session_alias: clean(input.alias) };
-    const { events, unparsed } = parseTirionEvents(stdout);
-    const failure = tirionFailure({ exit, result, stderr, events, aborted: signal?.aborted ?? false });
-    // No events means the stdout was dropped or empty, so the counts are unknown rather than zero.
-    const actions = events.length ? countActions(events) : null;
-    for (const data of events) writeTirionLog(config.dataDir, { event: "tirion_event", ...scope, data }, clean);
+    const failure = tirionFailure({
+        exit, result, stderr, events: Object.values(tally.failures), aborted: signal?.aborted ?? false,
+    });
+    // No events means the stdout was empty, so the counts are unknown rather than zero.
+    const actions = tally.seen ? tally.actions : null;
     const finalText = clean(result?.final_text) ?? "";
     writeTirionLog(config.dataDir, {
         event: "tirion_finished", ...scope, duration_ms, exit_code: exit?.code ?? null, exit_classification: exitClassification,

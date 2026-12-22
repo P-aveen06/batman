@@ -585,6 +585,15 @@ test("a Tirion usage limit waits the card with its own code, and Tirion is not r
     assert.equal(h.entries().find(({ event }) => event === "wait_started").details.source, "chatgpt");
 });
 
+test("a Tirion outage waits the card with code network, and Tirion is not run again at once", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, "FAKE_TIRION_MODE=outage");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "waiting");
+    assert.equal(h.results[0].wait.code, "network");
+    assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 1);
+});
+
 test("a Planner usage limit fails its step at once, with no retry and no Tirion run", async (t) => {
     const h = await setupInstalledBuild(t);
     h.config = { ...h.config, stepRetry: { ...STEP_RETRY, initialIntervalMs: 0, maxIntervalMs: 0 } };
@@ -663,13 +672,14 @@ test("a board error on a session report does not fail the build, and each failed
     assert.deepEqual(warnings.map(({ level }) => level), ["warn", "warn", "warn"]);
 });
 
-test("a Tirion run whose stdout is dropped ends its session without action counts", async (t) => {
+test("a Tirion run whose stdout is over the limit still ends its session with its action counts", async (t) => {
     const h = await setupInstalledBuild(t);
     setEnv(t, "FAKE_TIRION_MODE", "big-output");
+    setEnv(t, "FAKE_TIRION_TOOLS", "shell");
     await h.dispatch("build");
     assert.equal(h.results[0].outcome, "done");
     assert.equal(h.sessions[1].result, "completed");
-    assert.equal("actions" in h.sessions[1], false);
+    assert.deepEqual(h.sessions[1].actions, { read: 0, command: 1, edit: 0, other: 0 });
 });
 
 test("a Planner that runs out of tokens stops the card as token_limit before Tirion runs", async (t) => {

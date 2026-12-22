@@ -74,6 +74,12 @@ async function waitUntil(predicate) {
     }
 }
 
+// Whole lines only: a line that is still being written has no newline yet.
+function tirionLines(file) {
+    if (!existsSync(file)) return [];
+    return readFileSync(file, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line));
+}
+
 function processRunning(pid) {
     try {
         process.kill(pid, 0);
@@ -451,13 +457,20 @@ test("runTirion returns its session, model and times, and counts the completed t
     assertSingleRun(readEvents);
 });
 
-test("a run with no completed tool calls counts zero, and a run whose stdout is dropped has no counts", async (t) => {
+test("a run with no completed tool calls counts zero, and a run over the stdout limit still counts its tool calls", async (t) => {
     const { options } = setup(t);
     assert.deepEqual((await runTirion(options)).actions, { read: 0, command: 0, edit: 0, other: 0 });
     setEnv(t, "FAKE_TIRION_MODE", "big-output");
-    const dropped = await runTirion(options);
-    assert.equal(dropped.ok, true);
-    assert.equal(dropped.actions, null);
+    setEnv(t, "FAKE_TIRION_TOOLS", "read_slice shell");
+    const big = await runTirion(options);
+    assert.equal(big.ok, true);
+    assert.deepEqual(big.actions, { read: 1, command: 1, edit: 0, other: 0 });
+});
+
+test("a run that writes no stdout has no counts, since they are unknown rather than zero", async (t) => {
+    const { options } = setup(t);
+    writeFileSync(options.config.tirion.bin, "#!/bin/sh\nexit 0\n");
+    assert.equal((await runTirion(options)).actions, null);
 });
 
 test("a run that Tirion ends by its own timeout reports the timed_out classification", async (t) => {
@@ -466,4 +479,67 @@ test("a run that Tirion ends by its own timeout reports the timed_out classifica
     const run = await runTirion(options);
     assert.equal(run.ok, false);
     assert.equal(run.exitClassification, "timed_out");
+});
+
+test("tirion.jsonl holds each event while Tirion is still running", async (t) => {
+    const { options } = setup(t);
+    setEnv(t, "FAKE_TIRION_MODE", "hold");
+    const file = join(options.config.dataDir, "state", "logs", "tirion.jsonl");
+    const release = `${options.resultFile}.release`;
+    let ended = false;
+    const run = runTirion({ ...options, card: 3 }).finally(() => { ended = true; });
+    let outcome;
+    try {
+        await waitUntil(() => tirionLines(file).some(({ data }) => data?.message === "fake Tirion started"));
+        assert.equal(ended, false);
+        assert.equal(tirionLines(file).some(({ event }) => event === "tirion_finished"), false);
+    } finally {
+        writeFileSync(release, "");
+        outcome = await run;
+    }
+    assert.equal(outcome.ok, true);
+    assert.deepEqual(tirionLines(file).map(({ event }) => event), [
+        "tirion_started", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_finished",
+    ]);
+});
+
+test("an aborted run keeps the events it already received in tirion.jsonl, and still writes its finish", async (t) => {
+    const { options } = setup(t);
+    setEnv(t, "FAKE_TIRION_MODE", "hold");
+    const file = join(options.config.dataDir, "state", "logs", "tirion.jsonl");
+    const controller = new AbortController();
+    const run = runTirion({ ...options, card: 4, signal: controller.signal });
+    // The env event is the last one the fake Tirion writes before it holds.
+    await waitUntil(() => tirionLines(file).some(({ data }) => data?.message?.startsWith("env=")));
+    controller.abort();
+    assert.equal((await run).ok, false);
+    const lines = tirionLines(file);
+    assert.deepEqual(lines.map(({ event }) => event), ["tirion_started", "tirion_event", "tirion_event", "tirion_event", "tirion_finished"]);
+    assert.equal(lines.at(-1).exit_code, null);
+});
+
+test("a stdout above 8 MiB keeps its events in tirion.jsonl, and only its over-long line is lost", async (t) => {
+    const { options } = setup(t);
+    setEnv(t, "FAKE_TIRION_MODE", "big-output");
+    const run = await runTirion({ ...options, card: 5 });
+    assert.equal(run.ok, true);
+    const lines = tirionLines(join(options.config.dataDir, "state", "logs", "tirion.jsonl"));
+    assert.deepEqual(lines.map(({ event }) => event), [
+        "tirion_started", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_finished",
+    ]);
+    // The over-long line, the plain line and the array are the three stdout lines that are not JSON objects.
+    assert.equal(lines.at(-1).unparsed_lines, 3);
+});
+
+test("every tirion.jsonl line carries the card's project, and a card without one has no project key", async (t) => {
+    const { options } = setup(t);
+    const file = join(options.config.dataDir, "state", "logs", "tirion.jsonl");
+    await runTirion({ ...options, card: 42, project: "alpha" });
+    await runTirion({ ...options, card: 43 });
+    const lines = tirionLines(file);
+    const withProject = lines.filter(({ card }) => card === 42);
+    const withoutProject = lines.filter(({ card }) => card === 43);
+    assert.ok(withProject.length > 0 && withoutProject.length > 0);
+    assert.ok(withProject.every(({ project }) => project === "alpha"));
+    assert.ok(withoutProject.every((line) => !Object.hasOwn(line, "project")));
 });

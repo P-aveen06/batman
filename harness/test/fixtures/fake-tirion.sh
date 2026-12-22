@@ -62,6 +62,15 @@ if [ "${FAKE_TIRION_EMIT_SECRETS:-0}" = 1 ]; then
 fi
 printf '{"type":"tool_call_started","tool":"fixture","message":"env=%s,%s,%s,%s,%s,%s"}\n' "${HARNESS_TOKEN-unset}" \
     "${GITHUB_TOKEN-unset}" "${SONAR_TOKEN-unset}" "${OPENCODE_API_KEY-unset}" "${GH_TOKEN-unset}" "${NIGHTSHIFT_GIT_TOKEN-unset}"
+# A failure mode shows its cause in the stream first, as Tirion's own events: a type and its data.
+case "$mode" in
+    limit) printf '%s\n' '{"type":"error","data":{"message":"usage limit reached for the fixture account"}}' ;;
+    outage) printf '%s\n' '{"type":"provider_retry","data":{"step":"fixture","origin":"main","phase":"attempt","outcome":"retrying","attempt":1,"reason":"idle_timeout","delay_ms":182,"stalled_ms":71619}}' ;;
+esac
+if [ "$mode" = hold ]; then
+    # The events above are already written. Tirion goes on only when the test creates the release file.
+    while [ ! -e "$result.release" ]; do sleep 0.05; done
+fi
 
 classification=success
 status=completed
@@ -70,11 +79,12 @@ stop_reason=null
 case "$mode" in
     fail|incomplete-zero) classification=incomplete; status=incomplete; [ "$mode" != fail ] || exit_code=1 ;;
     limit) classification=incomplete; status=incomplete; exit_code=1; stop_reason='"usage_limit"' ;;
+    outage) classification=incomplete; status=incomplete; exit_code=1 ;;
     success-nonzero) exit_code=7 ;;
     timed-out) classification=timed_out; status=timed_out; exit_code=124 ;;
     invalid) printf '{"bad":"fake-token-harness-42"' > "$result"; exit 0 ;;
     missing) exit 0 ;;
-    success|big-output) ;;
+    success|big-output|hold) ;;
     *) exit 2 ;;
 esac
 
