@@ -232,6 +232,7 @@ export async function commitTransition(db, task, change, entry, options) {
     return { task: card(results.pop().results[0]), event: savedEvent };
 }
 
+// With the serial pipeline on, a fresh Build card waits for queued or running retries, which never wait on each other.
 export async function claimTask(db, holder, now, expiresAt, serialPipeline = true) {
     const epoch = newId();
     const [, , , taskRead, leaseRead] = await db.batch([
@@ -245,6 +246,10 @@ export async function claimTask(db, holder, now, expiresAt, serialPipeline = tru
                 AND (?8 = 0 OR task."column" <> 'build' OR NOT EXISTS (
                     SELECT 1 FROM tasks AS active WHERE active.id <> task.id
                         AND active."column" IN ('validation', 'in_pr') AND active.run_status IN ('queued', 'running')
+                ))
+                AND (?8 = 0 OR task."column" <> 'build' OR task.attempt > 1 OR NOT EXISTS (
+                    SELECT 1 FROM tasks AS retry WHERE retry.id <> task.id
+                        AND retry."column" = 'build' AND retry.attempt > 1 AND retry.run_status IN ('queued', 'running')
                 ))
             ORDER BY CASE task."column" WHEN ?5 THEN 1 WHEN ?6 THEN 2 ELSE 3 END,
                 task.position, task.id

@@ -105,6 +105,86 @@ test("serial pipeline: a card's own red retry is not blocked by itself", async (
     expect(retry.task.attempt).toBe(2);
 });
 
+// Makes a card a queued retry in Build (attempt 2), with nothing else in Build or Validation.
+async function retryInBuild(title) {
+    const task = await queue(title);
+    await done(await picked());
+    await expectJson(result(await picked(), "red"), 200);
+    return task;
+}
+
+// A retry waits in Build with a fresh card moved above it.
+async function retryAboveFresh() {
+    const retry = await retryInBuild("Retry card");
+    const fresh = await queue("Fresh card");
+    await expectJson(move(fresh.id, "build", 1), 200);
+    return { retry, fresh };
+}
+
+test("serial pipeline: a retry in Build is claimed before a fresh card above it", async () => {
+    const { retry } = await retryAboveFresh();
+    const claimed = await picked();
+    expect(claimed.lease).toMatchObject({ task_id: retry.id, job: "build" });
+    expect(claimed.task.attempt).toBe(2);
+});
+
+test("serial pipeline: a fresh card waits while the retry runs with a live lease", async () => {
+    await retryAboveFresh();
+    await picked();
+    expect((await claim()).status).toBe(204);
+});
+
+test("serial pipeline: an expired-lease retry is re-claimed before a fresh card above it", async () => {
+    setTime("2026-12-19T12:00:00.000Z");
+    const { retry } = await retryAboveFresh();
+    const first = await picked();
+    setTime(first.lease.expires_at);
+    const reclaimed = await picked();
+    expect(reclaimed.lease).toMatchObject({ task_id: retry.id, job: "build" });
+    expect(reclaimed.lease.epoch_id).not.toBe(first.lease.epoch_id);
+});
+
+test("serial pipeline: a fresh card is claimed once the retry needs you", async () => {
+    const { fresh } = await retryAboveFresh();
+    await expectJson(result(await picked(), "failed", { remarks: "Needs a person" }), 200);
+    expect((await picked()).lease).toMatchObject({ task_id: fresh.id, job: "build" });
+});
+
+test("serial pipeline: a fresh card is claimed once the retry is on hold", async () => {
+    const { retry, fresh } = await retryAboveFresh();
+    await expectJson(move(retry.id, "on_hold"), 200);
+    expect((await picked()).lease).toMatchObject({ task_id: fresh.id, job: "build" });
+});
+
+test("serial pipeline: a fresh card is claimed once the retry has finished", async () => {
+    const { retry, fresh } = await retryAboveFresh();
+    await done(await picked());
+    const validating = await picked();
+    expect(validating.lease).toMatchObject({ task_id: retry.id, job: "validation" });
+    await done(validating, { remarks: "Green" });
+    const shipping = await picked();
+    expect(shipping.lease).toMatchObject({ task_id: retry.id, job: "ship" });
+    await done(shipping, { pr_url: "https://example.test/pull/11", pr_number: 11 });
+    expect((await picked()).lease).toMatchObject({ task_id: fresh.id, job: "build" });
+});
+
+test("serial pipeline: retries go by position and never block each other", async () => {
+    const older = await retryInBuild("Older retry");
+    await expectJson(move(older.id, "on_hold"), 200);
+    const newer = await retryInBuild("Newer retry");
+    await expectJson(move(older.id, "build"), 200);
+    const first = await picked();
+    expect(first.lease).toMatchObject({ task_id: newer.id, job: "build" });
+    expect(first.task.attempt).toBe(2);
+    expect((await picked()).lease).toMatchObject({ task_id: older.id, job: "build" });
+});
+
+test("serial pipeline off: a fresh card above a retry is claimed first, as before", async () => {
+    const { retry, fresh } = await retryAboveFresh();
+    expect((await claimWithoutSerial()).lease).toMatchObject({ task_id: fresh.id, job: "build" });
+    expect((await claimWithoutSerial()).lease).toMatchObject({ task_id: retry.id, job: "build" });
+});
+
 test("extends leases and reclaims at expiry with a new epoch", async () => {
     setTime("2026-12-19T12:00:00.000Z");
     const task = await queue("Lease recovery");
