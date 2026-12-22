@@ -103,6 +103,23 @@ describe("run log maths", () => {
         expect(log.projects[0]).toMatchObject({ merged: 2, first_try: 1, average_ms: 5 * 60_000, building: false });
     });
 
+    test("a stop in the middle of a card ends the stretch before it, also while the card goes on afterwards", () => {
+        const spans = [work("t1", [0, 0], null)];
+        const leases = [{ epoch_id: spans[0].epoch_id, expires_at: T(14) }];
+        const resumed = run({ spans, leases, allPauses: [pause("offline", [8, 0], [9, 0])], now: T(12) });
+        expect(resumed.timeline).toMatchObject([
+            { kind: "work", started_at: T(0), ended_at: T(8), current: null },
+            { kind: "pause", ended_at: T(9) },
+            { kind: "work", started_at: T(9), ended_at: null, current: { task_id: "t1" } },
+        ]);
+        expect(resumed.totals.longest).toEqual({ ms: 8 * 60_000, started_at: T(0), ended_at: T(8) });
+        expect(resumed.tasks[0]).toMatchObject({ outcome: "building", ended_at: null });
+
+        const unplugged = run({ spans, leases, lastSeenAt: T(8), now: T(12) });
+        expect(unplugged.totals.longest).toEqual({ ms: 8 * 60_000, started_at: T(0), ended_at: T(8) });
+        expect(unplugged.timeline.map(({ kind, ended_at }) => [kind, ended_at])).toEqual([["work", T(8)], ["pause", null]]);
+    });
+
     test("with no spans there is nothing to show", () => {
         const log = run({ tasks: new Map() });
         expect(log).toMatchObject({ started_at: null, timeline: [], tasks: [], totals: { played_ms: 0, unplugged_ms: 0, stops: 0, longest: null, merged: 0, needs_you: 0 } });

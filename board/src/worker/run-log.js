@@ -87,7 +87,8 @@ function during(pauseStart, works) {
 
 function stretchEntry(group, works, tasks) {
     const played = sumMs(group.pieces);
-    const current = group.pieces.filter((piece) => piece.work.open).at(-1)?.work;
+    // A pause can cut an open span. Only the piece that reaches the span's end is still going.
+    const current = group.pieces.filter(({ work, end }) => work.open && end === work.end).at(-1)?.work;
     const endedHere = works.filter((work) => ["merged", "needs_you"].includes(work.outcome) && !work.open &&
         work.end >= group.start && work.end <= group.end);
     return {
