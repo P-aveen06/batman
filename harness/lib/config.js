@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
+import { redactSecretsInText } from "@future-agi/omega-core";
 
 export const DEFAULT_RETRY_DELAYS_MS = Object.freeze([5_000, 20_000, 60_000]);
 
@@ -147,13 +148,38 @@ export function environmentSecrets(env = process.env) {
         .map(([, value]) => value);
 }
 
+const MASK = "[redacted]";
+// Header lines, from the header name to the end of the line.
+const HEADER = /\b(?:authorization|cookie|set-cookie|x-lease-epoch)\s*[:=][^\r\n]*/giu;
+// A PEM private key: from its BEGIN line to its END line, or the next 16,384 characters when no END line comes first.
+// Masked here, not by Omega, whose key-body sweep reaches matching text anywhere and is not stable on a second pass.
+const PEM_KEY = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----(?:[\s\S]{0,16384}?-----END (?:[A-Z ]+ )?PRIVATE KEY-----|[\s\S]{0,16384})/gu;
+// Omega's `[REDACTED:<detector>]` marker, written for a secret in an assignment or on a command line.
+const OMEGA_MARKER = /\[REDACTED:[^\]\r\n]*\]/gu;
+export const SONAR_TOKEN = /\bsq[apu]_[a-f0-9]{40}\b/gu;
+// A quoted value of 4+ characters after a credential name and `:` or `=`. The quotes are kept, and each may be
+// backslash-escaped (JSON inside a JSON string). Each kind of quote has its own pattern, so a value may hold the other kind.
+const QUOTED_DOUBLE = /((?:token|secret|password|api[_-]?key)\\?"?\s*[:=]\s*\\?")(?:\\[^"\r\n]|[^"\\\r\n]){4,}(\\?")/giu;
+const QUOTED_SINGLE = /((?:token|secret|password|api[_-]?key)\\?'?\s*[:=]\s*\\?')(?:\\[^'\r\n]|[^'\\\r\n]){4,}(\\?')/giu;
+// An unquoted value of 4+ characters with a digit. A value followed by `(`, `[` or `{` is code (a call or an index), so it stays.
+const PLAIN = /((?:token|secret|password|api[_-]?key)\\?["']?\s*[:=]\s*)(?=[\w.+/=~-]*\d)[\w.+/=~-]{4,}(?![\w.+/=~(\[{-])/giu;
+// Any Bearer value. Quotes, brackets and separators end it, so the JSON around it stays valid.
+const BEARER = /(\bBearer[ \t]+)[^\s"'\\,;()[\]{}<>]+/giu;
+
 export function safeText(value, secrets = []) {
     let text = value;
     for (const secret of secrets) {
-        if (secret) text = text.replaceAll(secret, () => "[redacted]");
+        // Existing masks are skipped, so a short secret that spells part of MASK cannot re-mask one.
+        if (secret) text = text.split(MASK).map((part) => part.replaceAll(secret, () => MASK)).join(MASK);
     }
-    return text.replace(/\b(?:authorization|cookie|set-cookie|x-lease-epoch|x-api-key|[\w-]*(?:token|secret|password|api[_-]?key))\s*[:=][^\r\n]*/giu, "[redacted]")
-        .replace(/\bBearer\s+[^\s,;]+/giu, "[redacted]");
+    text = text.replace(PEM_KEY, MASK);
+    text = text.replace(HEADER, MASK);
+    text = redactSecretsInText(text).replace(OMEGA_MARKER, MASK);
+    text = text.replace(SONAR_TOKEN, MASK);
+    text = text.replace(QUOTED_DOUBLE, `$1${MASK}$2`);
+    text = text.replace(QUOTED_SINGLE, `$1${MASK}$2`);
+    text = text.replace(PLAIN, `$1${MASK}`);
+    return text.replace(BEARER, `$1${MASK}`);
 }
 
 export function safeError(error, secrets = []) {
