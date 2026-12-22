@@ -48,6 +48,15 @@ test("publishes only the latest global health report, without a lease or credent
     expect(await expectJson(call("/health"), 200)).toEqual(saved);
 });
 
+test("accepts a disk low_space failure only without a project", async () => {
+    const disk = { service: "disk", status: "low_space" };
+    await expectJson(harness("/health", { body: { healthy: false, failures: [{ ...disk, project: "shelf" }] } }), 400);
+    await expectJson(harness("/health", { body: { healthy: false, failures: [{ service: "disk", status: 401 }] } }), 400);
+    const saved = await expectJson(harness("/health", { body: { healthy: false, failures: [disk] } }), 200);
+    expect(saved).toEqual({ healthy: false, failures: [disk], checked_at: expect.any(String) });
+    expect(await expectJson(call("/health"), 200)).toEqual(saved);
+});
+
 // With the serial pipeline off, claims use the plain stage priority order (the pre-SERIAL_PIPELINE behaviour).
 const claimWithoutSerial = () => expectJson(harness("/claim", { body: { holder: "runner" }, overrides: { SERIAL_PIPELINE: "false" } }), 200);
 

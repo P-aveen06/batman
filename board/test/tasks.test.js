@@ -77,8 +77,8 @@ test("refuses moves that skip stages or leave a job before it is done", async ()
     expect(await expectJson(move(task.id, "in_pr"), 409)).toEqual({ error: "Cannot move from Build to In PR" });
 });
 
-test("configures the deployed board for 120 runs per day", () => {
-    expect(env.RUN_LIMIT_PER_DAY).toBe("120");
+test("configures the deployed board for 400 runs per day", () => {
+    expect(env.RUN_LIMIT_PER_DAY).toBe("400");
 });
 
 test("charges only manual entries to Build and enforces quota atomically at midnight IST", async () => {

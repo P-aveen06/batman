@@ -12,6 +12,7 @@ export function readConfig(env) {
         runDayTimeZone: env.RUN_DAY_TZ ?? "Asia/Kolkata",
         leaseMinutes: positiveInteger(env.LEASE_MINUTES) ?? 5,
         harnessToken: env.HARNESS_TOKEN,
+        boardApiKey: env.BOARD_API_KEY,
         serialPipeline: env.SERIAL_PIPELINE !== "false",
     };
 }

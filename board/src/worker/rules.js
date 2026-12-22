@@ -3,9 +3,15 @@ import { COLUMN_TITLES } from "../columns.js";
 export const CLAIM_ORDER = ["build", "validation", "in_pr"];
 export const COLUMNS = ["todo", ...CLAIM_ORDER, "on_hold"];
 export const JOBS = ["build", "validation", "ship"];
-export const OUTCOMES = ["done", "red", "paused", "failed"];
+export const OUTCOMES = ["done", "red", "paused", "failed", "waiting"];
+export const DEFAULT_RETRY_LIMIT = 3;
+const RETRY_LIMIT_REASON = "Retry limit reached";
 
-const nextColumn = { build: "validation", validation: "in_pr" };
+export const nextColumn = { build: "validation", validation: "in_pr" };
+
+// An open card is not merged, and not waiting in In PR as done (a ship result merges it).
+export const OPEN_CARD_SQL = `merged_at IS NULL AND NOT ("column" = 'in_pr' AND run_status = 'done')`;
+export const isOpenCard = (task) => task.merged_at == null && !(task.column === "in_pr" && task.run_status === "done");
 const refused = (error) => ({ status: 409, error });
 
 export function runDay(now, timeZone) {
@@ -34,16 +40,18 @@ function startBuild(task, kind, values = {}) {
     return enter("build", kind, { attempt: Math.max(1, task.attempt), countRun: true, ...values });
 }
 
-function hold(task, runStatus = "paused") {
+function hold(task, runStatus = "paused", values = {}) {
     return enter("on_hold", "hold", {
-        run_status: runStatus, held_from: task.column, hold_requested: false,
+        run_status: runStatus, held_from: task.column, hold_requested: false, ...values,
     });
 }
 
 function moveToTodo(task) {
     if (task.run_status === "running") return refused("Cannot move a running task to To Do");
     const kind = task.column === "on_hold" && task.held_from === "todo" ? "resume" : "moved";
-    return enter("todo", kind, { attempt: 0, held_from: null });
+    return enter("todo", kind, {
+        attempt: 0, held_from: null, retry_notes: null, retry_limit: Math.min(task.retry_limit, DEFAULT_RETRY_LIMIT),
+    });
 }
 
 export function manualMove(task, to) {
@@ -72,13 +80,68 @@ function completed(task, job) {
     return { column: task.column, run_status: "done", kind: "result" };
 }
 
-export function jobResult(task, job, outcome) {
+const trimmed = (value) => (typeof value === "string" ? value.trim() : "");
+
+// The validation gate: `done` is ok, `red` takes the harness's gate when it sent one.
+function gateFor(job, outcome, gate) {
+    if (job !== "validation") return undefined;
+    if (outcome === "done") return "ok";
+    if (gate === "passed") return "ok";
+    return gate === "failed" ? "failed" : null;
+}
+
+function redResult(task, job, input) {
+    if (job !== "validation") return refused("Only a validation job can report red");
+    const last_gate = gateFor(job, "red", input.gate);
+    if (task.attempt < task.retry_limit) return enter("build", "result", { attempt: task.attempt + 1, last_gate });
+    const detail = trimmed(input.remarks) || RETRY_LIMIT_REASON;
+    const blocker = input.blocker ?? { code: "retry_limit", detail };
+    return hold(task, "needs_you", { blocker, needs_you_reason: RETRY_LIMIT_REASON, last_gate });
+}
+
+function stopped(task, outcome, input) {
+    if (outcome === "paused") return { column: task.column, run_status: "paused", kind: "result" };
+    const remarks = trimmed(input.remarks);
+    const blocker = input.blocker ?? (remarks ? { code: "other", detail: remarks } : null);
+    return {
+        column: task.column, run_status: "needs_you", kind: "result",
+        blocker, needs_you_reason: blocker?.detail ?? null,
+    };
+}
+
+export function jobResult(task, job, outcome, input = {}) {
     if (task.hold_requested) return hold(task);
-    if (outcome === "red") {
-        if (job !== "validation") return refused("Only a validation job can report red");
-        if (task.attempt >= task.retry_limit) return hold(task, "needs_you");
-        return enter("build", "result", { attempt: task.attempt + 1 });
+    if (outcome === "waiting") return { column: task.column, run_status: "queued", kind: "waiting", wait: input.wait };
+    if (outcome === "red") return redResult(task, job, input);
+    if (outcome === "done") {
+        const change = completed(task, job);
+        return change.error ? change : { ...change, last_gate: gateFor(job, "done") };
     }
-    if (outcome === "done") return completed(task, job);
-    return { column: task.column, run_status: outcome === "paused" ? "paused" : "needs_you", kind: "result" };
+    return stopped(task, outcome, input);
+}
+
+// Sends a card that needs you back to the stage it was held from, or straight to Build on a retry limit.
+export function retryChange(task, blockerCode, notes) {
+    if (task.run_status !== "needs_you") return refused("Only a card that needs you can be retried");
+    const from = task.held_from ?? task.column;
+    const values = { run_status: "queued", kind: "retry", held_from: null, retry_notes: notes, needs_you_reason: null };
+    const atLimit = blockerCode === "retry_limit" || (task.held_from === "validation" && task.attempt >= task.retry_limit);
+    if (!atLimit) return { ...values, column: from };
+    return {
+        ...values,
+        column: "build",
+        attempt: task.attempt + 1,
+        retry_limit: Math.max(task.retry_limit, task.attempt + 1),
+    };
+}
+
+// The timeline status of the work span a result closes.
+export function spanOutcome(change) {
+    if (change.kind === "waiting") return "waiting";
+    if (change.run_status === "needs_you") return "needs_you";
+    if (change.column === "on_hold") return "on_hold";
+    if (change.run_status === "paused") return "paused";
+    if (change.column === "in_pr" && change.run_status === "done") return "merged";
+    if (change.run_status === "done") return "done";
+    return "queued";
 }

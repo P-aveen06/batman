@@ -1,15 +1,27 @@
 import { readConfig } from "./config.js";
 import { HttpError, json } from "./http.js";
 import { authorize, harnessRoutes } from "./routes/harness.js";
+import { insightRoutes } from "./routes/insights.js";
+import { projectRoutes } from "./routes/projects.js";
 import { taskRoutes } from "./routes/tasks.js";
+
+// Every write other than the harness's calls needs the board key. Reads stay open.
+function authorizeBoard(request, key) {
+    if (!key) throw new HttpError(503, "BOARD_API_KEY is not set");
+    if (request.headers.get("Authorization") !== `Bearer ${key}`) {
+        throw new HttpError(401, "A board key is needed to make changes");
+    }
+}
 
 async function route(request, env, config) {
     const { pathname } = new URL(request.url);
     const harness = pathname.startsWith("/api/harness/");
     if (harness) authorize(request, config.harnessToken);
+    else if (request.method !== "GET") authorizeBoard(request, config.boardApiKey);
     const clock = new Date();
     const context = { request, database: env.DB, config, clock, now: clock.toISOString() };
-    for (const [method, pattern, handler] of harness ? harnessRoutes : taskRoutes) {
+    const routes = harness ? harnessRoutes : [...taskRoutes, ...projectRoutes, ...insightRoutes];
+    for (const [method, pattern, handler] of routes) {
         if (method !== request.method) continue;
         const match = pattern.exec(pathname);
         if (match) return handler(context, match[1]);
