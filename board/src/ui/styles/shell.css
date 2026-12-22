@@ -425,21 +425,21 @@
         grid-template-columns: auto minmax(0, 1fr);
         grid-template-areas:
             "brand new"
-            "nav usage";
+            "nav nav"
+            "usage usage";
         align-items: center;
         gap: 10px 12px;
         padding: 12px 16px;
     }
     .header-brand { grid-area: brand; }
     .header-nav { grid-area: nav; flex-wrap: nowrap; }
+    .header-nav > a,
+    .nav-join-link { padding: 0 8px; white-space: nowrap; }
     .switch { white-space: normal; }
     .header-actions { display: contents; }
     .header-usage {
         grid-area: usage;
-        justify-self: end;
-        max-width: 150px;
         font-size: 12px;
-        text-align: right;
     }
     .header-new { grid-area: new; justify-self: end; padding: 0 12px; white-space: nowrap; }
 }

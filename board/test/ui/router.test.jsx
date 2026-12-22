@@ -25,6 +25,9 @@ describe("router", () => {
         ["#/tasks/%E0%A4%A", { name: "task", params: { task: "%E0%A4%A" } }],
         ["#/run-log", { name: "runLog", params: {} }],
         ["#/run-log?from=2026-12-22T22:00:00Z", { name: "runLog", params: { from: "2026-12-22T22:00:00Z" } }],
+        ["#/report", { name: "report", params: {} }],
+        ["#/report?of=tests", { name: "report", params: { of: "tests" } }],
+        ["#/report?of=other", { name: "report", params: {} }],
         ["#/unknown/place", { name: "projects", params: {} }],
         ["#/projects", { name: "projects", params: {} }],
     ])("reads %s", (hash, expected) => {

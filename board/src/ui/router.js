@@ -8,6 +8,13 @@ function decode(value) {
     }
 }
 
+// The pages in the top bar. Any other address is All projects.
+function parseTopPage(name, query) {
+    if (name === "run-log") return { name: "runLog", params: query.get("from") ? { from: query.get("from") } : {} };
+    if (name === "report") return { name: "report", params: query.get("of") === "tests" ? { of: "tests" } : {} };
+    return { name: "projects", params: {} };
+}
+
 function parseHash(hash) {
     const [pathPart, queryPart = ""] = hash.replace(/^#/, "").split("?");
     const parts = pathPart.split("/").filter(Boolean).map(decode);
@@ -20,8 +27,7 @@ function parseHash(hash) {
     if (parts[0] === "new-module") return { name: "newModule", params: { project: query.get("project") } };
     if (parts[0] === "new-task") return { name: "newTask", params: { project: query.get("project") } };
     if (parts[0] === "tasks" && parts[1]) return { name: "task", params: { task: parts[1] } };
-    if (parts[0] === "run-log") return { name: "runLog", params: query.get("from") ? { from: query.get("from") } : {} };
-    return { name: "projects", params: {} };
+    return parseTopPage(parts[0], query);
 }
 
 function withQuery(path, values) {
@@ -43,6 +49,7 @@ export function href(name, params = {}) {
         case "newTask": return `#${withQuery("/new-task", { project: params.project })}`;
         case "task": return `#/tasks/${task}`;
         case "runLog": return `#${withQuery("/run-log", { from: params.from })}`;
+        case "report": return `#${withQuery("/report", { of: params.of })}`;
         default: return "#/";
     }
 }

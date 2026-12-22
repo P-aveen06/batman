@@ -42,6 +42,7 @@ export function Header({ projects, route, usage }) {
             </div>
             <nav className="header-nav" aria-label="Main">
                 <ProjectMenu projects={projects} route={route} />
+                <NavLink route={route} name="report">Morning report</NavLink>
                 <NavLink route={route} name="runLog">Run log</NavLink>
             </nav>
             <div className="header-actions">

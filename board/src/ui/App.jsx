@@ -3,6 +3,7 @@ import { getHealth, getProjects, getStatus } from "./api.js";
 import { HealthBanner } from "./components/HealthBanner.jsx";
 import { Header } from "./components/Header.jsx";
 import { KeyDialog } from "./components/KeyDialog.jsx";
+import { MorningPopup } from "./components/MorningPopup.jsx";
 import { StatusBar } from "./components/StatusBar.jsx";
 import { useHeightVariable } from "./use-height-variable.js";
 import { useRoute } from "./router.js";
@@ -15,6 +16,7 @@ const NewModulePage = lazy(() => import("./pages/NewModulePage.jsx"));
 const NewTaskPage = lazy(() => import("./pages/NewTaskPage.jsx"));
 const TaskPage = lazy(() => import("./pages/TaskPage.jsx"));
 const RunLogPage = lazy(() => import("./pages/RunLogPage.jsx"));
+const ReportPage = lazy(() => import("./pages/ReportPage.jsx"));
 
 const pages = {
     projects: ProjectsPage,
@@ -24,11 +26,12 @@ const pages = {
     newTask: NewTaskPage,
     task: TaskPage,
     runLog: RunLogPage,
+    report: ReportPage,
 };
 
-function RoutePage({ route }) {
+function RoutePage({ route, status }) {
     const Page = pages[route.name] ?? ProjectsPage;
-    return <Page key={`${route.name}:${JSON.stringify(route.params)}`} params={route.params} />;
+    return <Page key={`${route.name}:${JSON.stringify(route.params)}`} params={route.params} status={status} />;
 }
 
 export function App() {
@@ -52,14 +55,17 @@ export function App() {
             <a className="skip-link" href="#main">Skip to content</a>
             <div className="app-top" ref={topRef}>
                 <Header projects={projects.data} route={route} usage={status.data?.usage} />
-                <StatusBar status={status.data} projects={projects.data} error={status.error} isLoading={status.isLoading} />
+                {route.name !== "report" && (
+                    <StatusBar status={status.data} projects={projects.data} error={status.error} isLoading={status.isLoading} />
+                )}
             </div>
             <main id="main" className="page-frame" tabIndex={-1}>
                 <HealthBanner health={health.data} projects={projects.data} />
                 <Suspense fallback={<p className="page muted">Loading…</p>}>
-                    <RoutePage route={route} />
+                    <RoutePage route={route} status={status.data} />
                 </Suspense>
             </main>
+            <MorningPopup route={route} />
             <KeyDialog open={isKeyOpen} onClose={closeKey} />
         </div>
     );

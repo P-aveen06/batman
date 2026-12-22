@@ -133,7 +133,7 @@ describe("App shell", () => {
         await user.click(await within(nav).findByRole("button", { name: "Projects" }));
         await within(nav).findByRole("link", { name: "Beta Desk" });
         const names = within(nav).getAllByRole("link").map((link) => link.textContent);
-        expect(names).toEqual(["All projects", "Beta Desk", "Extra", "Alpha Shop Off", "Run log"]);
+        expect(names).toEqual(["All projects", "Beta Desk", "Extra", "Alpha Shop Off", "Morning report", "Run log"]);
         expect(within(nav).getByRole("link", { name: "Alpha Shop Off" })).toHaveAttribute("href", "#/projects/shelf");
     });
 
