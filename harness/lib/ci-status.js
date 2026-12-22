@@ -10,6 +10,10 @@ const NPM_GENERIC = /^(?:code|errno|syscall|path|location|workspace|command|sign
 const ANSI = /\u001b\[[\d;?]*[ -/]*[@-~]/gu;
 const STAMP = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/u;
 const EXCERPT_LINES = 60;
+const SONAR_GRACE_MS = 150_000;
+// The scanner's words once Sonar has the report. The analysis then still comes, or its red gate failed the step.
+const REPORT_SENT = /ANALYSIS SUCCESSFUL|api\/ce\/task\?id=/u;
+const SONAR_REFUSED = /check the property sonar\.token|not authorized|unauthorized|forbidden|\b(?:HTTP|status|code|error):? 40[13]\b/iu;
 
 export function logExcerpt(text) {
     const lines = text.replace(ANSI, "").split(/\r?\n/u).map((line) => line.replace(STAMP, ""));
@@ -52,8 +56,9 @@ function tailBytes(text, max) {
     return bytes.subarray(start).toString("utf8");
 }
 
-export function createCiWatch({ github, pr, sha, log }) {
+export function createCiWatch({ github, pr, sha, log, clock = () => performance.now(), sonarGraceMs = SONAR_GRACE_MS }) {
     let conflicts = 0;
+    let sonar;
 
     function pollFailed(signal, error) {
         signal?.throwIfAborted();
@@ -86,13 +91,25 @@ export function createCiWatch({ github, pr, sha, log }) {
         }
     }
 
+    // A red gate fails the Sonar step too, but it leaves an analysis, which ends the wait before this check runs. A step that
+    // stays failed without one never sent a report. A log that can't be read gets more time, because it can't rule that out.
+    async function sonarFailure({ id, run_attempt: attempt }, job, step, signal) {
+        const key = `${id}/${attempt}`;
+        if (sonar?.key !== key) sonar = { key, since: clock() };
+        const waited = clock() - sonar.since;
+        if (waited < sonarGraceMs) return undefined;
+        const excerpt = await excerptOf(job, signal);
+        if (REPORT_SENT.test(excerpt) || (excerpt === "" && waited < 3 * sonarGraceMs)) return undefined;
+        return { status: "sonar_failed", step: step.name, refused: SONAR_REFUSED.test(excerpt), log: excerpt };
+    }
+
     async function failedStep(signal) {
         const latest = latestRun(await github.listRunsForSha({ sha, signal }));
         if (latest?.status !== "completed" || latest.conclusion !== "failure") return undefined;
         const jobs = await github.listJobs({ runId: latest.id, signal });
         const job = jobs.find((entry) => entry?.conclusion === "failure");
         const step = job?.steps?.find((entry) => entry?.conclusion === "failure");
-        if (SONAR_STEP.test(step?.name ?? "")) return undefined;
+        if (SONAR_STEP.test(step?.name ?? "")) return sonarFailure(latest, job, step, signal);
         const name = step?.name ?? job?.name ?? null;
         if (!step || INFRA_STEP.test(step.name)) return { status: "ci_failed", step: name, infra: true };
         return { status: "ci_failed", step: name, infra: false, log: await excerptOf(job, signal) };

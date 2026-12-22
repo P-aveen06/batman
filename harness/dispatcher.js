@@ -38,10 +38,10 @@ function snapshot({ task, lease, project, module }, clock) {
 }
 
 // The projects one claim may take: undefined claims nothing, null is the plain claim of a harness without a projects file.
-function claimScope({ all, failed }, ids) {
+function claimScope({ all, failed }, ids, isHeld) {
     if (!all) return undefined;
     if (ids === null) return null;
-    const open = ids.filter((id) => !failed.includes(id));
+    const open = ids.filter((id) => !failed.includes(id) && !isHeld(id));
     return open.length ? open : undefined;
 }
 
@@ -203,6 +203,22 @@ function cardFor({ task, module }, ctx) {
     if (!module) return card;
     const { title, goal, acceptance_criteria: criteria } = module;
     return { ...card, module: { title, goal, acceptance_criteria: criteria } };
+}
+
+const REFUSED_HOLD_MS = 30 * 60_000;
+
+// A project whose repo secret Sonar refuses would stop every one of its cards, each after a full build. So it takes no new
+// card for half an hour. Then one card tries again, because the harness can't see a new secret. A restart forgets the hold.
+function createRefusals({ clock, log }) {
+    const until = new Map();
+    return {
+        holds: (project) => (until.get(project) ?? 0) > clock.now(),
+        note({ project }, { blocker }) {
+            if (!project || blocker?.code !== "credentials" || blocker.step !== "04-wait-analysis") return;
+            until.set(project, clock.now() + REFUSED_HOLD_MS);
+            log.warn("recovery", { project, details: { reason: "project_held", until: new Date(until.get(project)).toISOString() } });
+        },
+    };
 }
 
 const GATE_VERDICTS = new Set(["passed", "failed"]);
@@ -384,6 +400,7 @@ async function reportResult(run, body, settings) {
         await settings.waits.begin(current.pendingWait, run.fields, body.remarks);
     } else {
         settings.waits.settle();
+        settings.refusals.note(ctx, body);
         if (body.job === "ship" && body.outcome === "done") reportGates(ctx, settings);
         // Before finish(): a crash here leaves pendingResult, so the next claim replays the result and finishes the clean-up.
         await cleanStoppedWorkspace(run, body, saved, settings);
@@ -413,6 +430,7 @@ export function createDispatcher({
     const shutdownController = new AbortController();
     const shutdown = shutdownController.signal;
     const secrets = [config.token, ...environmentSecrets()];
+    const refusals = createRefusals({ clock, log });
     const gates = createGateReporter({ board, log, shutdown, secrets, ...gateOptions });
     let idleSince;
     let active;
@@ -422,7 +440,7 @@ export function createDispatcher({
     const healthy = () => claimable.all && claimable.failed.length === 0;
     const status = createStatusReporter({ board, log, secrets });
     const waits = createWaits({ state, board, status, log, clock, usage, healthy });
-    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects, waits, gates };
+    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects, waits, gates, refusals };
     let swept = false;
     // A disk change ends the health monitor's wait, so the board hears of it at once.
     let wake = new AbortController();
@@ -505,7 +523,7 @@ export function createDispatcher({
         if (shutdown.aborted) return;
         await waits.refresh();
         if (await waits.holds()) return;
-        const scope = claimScope(claimable, projects.ids);
+        const scope = claimScope(claimable, projects.ids, refusals.holds);
         if (scope === undefined) return;
         if (!await diskHasRoom()) return;
         const claimed = await board.claim(holder, scope);

@@ -340,6 +340,25 @@ test("a failed Sonar step in CI keeps validation waiting for Sonar", { timeout: 
     assert.equal(h.get("validation", "fix-brief"), null);
 });
 
+test("a Sonar scan that failed without an analysis stops the card with the reason from the log", { timeout: 30_000 }, async (t) => {
+    const sonarJobs = [failedJob(["Set up job", "success"], ["Run SonarQube scan", "failure"])];
+    const cases = [
+        ["ERROR Request failed with HTTP 401. Please check the property sonar.token.", "credentials", /^Sonar refused the scan on GitHub.*SONAR_TOKEN.*The log says: ERROR Request failed with HTTP 401/u],
+        ["ERROR Unable to download the scanner", "ci_setup", /^The Sonar scan failed on GitHub before Sonar got a report.*The log says: ERROR Unable to download the scanner$/u],
+    ];
+    for (const [line, code, remarks] of cases) {
+        const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10" }, { missing: true, runs: [ciRun], jobs: sonarJobs, logText: `${line}\n##[error]Process completed with exit code 3.` });
+        h.config = { ...h.config, sonarPoll: { ...h.config.sonarPoll, sonarGraceMs: 30 } };
+        h.agents.runFixBrief = () => assert.fail("a failed scan must not call Gatekeeper");
+        await h.dispatch("validation");
+        const result = h.results.at(-1);
+        assert.equal(result.outcome, "failed");
+        assert.match(result.remarks, remarks);
+        assert.deepEqual(result.blocker, { code, detail: result.remarks, step: waitStep, links: [{ label: "Pull request", url: api.pull.html_url }] });
+        assert.equal(h.get("validation", "fix-brief"), null);
+    }
+});
+
 test("a PR that conflicts with its base fails after two polls and asks for a rebuild", { timeout: 15_000 }, async (t) => {
     const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10" }, { missing: true, mergeable: false });
     await h.dispatch("validation");

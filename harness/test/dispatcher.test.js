@@ -959,6 +959,26 @@ test("an unhealthy project is left out of the claim, and the other projects stil
     assert.deepEqual(h.fake.healthReports.at(-1), { healthy: false, failures });
 });
 
+test("a project whose Sonar token is refused takes no card for half an hour, and the others go on", async (t) => {
+    const h = await setup(t);
+    const clock = manualClock();
+    const blockers = [{ code: "credentials", step: "04-wait-analysis" }, { code: "credentials", step: "02-push" }];
+    const jobs = { build: { ...JOBS.build, create: () => ({ invoke: async () => ({ outcome: "failed", remarks: "Sonar refused the scan", blocker: blockers.shift() }) }) } };
+    const dispatcher = createDispatcher({ ...h, jobs, projects: projectsOf(h), checkHealth: async () => [], clock });
+    h.fake.project = { id: "beta", repo: "owner/beta" };
+    await dispatcher.runOnce();
+    h.fake.queued = false;
+    await dispatcher.runOnce();
+    clock.advance(30 * MINUTE);
+    h.fake.queued = true;
+    await dispatcher.runOnce();
+    h.fake.queued = false;
+    await dispatcher.runOnce();
+    assert.deepEqual(h.fake.claimBodies.map(({ projects }) => projects), [["alpha", "beta"], ["alpha"], ["alpha", "beta"], ["alpha", "beta"]]);
+    const held = h.logs().filter(({ details }) => details?.reason === "project_held");
+    assert.deepEqual(held.map(({ project, details }) => [project, details.until]), [["beta", iso(START + 30 * MINUTE)]]);
+});
+
 test("no project is claimed when every project is unhealthy", async (t) => {
     const h = await setup(t);
     h.fake.queued = false;

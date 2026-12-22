@@ -66,12 +66,58 @@ test("only the newest run for our head SHA on the pull_request event decides, an
     assert.equal(await check([run({ status: "in_progress", conclusion: null })]), undefined);
 });
 
-test("a failed Sonar step is ignored, and setup or checkout failures are infrastructure", async () => {
+test("a failed Sonar step is not an answer at once, and setup or checkout failures are infrastructure", async () => {
     const check = (...jobs) => createCiWatch({ github: fakeGitHub({ listRunsForSha: async () => [run()], listJobs: async () => jobs }), pr, sha, log: recorder() })();
     assert.equal(await check(failingAt("Run SonarQube scan")), undefined);
     assert.deepEqual(await check(failingAt("Set up job")), { status: "ci_failed", step: "Set up job", infra: true });
     assert.deepEqual(await check(failingAt("Checkout code")), { status: "ci_failed", step: "Checkout code", infra: true });
     assert.deepEqual(await check(job([["Set up job", "success"]])), { status: "ci_failed", step: "test", infra: true });
+});
+
+const refusedLog = [
+    "2026-12-22T18:00:01.0000000Z   SONAR_TOKEN: ***",
+    "2026-12-22T18:00:09.0000000Z ERROR Failed to query server version: GET https://sonarqube.us/api/server/version failed with HTTP 401. Please check the property sonar.token or the environment variable SONAR_TOKEN.",
+    "2026-12-22T18:00:10.0000000Z ##[error]Process completed with exit code 3.",
+].join("\n");
+
+function sonarWatch(jobLog, runs = () => [run({ run_attempt: 1 })]) {
+    let now = 0;
+    const check = createCiWatch({ github: fakeGitHub({
+        listRunsForSha: async () => runs(), listJobs: async () => [failingAt("Run SonarQube scan")], jobLog: async () => jobLog(),
+    }), pr, sha, log: recorder(), clock: () => now, sonarGraceMs: 100 });
+    return (at) => { now = at; return check(); };
+}
+
+test("a Sonar step that stays failed without an analysis stops the wait, and says whether Sonar refused the token", async () => {
+    const refused = sonarWatch(() => refusedLog);
+    assert.deepEqual([await refused(0), await refused(99)], [undefined, undefined]);
+    const { log, ...result } = await refused(100);
+    assert.deepEqual(result, { status: "sonar_failed", step: "Run SonarQube scan", refused: true });
+    assert.match(tellingLine(log), /^ERROR Failed to query server version/u);
+
+    const other = sonarWatch(() => "SONAR_TOKEN: ***\nERROR Unable to download the scanner: connection reset\n##[error]failed");
+    await other(0);
+    assert.equal((await other(100)).refused, false);
+});
+
+test("a Sonar step that sent its report keeps the wait open, as a red gate or a slow one does", async () => {
+    for (const line of ["ANALYSIS SUCCESSFUL, you can find the results at: https://sonarqube.us/x", "More about the report processing at https://sonarqube.us/api/ce/task?id=1"]) {
+        const sent = sonarWatch(() => `${line}\nQUALITY GATE STATUS: FAILED\n##[error]failed`);
+        await sent(0);
+        assert.equal(await sent(1_000), undefined);
+    }
+});
+
+test("a rerun of the failed Sonar step starts the time again, and an unreadable log gets three times as long", async () => {
+    let attempt = 1;
+    const rerun = sonarWatch(() => refusedLog, () => [run({ run_attempt: attempt })]);
+    await rerun(0);
+    attempt = 2;
+    assert.deepEqual([await rerun(100), (await rerun(200)).status], [undefined, "sonar_failed"]);
+
+    const unreadable = sonarWatch(() => { throw new GitHubError(500, "Server error"); });
+    await unreadable(0);
+    assert.deepEqual([await unreadable(299), await unreadable(300)], [undefined, { status: "sonar_failed", step: "Run SonarQube scan", refused: false, log: "" }]);
 });
 
 test("a failed test step reads the job log and reports red with its excerpt", async () => {

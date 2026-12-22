@@ -94,6 +94,7 @@ function ciBrief({ step, log }) {
 }
 
 function recordCi(run, ci) {
+    if (ci.status === "sonar_failed") return { ...ci, log: clip(tellingLine(run.clean(ci.log)) ?? "", 300) };
     if (ci.status === "conflict" || ci.infra) return ci;
     const result = { status: ci.status, step: ci.step, infra: false, log: keepTail(run.clean(ci.log), EXCERPT_BYTES) };
     run.save("fix-brief", { markdown: ciBrief(result) });
@@ -106,7 +107,18 @@ function infraRemarks(step) {
     return `CI failed${where} before Sonar could analyze the change. This is not the card's fault: fix CI, then run the card again.`;
 }
 
-function ciOutcome({ status, step, infra, log }, pr) {
+const SONAR_REFUSED = "Sonar refused the scan on GitHub, so the change could not be checked. The SONAR_TOKEN secret of this repo is missing, " +
+    "expired or not allowed for this project. Set a working token, then run the card again. New cards of this project wait for a while; the other projects go on.";
+const SONAR_FAILED = "The Sonar scan failed on GitHub before Sonar got a report, so the change could not be checked. This is not the card's fault: look at the failed CI run, then run the card again.";
+
+function sonarOutcome({ refused, log }, pr) {
+    const reason = refused ? SONAR_REFUSED : SONAR_FAILED;
+    const remarks = log ? `${reason} The log says: ${log}` : reason;
+    return { outcome: "failed", remarks, blocker: { code: refused ? "credentials" : "ci_setup", step: STEPS[3], links: pullLinks(pr.url) } };
+}
+
+function ciOutcome({ status, step, infra, log, refused }, pr) {
+    if (status === "sonar_failed") return sonarOutcome({ refused, log }, pr);
     if (status === "conflict") return { outcome: "failed", remarks: CONFLICT_REMARKS, blocker: { code: "merge_conflict", step: STEPS[3], links: pullLinks(pr.url) } };
     if (infra) return { outcome: "failed", remarks: infraRemarks(step), blocker: { code: "ci_setup", step: STEPS[3], links: pullLinks(pr.url) } };
     return { outcome: "red", remarks: findingsChecklist({ findings: [ciFinding({ step, log })] }) };
@@ -114,10 +126,11 @@ function ciOutcome({ status, step, infra, log }, pr) {
 
 async function wait(run, config, github, pr, sha) {
     const signal = getWorkflowContext()?.signal ?? run.holdSignal;
-    const check = createCiWatch({ github, pr, sha, log: run.log });
+    const { sonarGraceMs, ...polling } = config.sonarPoll ?? {};
+    const check = createCiWatch({ github, pr, sha, log: run.log, sonarGraceMs });
     try {
         const { token, projectKey, baseUrl } = config.sonar;
-        const ci = await waitForAnalysis({ token, projectKey, baseUrl, pr, sha, signal, log: run.log, check, ...config.sonarPoll });
+        const ci = await waitForAnalysis({ token, projectKey, baseUrl, pr, sha, signal, log: run.log, check, ...polling });
         return ci === undefined ? "reported" : recordCi(run, ci);
     } catch (error) {
         if (error instanceof AnalysisTimeoutError) return "timeout";
