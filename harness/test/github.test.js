@@ -229,3 +229,65 @@ test("findPull filters by base and listMergedInto returns merged PRs into the ba
     const all = await github.listMergedInto({ base: "agent/integration" });
     assert.deepEqual(all.map(({ number: n }) => n), [3, 1]);
 });
+
+const apiUrl = "https://api.example.test";
+
+test("listRunsForSha and listJobs query the head SHA and latest attempt, and reject a reply without the list", async () => {
+    const sha = "a".repeat(40);
+    const { fetch, calls } = stubFetch(({ url }) => {
+        if (url.pathname === "/repos/acme/demo/actions/runs") return { json: { workflow_runs: [{ id: 9 }] } };
+        if (url.pathname === "/repos/acme/demo/actions/runs/9/jobs") return { json: { jobs: [{ id: 77 }] } };
+        return { json: { jobs: "garbage" } };
+    });
+    const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl });
+    assert.deepEqual(await github.listRunsForSha({ sha }), [{ id: 9 }]);
+    assert.deepEqual(await github.listJobs({ runId: 9 }), [{ id: 77 }]);
+    assert.deepEqual(Object.fromEntries(calls[0].url.searchParams), { head_sha: sha, event: "pull_request", per_page: "100" });
+    assert.deepEqual(Object.fromEntries(calls[1].url.searchParams), { filter: "latest", per_page: "100" });
+    await assert.rejects(github.listJobs({ runId: "9/../10" }), /Invalid run id/u);
+    await assert.rejects(github.listJobs({ runId: 10 }), /Invalid job list response/u);
+});
+
+test("jobLog reads the API with the token, follows the redirect without it, and caps the download at 2 MB", async () => {
+    const calls = [];
+    const fetch = async (href, init) => {
+        calls.push({ href, init });
+        if (href.endsWith("/actions/jobs/7/logs")) {
+            return new Response(null, { status: 302, headers: { location: "https://logs.example.test/job-7.txt?sig=1" } });
+        }
+        return new Response("x".repeat(3 * 1024 * 1024));
+    };
+    const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl });
+    assert.equal((await github.jobLog({ jobId: 7 })).length, 2 * 1024 * 1024);
+    assert.deepEqual(calls.map(({ init }) => init.redirect), ["manual", "manual"]);
+    assert.equal(calls[0].href, `${apiUrl}/repos/acme/demo/actions/jobs/7/logs`);
+    assert.equal(calls[0].init.headers.Authorization, `Bearer ${token}`);
+    assert.equal(calls[1].href, "https://logs.example.test/job-7.txt?sig=1");
+    assert.equal(calls[1].init.headers?.Authorization, undefined);
+});
+
+test("a log redirect must be https (loopback http only) and may not carry the token, and nothing is fetched from a refused target", async () => {
+    const refused = ["http://logs.example.test/job-7.txt", "https://user:pass@logs.example.test/job-7.txt", `https://logs.example.test/job-7.txt?token=${token}`];
+    for (const location of refused) {
+        const calls = [];
+        const fetch = async (href) => {
+            calls.push(href);
+            return new Response(null, { status: 302, headers: { location } });
+        };
+        const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl });
+        await assert.rejects(github.jobLog({ jobId: 7 }), GitHubError);
+        assert.equal(calls.length, 1);
+    }
+});
+
+test("a stalled log download is abandoned at the timeout without leaking the token", async () => {
+    const calls = [];
+    const fetch = (_href, init) => {
+        calls.push(init);
+        if (calls.length === 1) return Promise.resolve(new Response(null, { status: 302, headers: { location: "https://logs.example.test/job-7.txt" } }));
+        return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+    };
+    const github = createGitHub({ token, repo: "acme/demo", fetch, apiUrl, logTimeoutMs: 20 });
+    await assert.rejects(github.jobLog({ jobId: 7 }), (error) => error instanceof GitHubError && !error.stack.includes(token));
+    assert.equal(calls[1].signal.aborted, true);
+});

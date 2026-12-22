@@ -5,6 +5,10 @@ const MARK_READY = `mutation MarkPullReady($id: ID!) {
         pullRequest { number isDraft url }
     }
 }`;
+const LOG_BYTES = 2 * 1024 * 1024;
+const LOG_TIMEOUT_MS = 15_000;
+const REDIRECTS = [301, 302, 303, 307, 308];
+const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
 
 export class MergeRejectedError extends Error {
     constructor(status) {
@@ -41,11 +45,24 @@ function apiMessage(data, secrets, fallback) {
     return messages.length ? messages.map((message) => safeError(message, secrets)).join("; ") : fallback;
 }
 
-export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "https://api.github.com", baseBranch = "main", integrationBranch = "agent/integration" }) {
+async function readCapped(body, max) {
+    if (!body) return "";
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of body) {
+        chunks.push(chunk);
+        size += chunk.byteLength;
+        if (size >= max) break;
+    }
+    return Buffer.concat(chunks).subarray(0, max).toString("utf8");
+}
+
+export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "https://api.github.com", baseBranch = "main", integrationBranch = "agent/integration", logTimeoutMs = LOG_TIMEOUT_MS }) {
     const [, owner, name] = /^([\w-]+)\/([\w.-]+)$/u.exec(repo) ?? [];
     if (!name || name === "." || name === "..") throw new GitHubError(undefined, "Expected an owner/name repository");
     const root = apiRoot(apiUrl);
     const pulls = `repos/${owner}/${name}/pulls`;
+    const actions = `repos/${owner}/${name}/actions`;
     const auth = token?.trim();
     const secrets = [token, auth, ...environmentSecrets()];
     const headers = {
@@ -58,21 +75,49 @@ export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "
         return `${pulls}/${number}`;
     }
 
-    async function request(path, { method = "GET", body, query } = {}) {
+    function idPath(value, label) {
+        if (!/^[1-9]\d*$/u.test(String(value))) throw new GitHubError(undefined, `Invalid ${label}`);
+        return String(value);
+    }
+
+    function credentialIn(href) {
+        return [token, auth].some((secret) => secret && (href.includes(secret) || href.includes(encodeURIComponent(secret))));
+    }
+
+    function requestUrl(path, query) {
         const url = new URL(path, root);
         if (query) url.search = new URLSearchParams(query);
-        if ([token, auth].some((secret) => secret && (url.href.includes(secret) || url.href.includes(encodeURIComponent(secret))))) {
-            throw new GitHubError(undefined, "Credential is not permitted in the API URL");
-        }
-        let response;
+        if (credentialIn(url.href)) throw new GitHubError(undefined, "Credential is not permitted in the API URL");
+        return url;
+    }
+
+    async function send(href, init) {
         try {
-            response = await fetch(url.href, {
-                method, redirect: "error", headers: body ? { ...headers, "Content-Type": "application/json" } : { ...headers },
-                ...(body ? { body: JSON.stringify(body) } : {}),
-            });
+            return await fetch(href, init);
         } catch {
             throw new GitHubError(undefined, "Request failed");
         }
+    }
+
+    function logLocation(location, base) {
+        let target;
+        try {
+            target = new URL(location, base);
+        } catch {
+            throw new GitHubError(undefined, "Invalid job log redirect");
+        }
+        const secure = target.protocol === "https:" || (target.protocol === "http:" && LOOPBACK.includes(target.hostname));
+        if (!secure || target.username || target.password) throw new GitHubError(undefined, "Job log redirect must use https");
+        if (credentialIn(target.href)) throw new GitHubError(undefined, "Credential is not permitted in the log URL");
+        return target;
+    }
+
+    async function request(path, { method = "GET", body, query, signal } = {}) {
+        const url = requestUrl(path, query);
+        const response = await send(url.href, {
+            method, redirect: "error", headers: body ? { ...headers, "Content-Type": "application/json" } : { ...headers },
+            ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}),
+        });
         const { status } = response;
         let data;
         try {
@@ -126,7 +171,33 @@ export function createGitHub({ token, repo, fetch = globalThis.fetch, apiUrl = "
             }
             return merged.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, 100);
         },
-        async getPull({ number }) { return (await request(pullPath(number))).data; },
+        async getPull({ number, signal }) { return (await request(pullPath(number), { signal })).data; },
+        async listRunsForSha({ sha, signal }) {
+            const { data, status } = await request(`${actions}/runs`, { query: { head_sha: sha, event: "pull_request", per_page: "100" }, signal });
+            if (!Array.isArray(data?.workflow_runs)) throw new GitHubError(status, "Invalid workflow run list response");
+            return data.workflow_runs;
+        },
+        async listJobs({ runId, signal }) {
+            const { data, status } = await request(`${actions}/runs/${idPath(runId, "run id")}/jobs`, { query: { filter: "latest", per_page: "100" }, signal });
+            if (!Array.isArray(data?.jobs)) throw new GitHubError(status, "Invalid job list response");
+            return data.jobs;
+        },
+        // The API redirects to a download host. The token stays with the API request only, and the download is capped and timed.
+        async jobLog({ jobId, signal }) {
+            const deadline = AbortSignal.timeout(logTimeoutMs);
+            const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+            const url = requestUrl(`${actions}/jobs/${idPath(jobId, "job id")}/logs`);
+            const first = await send(url.href, { method: "GET", redirect: "manual", headers: { ...headers }, signal: active });
+            const location = first.headers.get("location");
+            void first.body?.cancel().catch(() => {});
+            if (!REDIRECTS.includes(first.status) || !location) throw new GitHubError(first.status, "Job log was not redirected");
+            const download = await send(logLocation(location, url).href, { method: "GET", redirect: "manual", signal: active });
+            if (!download.ok) {
+                void download.body?.cancel().catch(() => {});
+                throw new GitHubError(download.status, "Job log download rejected");
+            }
+            return readCapped(download.body, LOG_BYTES);
+        },
         async updatePull({ number, title, body }) {
             const result = await request(pullPath(number), { method: "PATCH", body: { title, body } });
             return result.data;

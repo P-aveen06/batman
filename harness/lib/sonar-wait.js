@@ -62,19 +62,24 @@ function matchPull(list, pr, sha) {
     });
 }
 
-async function poll({ read, pr, sha, intervalMs, sleep, clock, remaining, signal }) {
+// check(signal) returns undefined to keep polling; any other value ends the wait and is returned.
+async function poll({ read, pr, sha, intervalMs, sleep, clock, remaining, signal, check }) {
     for (;;) {
         remaining();
         const nextPoll = clock() + intervalMs;
         const list = await read(LIST);
         remaining();
-        if (matchPull(list, pr, sha)) return;
+        if (matchPull(list, pr, sha)) return undefined;
 
         // A missing list/entry is not proof that analysis is missing: CE can pin it to the exact revision.
         if (list !== RETRY) {
             const ce = await read(CE);
             remaining();
-            if (ce?.current?.status === "SUCCESS" && ce.current.revision === sha) return;
+            if (ce?.current?.status === "SUCCESS" && ce.current.revision === sha) return undefined;
+        }
+        if (check) {
+            const outcome = await check(signal);
+            if (outcome !== undefined) return outcome;
         }
         await sleep(Math.min(remaining(), Math.max(0, nextPoll - clock())), { signal });
     }
@@ -84,7 +89,7 @@ const defaultSleep = (ms, { signal }) => delay(ms, undefined, { signal });
 
 export async function waitForAnalysis({
     sonarFetch = globalThis.fetch, token, projectKey, pr, sha, intervalMs = 30_000, timeoutMs = 1_800_000,
-    sleep = defaultSleep, clock = () => performance.now(), log, baseUrl = "https://sonarqube.us", signal,
+    sleep = defaultSleep, clock = () => performance.now(), log, baseUrl = "https://sonarqube.us", signal, check,
 }) {
     signal?.throwIfAborted();
     if (typeof sha !== "string" || !sha) throw new TypeError("A Sonar analysis revision is required");
@@ -120,7 +125,7 @@ export async function waitForAnalysis({
             throw new Error("Credential is not permitted in the Sonar API URL");
         }
         const read = (endpoint) => request({ fetch: sonarFetch, url: urls[endpoint], endpoint, headers, signal: active, log });
-        await Promise.race([onAbort.promise, poll({ read, pr, sha, intervalMs, sleep, clock, remaining, signal: active })]);
+        return await Promise.race([onAbort.promise, poll({ read, pr, sha, intervalMs, sleep, clock, remaining, signal: active, check })]);
     } finally {
         clearTimeout(timer);
         active.removeEventListener("abort", abort);

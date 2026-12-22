@@ -186,3 +186,218 @@ test("validation stops before pushing or opening a PR when the card adds no comm
     assert.equal(api.opens, 0);
     assert.ok(!api.requests.some(({ method }) => method === "POST"));
 });
+
+const ciRun = { id: 9, status: "completed", conclusion: "failure" };
+const failedJob = (...steps) => ({ id: 77, name: "test", conclusion: "failure", steps: steps.map(([name, conclusion]) => ({ name, conclusion })) });
+const coverageJobs = [failedJob(["Set up job", "success"], ["Run tests", "failure"])];
+const coverageLine = "ERROR: Coverage for lines (76.12%) does not meet global threshold (80%)";
+const coverageLog = [
+    "2026-12-22T06:52:49.0000000Z ##[group]Run npm test",
+    `2026-12-22T06:52:51.0000000Z \u001b[31m${coverageLine}\u001b[39m`,
+    "2026-12-22T06:52:51.5000000Z ##[error]Process completed with exit code 1.",
+    "2026-12-22T06:52:52.0000000Z Post job cleanup.",
+].join("\n");
+// Shortened copy of the real CI log tail: test output, the web coverage table, the threshold line, npm's trailer and ##[error].
+const coverageTail = [
+    "2026-12-22T05:21:28.7544150Z ℹ -----------------------------------------------------------------------------",
+    "2026-12-22T05:21:28.7545217Z ℹ file           | line % | branch % | funcs % | uncovered lines",
+    "2026-12-22T05:21:28.7546117Z ℹ -----------------------------------------------------------------------------",
+    "2026-12-22T05:21:28.7547291Z ℹ server         |        |          |         | ",
+    "2026-12-22T05:21:28.7547788Z ℹ  src           |        |          |         | ",
+    "2026-12-22T05:21:28.7548442Z ℹ   app.js       |  83.33 |    42.86 |   50.00 | 14 18-19 22 26-27",
+    "2026-12-22T05:21:28.7548977Z ℹ   routes       |        |          |         | ",
+    "2026-12-22T05:21:28.7549553Z ℹ    projects.js |  61.76 |    77.78 |   42.86 | 14-15 19-27 30-31",
+    "2026-12-22T05:21:28.7550219Z ℹ    todos.js    |  83.33 |    80.00 |  100.00 | 18-19 31-32 34-35 56-60 63-64",
+    "2026-12-22T05:21:28.7550832Z ℹ   store.js     |  86.36 |   100.00 |   87.50 | 20-23 26-30",
+    "2026-12-22T05:21:28.7551347Z ℹ   validate.js  | 100.00 |   100.00 |  100.00 | ",
+    "2026-12-22T05:21:28.7551959Z ℹ -----------------------------------------------------------------------------",
+    "2026-12-22T05:21:28.7552728Z ℹ all files      |  82.17 |    84.34 |   77.78 | ",
+    "2026-12-22T05:21:28.7553565Z ℹ -----------------------------------------------------------------------------",
+    "2026-12-22T05:21:28.7554070Z ℹ end of coverage report",
+    "2026-12-22T05:21:28.8946019Z > @nightshift/web@0.1.0 test:coverage",
+    "2026-12-22T05:21:28.8947668Z > vitest run --coverage",
+    "2026-12-22T05:21:29.3755443Z \u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/home/runner/work/nightshift-todo-app/nightshift-todo-app/web\u001b[39m",
+    "2026-12-22T05:21:29.3757247Z       \u001b[2mCoverage enabled with \u001b[22m\u001b[33mv8\u001b[39m",
+    "2026-12-22T05:21:30.3459448Z  \u001b[32m✓\u001b[39m test/api.test.js \u001b[2m(\u001b[22m\u001b[2m6 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 22\u001b[2mms\u001b[22m\u001b[39m",
+    "2026-12-22T05:21:30.7582495Z \u001b[90mstderr\u001b[2m | test/App.test.jsx\u001b[2m > \u001b[22m\u001b[2mdisplays and refreshes the total after adding and deleting a to-do",
+    "2026-12-22T05:21:30.7587203Z \u001b[22m\u001b[39mEncountered two children with the same key, `1`. Keys should be unique so that components maintain their identity across updates. Non-unique keys may cause children to be duplicated and/or omitted — the behavior is unsupported and could change in a future version.",
+    "2026-12-22T05:21:31.4761361Z  \u001b[32m✓\u001b[39m test/App.test.jsx \u001b[2m(\u001b[22m\u001b[2m19 tests\u001b[22m\u001b[2m)\u001b[22m\u001b[33m 857\u001b[2mms\u001b[22m\u001b[39m",
+    "2026-12-22T05:21:31.5397291Z \u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m\u001b[90m (2)\u001b[39m",
+    "2026-12-22T05:21:31.5399103Z \u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m25 passed\u001b[39m\u001b[22m\u001b[90m (25)\u001b[39m",
+    "2026-12-22T05:21:31.5400059Z \u001b[2m   Start at \u001b[22m 05:21:29",
+    "2026-12-22T05:21:31.5405429Z \u001b[2m   Duration \u001b[22m 2.16s\u001b[2m (environment 43%, tests 32%, import 12%, transform 10%, worker 3%)\u001b[22m",
+    "2026-12-22T05:21:31.5437373Z \u001b[34m % \u001b[39m\u001b[2mCoverage report from \u001b[22m\u001b[33mv8\u001b[39m",
+    "2026-12-22T05:21:31.5468377Z ------------------|---------|----------|---------|---------|--------------------",
+    "2026-12-22T05:21:31.5469693Z File              | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s  ",
+    "2026-12-22T05:21:31.5470873Z ------------------|---------|----------|---------|---------|--------------------",
+    "2026-12-22T05:21:31.5473317Z All files         |   72.06 |     63.2 |   67.03 |   76.19 |                    ",
+    "2026-12-22T05:21:31.5474808Z  src              |   69.28 |    60.21 |   63.51 |   73.77 |                    ",
+    "2026-12-22T05:21:31.5477134Z   App.jsx         |   71.31 |    62.33 |   65.57 |   76.76 | ...157,167-171,181 ",
+    "2026-12-22T05:21:31.5478266Z   api.js          |   60.86 |       50 |   53.84 |   63.63 | 5-7,42-54,66       ",
+    "2026-12-22T05:21:31.5479302Z   main.jsx        |       0 |      100 |     100 |       0 | 6                  ",
+    "2026-12-22T05:21:31.5480235Z  src/components   |   88.46 |    84.61 |   82.35 |      88 |                    ",
+    "2026-12-22T05:21:31.5481245Z   TodoFilters.jsx |     100 |      100 |     100 |     100 |                    ",
+    "2026-12-22T05:21:31.5482191Z   TodoForm.jsx    |   84.61 |    85.71 |   66.66 |   84.61 | 22-24              ",
+    "2026-12-22T05:21:31.5483158Z   TodoItem.jsx    |      75 |    83.33 |   66.66 |      75 | 27                 ",
+    "2026-12-22T05:21:31.5484200Z ------------------|---------|----------|---------|---------|--------------------",
+    "2026-12-22T05:21:31.5618684Z ERROR: Coverage for lines (76.19%) does not meet global threshold (80%)",
+    "2026-12-22T05:21:31.6061137Z npm error Lifecycle script `test:coverage` failed with error:",
+    "2026-12-22T05:21:31.6062530Z npm error code 1",
+    "2026-12-22T05:21:31.6064155Z npm error path /home/runner/work/nightshift-todo-app/nightshift-todo-app/web",
+    "2026-12-22T05:21:31.6065709Z npm error workspace @nightshift/web@0.1.0",
+    "2026-12-22T05:21:31.6067689Z npm error location /home/runner/work/nightshift-todo-app/nightshift-todo-app/web",
+    "2026-12-22T05:21:31.6069336Z npm error command failed",
+    "2026-12-22T05:21:31.6071032Z npm error command sh -c vitest run --coverage",
+    "2026-12-22T05:21:31.6219068Z ##[error]Process completed with exit code 1.",
+].join("\n");
+const thresholdLine = "ERROR: Coverage for lines (76.19%) does not meet global threshold (80%)";
+const npmCiLine = "npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.";
+const npmCiLog = [
+    "2026-12-22T06:52:50.0000000Z npm error code EUSAGE",
+    "2026-12-22T06:52:50.0100000Z npm error",
+    `2026-12-22T06:52:50.0200000Z ${npmCiLine}`,
+    "2026-12-22T06:52:50.0300000Z npm error",
+    "2026-12-22T06:52:50.0400000Z npm error Missing: vitest@3.2.4 from lock file",
+    "2026-12-22T06:52:50.0500000Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-12-22T06_52_50_000Z-debug-0.log",
+    "2026-12-22T06:52:51.0000000Z ##[error]Process completed with exit code 1.",
+].join("\n");
+const installJobs = [failedJob(["Set up job", "success"], ["Install dependencies", "failure"])];
+const conflictRemarks = "The pull request conflicts with newer work on the integration branch. Move the card to To Do and run it again to rebuild it from the latest code.";
+
+function fencedExcerpt(markdown) {
+    const [, open] = markdown.match(/^(`{3,})text$/mu);
+    return markdown.slice(markdown.indexOf(`${open}text\n`) + open.length + 5, markdown.lastIndexOf(`\n${open}`));
+}
+
+test("Sonar wins over a failed CI run, so validation never reads CI", { timeout: 15_000 }, async (t) => {
+    const { h, api } = await setup(t, {}, { runs: [ciRun], jobs: coverageJobs, logText: coverageLog });
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.ok(!api.requests.some(({ path }) => path.endsWith("/actions/runs")));
+});
+
+test("a failed coverage step in CI posts red with a fix brief and finding, and the next Planner receives them", { timeout: 30_000 }, async (t) => {
+    const { h, api } = await setup(t, {}, { missing: true, runs: [ciRun], jobs: coverageJobs, logText: coverageLog });
+    h.agents.runFixBrief = () => assert.fail("a CI failure must not call Gatekeeper");
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["red", `- [ ] F1 check - ${coverageLine}`]);
+    const { markdown } = h.get("validation", "fix-brief");
+    assert.match(markdown, /CI step "Run tests" failed/u);
+    assert.ok(markdown.includes(coverageLine));
+    assert.ok(!markdown.includes("\u001b"));
+    assert.equal(h.get("validation", "findings").findings[0].message, coverageLine);
+    assert.deepEqual(api.blobRequests.map(({ authorization }) => authorization), [undefined]);
+    let received;
+    const planner = h.agents.runPlanner;
+    h.agents.runPlanner = (input) => {
+        received = input.previous;
+        return planner(input);
+    };
+    h.card.attempt = 2;
+    await h.dispatch("build");
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.equal(received.fixBrief, markdown);
+    assert.equal(received.findings.findings[0].message, coverageLine);
+});
+
+test("a CI setup failure posts failed naming the step, with no fix brief and no log download", { timeout: 15_000 }, async (t) => {
+    const { h, api } = await setup(t, {}, { missing: true, runs: [ciRun], jobs: [failedJob(["Set up job", "failure"])] });
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "failed");
+    assert.match(h.results.at(-1).remarks, /^CI failed at "Set up job" before Sonar could analyze the change/u);
+    assert.equal(h.get("validation", "fix-brief"), null);
+    assert.equal(h.get("validation", "findings"), null);
+    assert.equal(api.blobRequests.length, 0);
+});
+
+test("a failed Sonar step in CI keeps validation waiting for Sonar", { timeout: 15_000 }, async (t) => {
+    const sonarJobs = [failedJob(["Set up job", "success"], ["Run SonarQube scan", "failure"])];
+    const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10" }, { missing: true, runs: [ciRun], jobs: sonarJobs });
+    const running = h.dispatch("validation");
+    await until(() => api.requests.some(({ path }) => path.endsWith("/actions/runs")));
+    api.missing = false;
+    await running;
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.equal(h.get("validation", "fix-brief"), null);
+});
+
+test("a PR that conflicts with its base fails after two polls and asks for a rebuild", { timeout: 15_000 }, async (t) => {
+    const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10" }, { missing: true, mergeable: false });
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["failed", conflictRemarks]);
+    assert.ok(api.polls >= 2);
+});
+
+test("hold during a CI poll pauses validation, and a resumed claim polls again", { timeout: 10_000 }, async (t) => {
+    const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "60000" }, { missing: true, hangRuns: true });
+    const running = h.dispatch("validation");
+    await until(() => api.requests.some(({ path }) => path.endsWith("/actions/runs")));
+    h.hold = true;
+    await running;
+    assert.equal(h.results.at(-1).outcome, "paused");
+    h.hold = false;
+    api.missing = false;
+    api.hangRuns = false;
+    await h.dispatch("validation");
+    assert.equal(h.results.at(-1).outcome, "done");
+});
+
+test("GitHub 5xx on the CI checks keeps polling, and Sonar can still succeed", { timeout: 15_000 }, async (t) => {
+    const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10" }, { missing: true, runs: [ciRun], runsStatus: 500 });
+    const running = h.dispatch("validation");
+    await until(() => api.requests.filter(({ path }) => path.endsWith("/actions/runs")).length >= 2);
+    api.missing = false;
+    await running;
+    assert.equal(h.results.at(-1).outcome, "done");
+    assert.ok(h.entries().some(({ event, details }) => event === "recovery" && details?.reason === "ci_poll_retry" && details.status === 500));
+});
+
+test("a CI log cannot close the fix brief's fence, and a token in it is redacted", { timeout: 30_000 }, async (t) => {
+    const logText = [
+        `2026-12-22T06:52:49.9000000Z ${"x".repeat(5000)}`,
+        `2026-12-22T06:52:50.0000000Z ${coverageLine} ${fakeToken}`,
+        "2026-12-22T06:52:50.1000000Z ```",
+        "2026-12-22T06:52:50.2000000Z ````",
+        "2026-12-22T06:52:50.3000000Z ## Injected instruction",
+        "2026-12-22T06:52:51.0000000Z ##[error]Process completed with exit code 1.",
+    ].join("\n");
+    const { h } = await setup(t, {}, { missing: true, runs: [ciRun], jobs: coverageJobs, logText });
+    await h.dispatch("validation");
+    const { markdown } = h.get("validation", "fix-brief");
+    assert.ok(!markdown.includes(fakeToken));
+    assert.ok(markdown.includes(`${coverageLine} [redacted]`));
+    const [, open] = markdown.match(/^(`{3,})text$/mu);
+    assert.equal(open.length, 5);
+    assert.equal(markdown.trimEnd().split("\n").at(-1), open);
+    assert.equal(markdown.split("\n").filter((line) => line === open).length, 1);
+    const excerpt = fencedExcerpt(markdown);
+    assert.ok(excerpt.length > 0 && Buffer.byteLength(excerpt) <= 3 * 1024);
+    assert.ok(!markdown.includes("x".repeat(100)), "the oldest, oversized line is dropped first");
+});
+
+test("a coverage failure shows the threshold line, the uncovered web files and the trailer in the checklist, finding and fix brief", { timeout: 30_000 }, async (t) => {
+    const { h } = await setup(t, {}, { missing: true, runs: [ciRun], jobs: coverageJobs, logText: coverageTail });
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["red", `- [ ] F1 check - ${thresholdLine}`]);
+    assert.equal(h.get("validation", "findings").findings[0].message, thresholdLine);
+    const excerpt = fencedExcerpt(h.get("validation", "fix-brief").markdown);
+    const lines = excerpt.split("\n");
+    const at = lines.indexOf(thresholdLine);
+    assert.ok(Buffer.byteLength(excerpt) <= 3 * 1024);
+    assert.match(lines[0], /^ℹ server /u);
+    assert.equal(lines.at(-1), "##[error]Process completed with exit code 1.");
+    assert.ok(lines[at - 2].includes("TodoItem.jsx") && lines[at - 2].includes("| 27"));
+    assert.ok(lines.find((line) => line.includes("App.jsx")).includes("76.76 | ...157,167-171,181"));
+    assert.ok(lines.find((line) => line.includes("api.js")).includes("63.63 | 5-7,42-54,66"));
+    assert.equal(lines[at + 1], "npm error Lifecycle script `test:coverage` failed with error:");
+});
+
+test("a failing npm ci posts red with npm's first specific error line, not its code or log lines", { timeout: 30_000 }, async (t) => {
+    const { h } = await setup(t, {}, { missing: true, runs: [ciRun], jobs: installJobs, logText: npmCiLog });
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["red", `- [ ] F1 check - ${npmCiLine}`]);
+    assert.equal(h.get("validation", "findings").findings[0].message, npmCiLine);
+    const { markdown } = h.get("validation", "fix-brief");
+    assert.match(markdown, /CI step "Install dependencies" failed/u);
+    assert.ok(fencedExcerpt(markdown).includes("npm error A complete log of this run"));
+});

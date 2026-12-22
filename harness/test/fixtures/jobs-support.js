@@ -165,6 +165,12 @@ export function markTestsFail(h, permanent = false) {
 }
 
 const pulls = "/repos/fixture/example/pulls";
+const actions = "/repos/fixture/example/actions";
+
+function remoteSha(h) {
+    const ref = "refs/heads/agent/task-42";
+    return existsSync(join(h.remote, ref)) ? git(h.dir, "--git-dir", h.remote, "rev-parse", ref) : undefined;
+}
 
 // Card PRs are number 7; the morning integration -> main PR is number 8.
 function storedPulls(api) {
@@ -193,18 +199,32 @@ function mergePull(api, pull, body) {
     return { sha: pull.merge_commit_sha, merged: true };
 }
 
-function githubReply(api, url, method, body) {
+function workflowReply(h, api, url) {
     const { pathname, searchParams } = url;
-    if (pathname === pulls) {
-        if (method === "GET") return pullList(api, searchParams);
-        api.opens++;
-        const number = body.base === "main" ? 8 : 7;
-        const pull = { ...body, number, html_url: `${api.url}/fixture/example/pull/${number}`, node_id: `node-${number}`,
-            head: { ref: body.head }, base: { ref: body.base }, state: "open", changed_files: 2, merged: false };
-        if (number === 8) api.morning = pull;
-        else api.pull = pull;
-        return pull;
+    if (api.runsStatus && pathname === `${actions}/runs`) throw Object.assign(new Error("Server error"), { status: api.runsStatus });
+    if (pathname === `${actions}/runs`) {
+        const runs = api.runs.map((run) => ({ event: "pull_request", head_sha: remoteSha(h), ...run }));
+        return { workflow_runs: runs.filter((run) => run.head_sha === searchParams.get("head_sha") && run.event === searchParams.get("event")) };
     }
+    if (/^\/repos\/fixture\/example\/actions\/runs\/\d+\/jobs$/u.test(pathname)) return { jobs: api.jobs };
+    throw new Error("Unexpected GitHub route");
+}
+
+function pullCollection(api, method, searchParams, body) {
+    if (method === "GET") return pullList(api, searchParams);
+    api.opens++;
+    const number = body.base === "main" ? 8 : 7;
+    const pull = { ...body, number, html_url: `${api.url}/fixture/example/pull/${number}`, node_id: `node-${number}`,
+        head: { ref: body.head }, base: { ref: body.base }, state: "open", changed_files: 2, merged: false };
+    if (number === 8) api.morning = pull;
+    else api.pull = pull;
+    return pull;
+}
+
+function githubReply(h, api, url, method, body) {
+    const { pathname, searchParams } = url;
+    if (pathname.startsWith(`${actions}/`)) return workflowReply(h, api, url);
+    if (pathname === pulls) return pullCollection(api, method, searchParams, body);
     const match = /^\/repos\/fixture\/example\/pulls\/(\d+)(\/merge)?$/u.exec(pathname);
     if (match) {
         const pull = findPull(api, match[1]);
@@ -212,8 +232,9 @@ function githubReply(api, url, method, body) {
         if (method === "PATCH") {
             api.updates.push({ number: pull.number, ...body });
             Object.assign(pull, body);
+            return pull;
         }
-        return pull;
+        return { ...pull, mergeable: api.mergeable, head: { ...pull.head, sha: remoteSha(h) } };
     }
     if (pathname === "/graphql") {
         api.marks++;
@@ -251,19 +272,33 @@ async function apiRequest(h, api, req, res) {
     for await (const chunk of req) text += chunk;
     const body = text ? JSON.parse(text) : undefined;
     api.requests.push({ method: req.method, path: url.pathname, search: url.search, body });
-    const value = sonar ? sonarReply(h, api, url.pathname) : githubReply(api, url, req.method, body);
+    const logMatch = /\/jobs\/(\d+)\/logs$/u.exec(url.pathname);
+    if (logMatch) {
+        res.writeHead(302, { Location: `${api.blobUrl}/logs/${logMatch[1]}` }).end();
+        return;
+    }
+    if (api.hangRuns && url.pathname === `${actions}/runs`) return;
+    const value = sonar ? sonarReply(h, api, url.pathname) : githubReply(h, api, url, req.method, body);
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
 }
 
 export async function attachApis(t, h, options = {}) {
-    const api = { missing: false, gate: "OK", issues: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], merges: [], ...options };
+    const api = { missing: false, gate: "OK", issues: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], merges: [],
+        runs: [], jobs: [], logText: "", blobRequests: [], ...options };
     const server = createServer((req, res) => void apiRequest(h, api, req, res).catch((error) => {
         res.writeHead(error.status ?? 400, { "Content-Type": "application/json" }).end(JSON.stringify({ message: error.message }));
     }));
+    // A second origin stands in for GitHub's log download host; it records whether the token reached it.
+    const blob = createServer((req, res) => {
+        api.blobRequests.push({ path: req.url, authorization: req.headers.authorization });
+        res.writeHead(200, { "Content-Type": "text/plain" }).end(api.logText);
+    });
     server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    t.after(() => { server.closeAllConnections(); server.close(); });
+    blob.listen(0, "127.0.0.1");
+    await Promise.all([once(server, "listening"), once(blob, "listening")]);
+    t.after(() => { server.closeAllConnections(); server.close(); blob.closeAllConnections(); blob.close(); });
     api.url = h.apiUrl = `http://127.0.0.1:${server.address().port}`;
+    api.blobUrl = `http://127.0.0.1:${blob.address().port}`;
     h.config.sonar = { ...h.config.sonar, projectKey: "fixture-project", baseUrl: api.url };
     return api;
 }

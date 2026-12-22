@@ -83,8 +83,9 @@ async function fixture(t, route) {
     const run = async (options) => {
         log.info("step_started", { step: "sonar" });
         try {
-            await waitForAnalysis({ token, baseUrl, projectKey, pr, sha, log, ...options });
+            const result = await waitForAnalysis({ token, baseUrl, projectKey, pr, sha, log, ...options });
             log.info("step_succeeded", { step: "sonar" });
+            return result;
         } catch (error) {
             log.error("step_failed", { step: "sonar", details: { error: error.message, status: error.status } });
             throw error;
@@ -198,6 +199,58 @@ test("a real timeout covers a hanging transport even when its promise ignores ab
     await closed;
     assert.equal(requestSignal.aborted, true);
     assert.equal(calls.length, 1);
+});
+
+test("check runs only after an unsuccessful Sonar poll, and a matching Sonar list never consults it", async (t) => {
+    const { clock, sleep, delays } = fakeTime();
+    const replies = [pullList(), task(stale), pullList(pull(sha, "OK"))];
+    const { run, calls } = await fixture(t, () => replies.shift());
+    const seen = [];
+    const check = (signal) => {
+        seen.push(signal instanceof AbortSignal);
+        return undefined;
+    };
+    assert.equal(await run({ clock, sleep, check }), undefined);
+    assert.deepEqual(seen, [true]);
+    assert.deepEqual(delays, [30_000]);
+    assert.deepEqual(calls.map(({ url }) => url.pathname), [list, ce, list]);
+});
+
+test("a defined check result ends the wait and is returned without another poll", async (t) => {
+    const { clock, sleep, delays } = fakeTime();
+    const replies = [pullList(), task(stale)];
+    const { run, calls } = await fixture(t, () => replies.shift());
+    assert.deepEqual(await run({ clock, sleep, check: async () => ({ status: "conflict" }) }), { status: "conflict" });
+    assert.deepEqual(delays, []);
+    assert.deepEqual(calls.map(({ url }) => url.pathname), [list, ce]);
+});
+
+test("a matching Sonar list ends the wait before check is consulted", async (t) => {
+    const { clock, sleep } = fakeTime();
+    const { run, calls } = await fixture(t, () => pullList(pull(sha, "OK")));
+    assert.equal(await run({ clock, sleep, check: () => assert.fail("check must not run") }), undefined);
+    assert.deepEqual(calls.map(({ url }) => url.pathname), [list]);
+});
+
+test("external abort interrupts a check that never settles", { timeout: 5000 }, async (t) => {
+    const { run, calls } = await fixture(t, ({ url }) => (url.pathname === list ? pullList() : task(stale)));
+    const controller = new AbortController();
+    const checking = Promise.withResolvers();
+    const check = (signal) => {
+        checking.resolve(signal);
+        return new Promise(() => {});
+    };
+    const result = run({ check, signal: controller.signal });
+    const signal = await checking.promise;
+    controller.abort();
+    await assert.rejects(result, { name: "AbortError" });
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(calls.map(({ url }) => url.pathname), [list, ce]);
+});
+
+test("the deadline interrupts a check that never settles", { timeout: 5000 }, async (t) => {
+    const { run } = await fixture(t, ({ url }) => (url.pathname === list ? pullList() : task(stale)));
+    await assert.rejects(run({ timeoutMs: 200, check: () => new Promise(() => {}) }), AnalysisTimeoutError);
 });
 
 test("external abort stops injected sleep without another poll", { timeout: 5000 }, async (t) => {
