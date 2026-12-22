@@ -17,7 +17,7 @@ function dataObject(pattern, value) {
 const expect = objectSchema({
     status: { type: "integer", minimum: 200, maximum: 599 },
     // Leave key format validation to validateChecks so the repair gets a contextual error.
-    bodyHas: arraySchema({ type: "string" }, { description: "top-level key names only, e.g. \"error\"; use bodyMatches to assert a value" }),
+    bodyHas: arraySchema({ type: "string" }, { description: "top-level key names only, e.g. \"error\"; in a list, every item needs them; use bodyMatches to assert a value" }),
     bodyEquals: dataObject("^", {}),
     bodyMatches: {},
     bodyArrayUniqueBy: text,

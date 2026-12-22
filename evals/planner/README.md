@@ -18,7 +18,7 @@ UI checks use one headless Chromium browser per suite, a fresh context per check
 
 Strings asserted in `bodyMatches`, `bodyEquals`, or `expectText` must appear in the card title or description, or in an earlier request body, path, or UI fill value in the same check (case-insensitive).
 
-`bodyHas` lists top-level key names such as `error`, not values or dotted paths. `bodyMatches` partially matches JSON objects at any depth. Arrays must match in length and order, and primitives must match exactly without coercion. `bodyEquals` still compares the whole body.
+`bodyHas` lists top-level key names such as `error`, not values or dotted paths. When the response is a list, every item must have the keys, and an empty list fails. `bodyMatches` partially matches JSON objects at any depth. Arrays must match in length and order, and primitives must match exactly without coercion. `bodyEquals` still compares the whole body.
 
 An HTTP check can capture a JSON value using `id`, `$.todo.id`, or `$[0].id` syntax. A later path step uses `{{id}}` as a URL-encoded value. A body string consisting of `{{id}}` preserves the captured JSON type; interpolation inside a longer string substitutes text.
 

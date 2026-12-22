@@ -117,6 +117,7 @@ test("runs a scripted read then JSON, with ordered data, model settings, timings
         assert.ok(system.content.includes("Example UI check: fill the input labelled New to-do with a value, click the Add button, then assert"));
         assert.match(system.content, /^Before writing an HTTP check, confirm the full URL path; use search_code for unseen router mounts \(e\.g\. app\.use\) and include their prefixes\.$/mu);
         assert.match(system.content, /^Prefer status \+ bodyHas or bodyMatches \(partial JSON\); use bodyEquals only for a whole body the card states word for word\.$/mu);
+        assert.match(system.content, /^When the response is a list, bodyHas passes only if the list has items and every item has the keys\./mu);
         assert.match(user.content, /^<repo_map_data>[\s\S]*<card_data>[\s\S]*<attempt_data>/u);
         assert.equal(user.content.match(/<\/card_data>/gu).length, 1);
         assert.equal(request.temperature, 0);
@@ -183,7 +184,7 @@ test("eval --rescore rewrites layer 1 and outcomes without rerunning the eval", 
         { id: "B2", passed: false, runs: [run("B2", 1, null, inconclusive)] },
         { id: "N1", passed: false, runs: [run("N1", 1, { needsHuman: { value: true } }, "skipped (needs human input)")] },
     ];
-    const results = { plannerVersion: "planner-v9", repeats: 2, cases };
+    const results = { plannerVersion: "planner-v10", repeats: 2, cases };
     const original = JSON.stringify(results);
     await writeFile(input, original);
     const cli = fileURLToPath(new URL("../../evals/planner/run.js", import.meta.url));
@@ -214,7 +215,7 @@ test("eval runs serialize the full plan and check types, with a null plan on Pla
 
     const completePlan = { ...plan, acceptanceChecks: [missingTodo] };
     const complete = await run(async () => answer(completePlan));
-    assert.equal(complete.plannerVersion, "planner-v9");
+    assert.equal(complete.plannerVersion, "planner-v10");
     assert.deepEqual(complete.plan, completePlan);
     assert.deepEqual(complete.acceptanceChecks, [missingTodo]);
     assert.deepEqual(complete.checkTypes, ["http"]);

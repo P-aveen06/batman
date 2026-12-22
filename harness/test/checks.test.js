@@ -59,6 +59,37 @@ test("deterministic failures cover missing keys, wrong bodies, status, non-uniqu
     });
 });
 
+test("bodyHas on a list needs at least one item and the keys in every item", async () => {
+    const listed = (body, ...bodyHas) => check([{ method: "PATCH", path: "/todos/1", body, expect: { status: 200, bodyHas } }]);
+    const loans = [
+        { id: 2, bookId: 2, borrower: "Mina", lentOn: "2027-01-11", returnedOn: null, bookTitle: "Loan Check Second Book" },
+        { id: 1, bookId: 1, borrower: "Asha", lentOn: "2027-01-10", returnedOn: null, bookTitle: "Loan Check First Book" },
+    ];
+    const { bookTitle, ...untitled } = loans[1];
+    const inEvery = (key, rest) => `Expected the JSON body to have key ${key} in every item, but ${rest}`;
+    const cases = [
+        [listed(loans, "bookTitle"), null],
+        [listed(loans, "id", "returnedOn"), null],
+        [listed([loans[0], untitled], "bookTitle"), inEvery("bookTitle", "item 2 of 2 doesn't have it.")],
+        [listed([untitled, loans[0]], "id", "bookTitle"), inEvery("bookTitle", "item 1 of 2 doesn't have it.")],
+        [listed([], "bookTitle"), inEvery("bookTitle", "the list is empty.")],
+        [listed([null], "bookTitle"), inEvery("bookTitle", "item 1 of 1 doesn't have it.")],
+        [listed(["text"], "length"), inEvery("length", "item 1 of 1 doesn't have it.")],
+        [listed([[bookTitle]], "length"), inEvery("length", "item 1 of 1 doesn't have it.")],
+        [listed({ loans }, "loans"), null],
+        [listed({ loans }, "bookTitle"), "Expected the JSON body to have key bookTitle."],
+    ];
+    await withApp(app, async (base) => {
+        for (const [suite, detail] of cases) {
+            assert.equal(validateRunnableChecks([suite]).valid, true);
+            const result = await runHttpCheck(suite, base);
+            assert.equal(result.passed, detail === null, JSON.stringify(result));
+            assert.equal(result.steps[0].detail, detail ?? "Matched expectations.");
+            assert.equal(result.steps[0].assertionFailed, detail === null ? undefined : true);
+        }
+    });
+});
+
 test("bodyMatches allows extra object keys, requires equal array lengths and order, and does not coerce primitives", async () => {
     const body = { todo: { title: "example", done: false, id: 1 }, items: [{ id: 1, extra: true }, null, 2] };
     const cases = [

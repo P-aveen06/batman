@@ -72,6 +72,24 @@ function uniqueBy(body, key) {
     return new Set(body.map((entry) => canonicalJson(entry[key]))).size === body.length;
 }
 
+// In a list, bodyHas is about the items: every item needs the key. An empty list proves nothing, so it fails.
+function missingKey(keys, body) {
+    if (!Array.isArray(body)) {
+        const key = keys.find((name) => !hasKey(body, name));
+        return key === undefined ? null : `Expected the JSON body to have key ${key}.`;
+    }
+    if (keys.length > 0 && body.length === 0) {
+        return `Expected the JSON body to have key ${keys[0]} in every item, but the list is empty.`;
+    }
+    for (const key of keys) {
+        const index = body.findIndex((item) => Array.isArray(item) || !hasKey(item, key));
+        if (index !== -1) {
+            return `Expected the JSON body to have key ${key} in every item, but item ${index + 1} of ${body.length} doesn't have it.`;
+        }
+    }
+    return null;
+}
+
 function matchesBody(expected, actual) {
     if (Array.isArray(expected)) {
         return Array.isArray(actual) && expected.length === actual.length &&
@@ -88,9 +106,9 @@ function verify(expect, status, body) {
     if (status !== expect.status) {
         return `Expected HTTP ${expect.status}, got ${status}.`;
     }
-    const missing = expect.bodyHas?.find((key) => !hasKey(body, key));
-    if (missing !== undefined) {
-        return `Expected the JSON body to have key ${missing}.`;
+    const missing = missingKey(expect.bodyHas ?? [], body);
+    if (missing !== null) {
+        return missing;
     }
     if (expect.bodyEquals !== undefined && !isDeepStrictEqual(expect.bodyEquals, body)) {
         return "JSON body did not exactly match bodyEquals.";
