@@ -121,6 +121,7 @@ test("runs a scripted read then JSON, with ordered data, model settings, timings
         assert.match(system.content, /^Before writing an HTTP check, confirm the full URL path; use search_code for unseen router mounts \(e\.g\. app\.use\) and include their prefixes\.$/mu);
         assert.match(system.content, /^Prefer status \+ bodyHas or bodyMatches \(partial JSON\); use bodyEquals only for a whole body the card states word for word\.$/mu);
         assert.match(system.content, /^When the response is a list, bodyHas passes only if the list has items and every item has the keys\./mu);
+        assert.match(system.content, /^When the answer isn't JSON, such as CSV or plain text, check it with textHas:.*"name,group\\nAlpha,back\\n"/mu);
         assert.match(system.content, /^Never type long filler text, anywhere in the reply\..*\{\{repeat:a:501\}\}/mu);
         assert.match(user.content, /^<repo_map_data>[\s\S]*<card_data>[\s\S]*<attempt_data>/u);
         assert.equal(user.content.match(/<\/card_data>/gu).length, 1);
@@ -219,7 +220,7 @@ test("eval runs serialize the full plan and check types, with a null plan on Pla
 
     const completePlan = { ...plan, acceptanceChecks: [missingTodo] };
     const complete = await run(async () => answer(completePlan));
-    assert.equal(complete.plannerVersion, "planner-v10");
+    assert.equal(complete.plannerVersion, "planner-v11");
     assert.deepEqual(complete.plan, completePlan);
     assert.deepEqual(complete.acceptanceChecks, [missingTodo]);
     assert.deepEqual(complete.checkTypes, ["http"]);

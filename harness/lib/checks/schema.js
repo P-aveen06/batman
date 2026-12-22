@@ -5,7 +5,11 @@ export const text = { type: "string", minLength: 1 };
 const LOCAL_PATH = /^\/(?!\/)[^\\\s#]*$/u;
 const TOP_LEVEL_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const CAPTURE_REFERENCE = /\{\{([A-Za-z_]\w*)\}\}/gu;
+const COMPUTED_VALUE = /\b(?:\d+|true|false)\b/gu;
+const TEXT_SEPARATORS = /[^\p{L}\p{N} '-]+/u;
 const CAPTURE_SYNTAX_ERROR = "Use {{name}} to reference a capture from an earlier step.";
+// "text/csv; charset=utf-8" and "text/csv" are the same type.
+export const mediaType = (value) => (value ?? "").split(";", 1)[0].trim().toLowerCase();
 export const objectSchema = (properties, required = Object.keys(properties)) => ({
     type: "object", properties, required, additionalProperties: false,
 });
@@ -22,6 +26,8 @@ const expect = objectSchema({
     bodyEquals: dataObject("^", {}),
     bodyMatches: {},
     bodyArrayUniqueBy: text,
+    textHas: arraySchema(text, { minItems: 1, description: "for an answer that isn't JSON, such as CSV: exact pieces of the raw text, e.g. \"name,group\\nAlpha,back\\n\" for lines in order" }),
+    contentType: { ...text, description: "e.g. \"text/csv\", only when the card states it" },
 }, ["status"]);
 
 const capturePath = { ...text, pattern: "^(?:\\$|\\$?\\.[\\w-]+|[\\w-]+)(?:(?:\\.[\\w-]+)|(?:\\[\\d+\\]))*$" };
@@ -157,10 +163,31 @@ function* stringValues(value, path) {
 }
 
 function assertedStrings(expect, path) {
-    return ["bodyMatches", "bodyEquals"].flatMap((field) => [...stringValues(expect[field], `${path}.expect.${field}`)]);
+    return ["bodyMatches", "bodyEquals", "textHas"].flatMap((field) =>
+        Array.from(stringValues(expect[field], `${path}.expect.${field}`), (item) => ({ ...item, isText: field === "textHas" })));
 }
 
-function assertionError(value, captures, sources, sentRepeats) {
+function answerTypeErrors({ bodyMatches, contentType }, cardText, path, label) {
+    const errors = [];
+    // A saved check may do this, but a new one is nearly always meant for a text answer, which bodyMatches can't read.
+    if (typeof bodyMatches === "string" && bodyMatches.replaceAll(CAPTURE_REFERENCE, "") !== "") {
+        errors.push({ path: `${path}.expect.bodyMatches`, message: `${label}: bodyMatches reads only JSON. If the answer is plain text or CSV, list pieces of it in textHas instead.` });
+    }
+    if (contentType !== undefined && !cardText.some((source) => source.includes(mediaType(contentType)))) {
+        errors.push({ path: `${path}.expect.contentType`, message: `${label}: content type "${contentType}" is not in the card; leave contentType out.` });
+    }
+    return errors;
+}
+
+// The parts of an expected value that must come from the card or an earlier step. Raw text such as a CSV line is put
+// together by the app, so its values are looked up one by one, and numbers and booleans can be computed, as in JSON.
+// A phrase stays whole: an error message made of the card's words is still invented.
+function groundedParts(value, isText) {
+    const literal = withoutRepeats(value).replaceAll(CAPTURE_REFERENCE, isText ? " " : "");
+    return isText ? literal.replaceAll(COMPUTED_VALUE, ",").split(TEXT_SEPARATORS).map((part) => part.replace(/^[ '-]+/u, "").trimEnd()) : [literal.trim()];
+}
+
+function assertionError({ value, isText }, captures, sources, sentRepeats) {
     const error = captureError(value, captures);
     if (error !== null) {
         return error;
@@ -169,11 +196,11 @@ function assertionError(value, captures, sources, sentRepeats) {
     if (unsent !== undefined) {
         return `${unsent} is not sent by this step or an earlier one.`;
     }
-    const literal = withoutRepeats(value).replaceAll(CAPTURE_REFERENCE, "").trim();
-    if (literal === "" || sources.some((source) => source.includes(literal.toLowerCase()))) {
+    const invented = groundedParts(value, isText).find((part) => !sources.some((source) => source.includes(part.toLowerCase())));
+    if (invented === undefined) {
         return null;
     }
-    return `${JSON.stringify(literal)} is not in the card or an earlier step; assert status and key names instead, or only text the card states.`;
+    return `${JSON.stringify(invented)} is not in the card or an earlier step; assert status and key names instead, or only text the card states.`;
 }
 
 function groundingErrors(check, index, cardText) {
@@ -186,8 +213,9 @@ function groundingErrors(check, index, cardText) {
         for (const repeat of sent.flatMap(repeatsIn)) {
             sentRepeats.add(repeat);
         }
-        for (const { path, value } of assertedStrings(step.expect, `$[${index}].steps[${stepIndex}]`)) {
-            const error = assertionError(value, captures, sources, sentRepeats);
+        errors.push(...answerTypeErrors(step.expect, cardText, `$[${index}].steps[${stepIndex}]`, `${check.id} step ${stepIndex + 1}`));
+        for (const { path, ...asserted } of assertedStrings(step.expect, `$[${index}].steps[${stepIndex}]`)) {
+            const error = assertionError(asserted, captures, sources, sentRepeats);
             if (error !== null) {
                 errors.push({ path, message: `${check.id} step ${stepIndex + 1}: ${error}` });
             }

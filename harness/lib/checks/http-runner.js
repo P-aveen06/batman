@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { expandRepeats } from "./repeat.js";
+import { mediaType } from "./schema.js";
 
 const PLACEHOLDER = /{{([A-Za-z_]\w*)}}/g;
 const WHOLE_PLACEHOLDER = /^{{([A-Za-z_]\w*)}}$/;
@@ -32,6 +33,7 @@ function expandExpect(expect, captures) {
         ...expect,
         ...(expect.bodyMatches !== undefined && { bodyMatches: expandBody(expect.bodyMatches, captures) }),
         ...(expect.bodyEquals !== undefined && { bodyEquals: expandBody(expect.bodyEquals, captures) }),
+        ...(expect.textHas !== undefined && { textHas: expect.textHas.map((part) => String(expandBody(part, captures))) }),
     };
 }
 
@@ -103,10 +105,34 @@ function matchesBody(expected, actual) {
     return expected === actual;
 }
 
-function verify(expect, status, body) {
+const JSON_ASSERTIONS = ["bodyHas", "bodyEquals", "bodyMatches", "bodyArrayUniqueBy"];
+
+// Says what came back instead of JSON, so it is clear whether the app or the check is wrong.
+function notJson(expect, { json, nonJson, contentType }) {
+    const name = JSON_ASSERTIONS.find((key) => expect[key] !== undefined && !(key === "bodyHas" && expect.bodyHas.length === 0));
+    if (name === undefined || json !== undefined || !nonJson) {
+        return null;
+    }
+    return `Expected a JSON body for ${name}, but the answer is ${contentType || "text"}: ${JSON.stringify(nonJson)}`;
+}
+
+function verifyText(expect, { text, contentType }) {
+    if (expect.contentType !== undefined && mediaType(expect.contentType) !== contentType) {
+        return `Expected content type ${mediaType(expect.contentType)}, got ${contentType || "none"}.`;
+    }
+    const missing = (expect.textHas ?? []).find((part) => !text.includes(part));
+    return missing === undefined ? null
+        : `Expected the answer's text to have ${JSON.stringify(missing)}, but it is ${JSON.stringify(text.slice(0, 160))}.`;
+}
+
+function verify(expect, status, answer) {
     if (status !== expect.status) {
         return `Expected HTTP ${expect.status}, got ${status}.`;
     }
+    return verifyText(expect, answer) ?? notJson(expect, answer) ?? verifyJson(expect, answer.json);
+}
+
+function verifyJson(expect, body) {
     const missing = missingKey(expect.bodyHas ?? [], body);
     if (missing !== null) {
         return missing;
@@ -148,6 +174,8 @@ async function runStep(step, baseUrl, captures, requestTimeoutMs) {
     const request = { method: step.method, path: step.path };
     const signal = AbortSignal.timeout(requestTimeoutMs);
     let response;
+    let text;
+    let contentType;
     try {
         request.path = expandRepeats(step.path).replaceAll(PLACEHOLDER, (_, name) => encodeURIComponent(String(getCapture(captures, name))));
         const url = new URL(request.path, baseUrl);
@@ -162,12 +190,14 @@ async function runStep(step, baseUrl, captures, requestTimeoutMs) {
         }
         try {
             const received = await fetch(url, options);
-            response = { status: received.status, ...parseResponse(await responseText(received)) };
+            text = await responseText(received);
+            contentType = mediaType(received.headers.get("content-type"));
+            response = { status: received.status, ...parseResponse(text) };
         } catch (error) {
             const detail = signal.aborted ? `Request timed out after ${requestTimeoutMs} ms.` : error.message;
             return { request, response: null, passed: false, detail, runnerError: true };
         }
-        const detail = verify(expandExpect(step.expect, captures), response.status, response.json);
+        const detail = verify(expandExpect(step.expect, captures), response.status, { ...response, text, contentType });
         if (detail !== null) {
             return { request, response, passed: false, assertionFailed: true, detail };
         }

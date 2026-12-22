@@ -119,6 +119,62 @@ test("bodyMatches allows extra object keys, requires equal array lengths and ord
     });
 });
 
+// An API that keeps names and lists them as CSV, or as whatever `list` makes of them.
+const csvOf = (names) => ["name,group", ...names.map((name) => `${name},back`), ""].join("\n");
+async function csvApi(t, list = (names) => csvOf(names.toSorted((a, b) => a.localeCompare(b))), type = "text/csv; charset=utf-8") {
+    const names = [];
+    const server = createServer(async (request, response) => {
+        if (request.method === "GET") return response.writeHead(200, { "content-type": type }).end(list(names));
+        names.push(JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString()).name);
+        return response.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ id: names.length, name: names.at(-1) }));
+    });
+    t.after(() => server.close());
+    await new Promise((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+    return `http://127.0.0.1:${server.address().port}`;
+}
+
+const csvCard = { title: "Download the exercises as CSV", acceptance_criteria: [{ id: "AC1", text: "GET /api/items.csv returns 200 with content type text/csv. The first line is name,group, then a line for each item in group back, ordered by name." }] };
+const addItem = (name) => ({ method: "POST", path: "/api/items", body: { name }, expect: { status: 201 }, capture: { added: "$.name" } });
+const csvCheck = check([addItem("Zulu"), addItem("Alpha"),
+    get("/api/items.csv", { status: 200, contentType: "text/csv", textHas: ["name,group\nAlpha,back\nZulu,back\n", "{{added}},back"] })]);
+
+test("textHas and contentType check a text answer, line order included", async (t) => {
+    assert.deepEqual(validateChecks([csvCheck], csvCard), { valid: true, errors: [] });
+    const passed = await runHttpCheck(csvCheck, await csvApi(t));
+    assert.equal(passed.passed, true, JSON.stringify(passed));
+
+    const cases = [
+        [await csvApi(t, csvOf), String.raw`Expected the answer's text to have "name,group\nAlpha,back\nZulu,back\n", but it is "name,group\nZulu,back\nAlpha,back\n".`],
+        [await csvApi(t, csvOf, "text/html"), "Expected content type text/csv, got text/html."],
+    ];
+    for (const [base, detail] of cases) {
+        const failed = await runHttpCheck(csvCheck, base);
+        assert.deepEqual([failed.passed, failed.steps.at(-1).assertionFailed, failed.steps.at(-1).detail], [false, true, detail]);
+    }
+});
+
+test("a JSON check on a text answer says what came back", async (t) => {
+    const base = await csvApi(t);
+    for (const expect of [{ bodyHas: ["name"] }, { bodyMatches: "name,group" }, { bodyEquals: {} }, { bodyArrayUniqueBy: "id" }]) {
+        const result = await runHttpCheck(check([get("/api/items.csv", { status: 200, ...expect })]), base);
+        assert.equal(result.steps[0].detail, String.raw`Expected a JSON body for ${Object.keys(expect)[0]}, but the answer is text/csv: "name,group\n"`);
+    }
+    const noKeys = await runHttpCheck(check([get("/api/items.csv", { status: 200, bodyHas: [] })]), base);
+    assert.equal(noKeys.passed, true);
+});
+
+test("a new plan can't read text with bodyMatches, or invent words or a content type for a text answer", () => {
+    const messages = (expect, card = csvCard) => validateChecks([check([addItem("Zulu"), get("/api/items.csv", { status: 200, ...expect })])], card).errors.map(({ message }) => message);
+    assert.deepEqual(messages({ bodyMatches: "name,group" }), ["AC1 step 2: bodyMatches reads only JSON. If the answer is plain text or CSV, list pieces of it in textHas instead."]);
+    assert.deepEqual(messages({ contentType: "text/plain" }), ['AC1 step 2: content type "text/plain" is not in the card; leave contentType out.']);
+    assert.deepEqual(messages({ textHas: ["Zulu,back,12,true\n", "- Zulu: 3 item\n"] }), []);
+    assert.match(messages({ textHas: ["{\"error\":\"Name is first\"}"] })[0], /^AC1 step 2: "(?:error|Name is first)" is not in the card/u);
+    assert.match(messages({ textHas: ["name is first"] })[0], /^AC1 step 2: "name is first" is not in the card/u);
+    assert.deepEqual(messages({ textHas: ["Zulu,shoulders\n"] }), ['AC1 step 2: "shoulders" is not in the card or an earlier step; assert status and key names instead, or only text the card states.']);
+    assert.deepEqual(messages({ textHas: ["{{missing}},back"] }), ["AC1 step 2: {{missing}} was not captured by an earlier step."]);
+    assert.equal(validateRunnableChecks([check([get("/api/items.csv", { status: 200, bodyMatches: "name,group" })])]).valid, true);
+});
+
 test("fills earlier captures into bodyMatches and bodyEquals placeholders, keeping numbers inside arrays of objects", async () => {
     const steps = [
         createTodo({ title: "Review plan", projectId: 1 }, projectCapture),
@@ -353,9 +409,9 @@ test("grounds nested HTTP string assertions in the card or earlier request bodie
 
     const value = "invented message";
     const rejection = `AC1 step 1: "${value}" is not in the card or an earlier step; assert status and key names instead, or only text the card states.`;
-    const invented = { ...post, body: value, expect: { status: 200, bodyMatches: value, bodyEquals: { nested: [value] } } };
+    const invented = { ...post, body: value, expect: { status: 200, bodyMatches: [value], bodyEquals: { nested: [value] } } };
     assert.deepEqual(validateChecks([check([invented, { ...previous, body: value }])], card).errors, [
-        { path: "$[0].steps[0].expect.bodyMatches", message: rejection },
+        { path: "$[0].steps[0].expect.bodyMatches[0]", message: rejection },
         { path: "$[0].steps[0].expect.bodyEquals.nested[0]", message: rejection },
     ]);
     assert.equal(validateChecks([check([previous], "AC2"), check([step])], card).valid, false);
