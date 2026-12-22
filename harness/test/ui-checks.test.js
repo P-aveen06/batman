@@ -93,6 +93,20 @@ test("writes a repeat out in full in every UI step but keeps it short in the rep
     assert.deepEqual(values[3], ["Note for cc", "a".repeat(501)]);
 });
 
+test("when several controls contain the name, the one with exactly that name is used", async () => {
+    const several = (exact) => {
+        if (!exact) throw new Error("locator: Error: strict mode violation: resolved to 2 elements");
+    };
+    const { calls, launchBrowser } = fakeBrowser({ hooks: {
+        fill: (_label, _value, _options, exact) => several(exact),
+        click: (_role, { exact }) => several(exact),
+    } });
+    const [result] = await runChecks([ui([{ ...fill, label: "Hours" }, { ...click, name: "Edit Dune" }])], app, { launchBrowser });
+    assert.equal(result.passed, true, JSON.stringify(result));
+    assert.deepEqual(calls.filter(([name]) => name === "fill").map(([, , , , exact]) => exact), [undefined, "exact"]);
+    assert.deepEqual(calls.filter(([name]) => name === "click").map(([, , locator]) => locator), [{ name: "Edit Dune" }, { name: "Edit Dune", exact: true }]);
+});
+
 test("expectation timeouts reproduce but missing controls and failed navigation do not", async () => {
     for (const { step, hooks, assertion, detail } of [
         { step: expectText, hooks: { waitFor: fail("not visible") }, assertion: true, detail: /expectation timed out/u },

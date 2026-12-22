@@ -50,6 +50,17 @@ function checkNavigation(response) {
     }
 }
 
+// Playwright finds a control by part of its name, and refuses to choose when "Hours" also finds "Target hours".
+// Only then the whole name decides.
+async function onControl(act) {
+    try {
+        await act({});
+    } catch (error) {
+        if (!error.message.includes("strict mode violation")) throw error;
+        await act({ exact: true });
+    }
+}
+
 async function performStep(page, step, baseUrl) {
     switch (step.action) {
         case "goto": {
@@ -62,10 +73,10 @@ async function performStep(page, step, baseUrl) {
             break;
         }
         case "fill":
-            await page.getByLabel(expandRepeats(step.label)).fill(expandRepeats(step.value), ACTION);
+            await onControl((match) => page.getByLabel(expandRepeats(step.label), match).fill(expandRepeats(step.value), ACTION));
             break;
         case "click":
-            await page.getByRole(step.role, { name: expandRepeats(step.name) }).click(ACTION);
+            await onControl((match) => page.getByRole(step.role, { name: expandRepeats(step.name), ...match }).click(ACTION));
             break;
         case "expectText":
         case "expectNoText":

@@ -2,8 +2,8 @@ function fakePage(record) {
     return {
         async goto(url, options) { return record("goto", url, options); },
         async reload(options) { return record("reload", options); },
-        getByLabel(label) {
-            return { async fill(value, options) { record("fill", label, value, options); } };
+        getByLabel(label, { exact } = {}) {
+            return { async fill(value, options) { record("fill", label, value, options, ...(exact ? ["exact"] : [])); } };
         },
         getByRole(role, locator) {
             return { async click(options) { record("click", role, locator, options); } };
