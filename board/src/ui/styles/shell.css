@@ -234,7 +234,7 @@
 
 .health-banner {
     width: min(100% - 2 * var(--page-pad), var(--page-max) - 2 * var(--page-pad));
-    margin: 16px auto 0;
+    margin: 16px auto 12px;
     padding: 12px 16px;
     border-radius: var(--radius);
     background: var(--orange);

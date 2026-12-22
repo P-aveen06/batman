@@ -11,6 +11,10 @@ html, body {
 
 body { min-height: 100vh; }
 
+html { accent-color: var(--orange); }
+
+::selection { background: var(--orange); color: var(--ink); }
+
 h1, h2, h3 {
     font-family: var(--font-display);
     font-weight: 600;
@@ -199,6 +203,8 @@ button, .btn-primary, .btn-secondary {
 .chip-ok { background: var(--chip-ok-bg); color: var(--chip-ok-fg); }
 .chip-you { background: var(--chip-you-bg); color: var(--chip-you-fg); }
 .chip-pr { background: var(--chip-pr-bg); color: var(--chip-pr-fg); box-shadow: inset 0 0 0 1px var(--ink); }
+
+.table .chip { white-space: nowrap; overflow-wrap: normal; }
 
 .error-message {
     margin: 0;

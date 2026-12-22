@@ -110,6 +110,10 @@
     background: var(--card);
 }
 
+:where(.new-module) .options-panel + .options-panel {
+    margin-top: 12px;
+}
+
 :where(.new-module) .options-title {
     font-weight: 600;
 }
@@ -180,6 +184,16 @@
 :where(.new-module) .subtask-add {
     border-style: dashed;
     border-color: var(--line-strong);
+}
+
+:where(.new-module) .subtask-add:focus-within {
+    border-style: solid;
+    border-color: var(--ink);
+    outline: 1px solid var(--ink);
+}
+
+:where(.new-module) .subtask-quick-input:focus-visible {
+    outline: none;
 }
 
 :where(.new-module) .subtask-number {
