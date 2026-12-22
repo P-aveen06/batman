@@ -1,7 +1,7 @@
 import {
     agent, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaStructuredOutputError,
 } from "@future-agi/omega-core";
-import { data, failureReason, sharedToolBudget, telemetry } from "../lib/agent-run.js";
+import { agentTrace, data, failureReason, sharedToolBudget, telemetry } from "../lib/agent-run.js";
 import { renderBrief } from "../lib/brief.js";
 import { acceptanceChecksSchema, arraySchema, objectSchema, text, validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
 import { runSelfCheck } from "../lib/checks/self-check.js";
@@ -137,7 +137,7 @@ function setupPlanner({ provider, repoDir, limits, observe }) {
         ...(provider.capabilities?.temperature?.value === "yes" ? { temperature: 0 } : {}),
     });
     return createOmega({
-        agents: [planner], providers: [boundedProvider], trace: observe.trace, spendBudget,
+        agents: [planner], providers: [boundedProvider], trace: agentTrace(observe.trace), spendBudget,
         maxTurns: limits.maxTurns, maxModelCalls: limits.maxTurns, onModelCallLimit: "finish",
     });
 }

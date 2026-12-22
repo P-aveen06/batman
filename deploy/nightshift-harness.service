@@ -13,6 +13,7 @@ EnvironmentFile=/etc/nightshift/github.env
 EnvironmentFile=/etc/nightshift/sonar.env
 EnvironmentFile=/etc/nightshift/harness.env
 Environment=HARNESS_DATA_DIR=/var/lib/nightshift
+Environment=OMEGA_TRACE_FILE=/var/lib/nightshift/state/logs/omega-trace.json
 Environment=TIRION_RUN_AS=tirion
 Environment=TIRION_BIN=/usr/local/bin/tirion
 Environment=NODE_ENV=production

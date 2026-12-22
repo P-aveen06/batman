@@ -1,9 +1,18 @@
-import { agent, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaSpendBudgetExceededError } from "@future-agi/omega-core";
+import { agent, CompositeTraceSink, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaSpendBudgetExceededError, resolveDefaultTraceSink } from "@future-agi/omega-core";
 import { jsonBytes, TOOL_BUDGET_ERROR } from "../tools/budget.js";
 import { createOpenCodeProvider, readModelConfig } from "./model.js";
 
 export function data(label, value) {
     return `<${label}_data>\n${JSON.stringify(value).replaceAll("<", "\\u003c")}\n</${label}_data>`;
+}
+
+// Omega's native trace file (OMEGA_TRACE_FILE) is only used by its default sink, and passing our own
+// trace hook overrides that default. When the variable is set, record to both so one JSON file holds
+// every agent's events; otherwise keep the observer alone so no extra in-memory sink is added.
+export function agentTrace(observeTrace) {
+    const file = process.env.OMEGA_TRACE_FILE;
+    if (!file) return observeTrace;
+    return new CompositeTraceSink([observeTrace, resolveDefaultTraceSink()]);
 }
 
 export const cacheHitRatio = (usage) => usage?.inputTokens ? (usage.cacheReadInputTokens ?? 0) / usage.inputTokens : null;
@@ -140,7 +149,7 @@ export async function runReport({ identity, instructions, input, output, tools, 
             ...(provider.capabilities?.temperature?.value === "yes" ? { temperature: limits.temperature } : {}),
         });
         const app = createOmega({
-            agents: [spec], providers: [bounded], trace: observe.trace, spendBudget,
+            agents: [spec], providers: [bounded], trace: agentTrace(observe.trace), spendBudget,
             maxTurns: limits.maxTurns, maxModelCalls: limits.maxTurns, onModelCallLimit: "finish",
         });
         const result = await app.runJson(input, {

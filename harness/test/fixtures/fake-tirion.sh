@@ -37,14 +37,18 @@ if [ "$mode" = sleep ]; then
     exit 0
 fi
 
-printf 'fake Tirion stdout\n'
+# stdout is a JSONL event stream, as `tirion --format jsonl` writes it. The result itself is only in the result file.
+printf '{"type":"stream_header","format":"jsonl","session_id":"%s"}\n' "$alias"
+printf 'fake Tirion plain line that is not JSON\n'
+printf '%s\n' '{"type":"tool_call_started","tool":"fixture","message":"fake Tirion started"}'
+printf '%s\n' '["not","an","event","object"]'
 printf 'fake Tirion stderr\n' >&2
 if [ "${FAKE_TIRION_EMIT_SECRETS:-0}" = 1 ]; then
-    printf 'stdout fake-token-harness-42 fake-token-sonar-42\n'
+    printf '%s\n' '{"type":"tool_call_started","tool":"fixture","message":"stdout fake-token-harness-42 fake-token-sonar-42"}'
     printf 'stderr fake-token-github-42 fake-token-env-42 Authorization: Bearer dummy-value\n' >&2
 fi
-printf 'env=%s,%s,%s,%s,%s,%s\n' "${HARNESS_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${SONAR_TOKEN-unset}" \
-    "${OPENCODE_API_KEY-unset}" "${GH_TOKEN-unset}" "${NIGHTSHIFT_GIT_TOKEN-unset}"
+printf '{"type":"tool_call_started","tool":"fixture","message":"env=%s,%s,%s,%s,%s,%s"}\n' "${HARNESS_TOKEN-unset}" \
+    "${GITHUB_TOKEN-unset}" "${SONAR_TOKEN-unset}" "${OPENCODE_API_KEY-unset}" "${GH_TOKEN-unset}" "${NIGHTSHIFT_GIT_TOKEN-unset}"
 
 classification=success
 status=completed
@@ -77,4 +81,6 @@ cat > "$result" <<EOF
     "provider_requests": [{}, {}]
 }
 EOF
+printf '{"type":"completed","status":"%s","exit_classification":"%s"}\n' "$status" "$classification"
+printf '{"type":"run_outcome","exit_code":%s,"exit_classification":"%s"}\n' "$exit_code" "$classification"
 exit "$exit_code"

@@ -133,6 +133,61 @@ test("runs Tirion with stdin, parses usage, and persists only redacted diagnosti
     });
 });
 
+test("tirion.jsonl records start, each parsed stdout event and finish in order, with secrets scrubbed", async (t) => {
+    const { options } = setup(t);
+    setEnv(t, "FAKE_TIRION_EMIT_SECRETS", "1");
+    const run = await runTirion({ ...options, card: 42, job: "build", attempt: 2, step: "03-run-tirion" });
+    assert.equal(run.ok, true);
+    const file = join(options.config.dataDir, "state", "logs", "tirion.jsonl");
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    const raw = readFileSync(file, "utf8");
+    assert.doesNotMatch(raw, /fake-token|dummy-value/u);
+    const lines = raw.trim().split("\n").map((line) => JSON.parse(line));
+    // Six stdout lines are JSON objects (the plain line and the array are counted as unparsed).
+    assert.deepEqual(lines.map(({ event }) => event), [
+        "tirion_started", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_event", "tirion_finished",
+    ]);
+    for (const line of lines) {
+        assert.ok(Number.isFinite(Date.parse(line.ts)));
+        assert.equal(line.card, 42);
+        assert.equal(line.job, "build");
+        assert.equal(line.attempt, 2);
+        assert.equal(line.step, "03-run-tirion");
+        assert.equal(line.session_alias, "thread-1");
+    }
+    const [started, header, , secretEvent, envEvent, , , finished] = lines;
+    assert.deepEqual([started.model, started.reasoning], ["test-model", "low"]);
+    assert.equal(header.data.type, "stream_header");
+    assert.equal(secretEvent.data.message, "stdout [redacted] [redacted]");
+    assert.equal(envEvent.data.message, "env=unset,unset,unset,unset,unset,unset");
+    assert.equal(finished.exit_code, 0);
+    assert.equal(finished.exit_classification, "success");
+    assert.equal(finished.final_text, "Fake Tirion finished");
+    assert.deepEqual(finished.tokens, { in: 30, out: 8 });
+    assert.equal(finished.unparsed_lines, 2);
+    assert.ok(Number.isFinite(finished.duration_ms));
+});
+
+test("tirion.jsonl still finishes a failed run and a log write failure never fails the run", async (t) => {
+    const { options } = setup(t);
+    setEnv(t, "FAKE_TIRION_MODE", "fail");
+    const run = await runTirion({ ...options, card: 7, job: "build", attempt: 1, step: "03-run-tirion" });
+    assert.equal(run.ok, false);
+    const file = join(options.config.dataDir, "state", "logs", "tirion.jsonl");
+    const lines = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual([lines[0].event, lines.at(-1).event], ["tirion_started", "tirion_finished"]);
+    assert.equal(lines.at(-1).exit_code, 1);
+    assert.equal(lines.at(-1).exit_classification, "incomplete");
+
+    // A file where the logs directory must go makes every tirion.jsonl write fail; the run must still complete.
+    const stateDir = join(options.config.dataDir, "state");
+    rmSync(stateDir, { recursive: true, force: true });
+    writeFileSync(stateDir, "not a directory");
+    const again = await runTirion({ ...options, card: 7, job: "build", attempt: 1, step: "03-run-tirion" });
+    assert.equal(again.ok, false);
+    assert.equal(again.exitClassification, "incomplete");
+});
+
 test("sets the Tirion npm cache and keeps credentials out of its environment", async (t) => {
     const { options } = setup(t);
     const secrets = ["OPENCODE_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN", "HARNESS_TOKEN", "MY_EXTRA_SECRET"];
@@ -201,7 +256,7 @@ test("builds sudo argv without invoking sudo and rejects unsafe aliases", async 
         args: [
             "-n", "-u", "other-user", "-H", config.tirion.bin, "-C", workspace, "--mode", "build", "--access", "workspace",
             "--build-provider-profile", "test-provider", "--build-base-model", "test-model", "--reasoning-effort", "low",
-            "--prompt-permission-mode", "fail-on-ask", "--session-id", "thread-1", "--format", "result-json",
+            "--prompt-permission-mode", "fail-on-ask", "--session-id", "thread-1", "--format", "jsonl",
             "--result-file", resultFile, "--timeout", "12", "-q", "-p", "-",
         ],
     });

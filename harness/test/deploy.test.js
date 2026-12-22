@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -25,6 +25,7 @@ test("the systemd unit runs the harness with the required environment and lifecy
         "User=paveenkumar",
         "Group=nightshift",
         "Environment=HARNESS_DATA_DIR=/var/lib/nightshift",
+        "Environment=OMEGA_TRACE_FILE=/var/lib/nightshift/state/logs/omega-trace.json",
         "Environment=TIRION_RUN_AS=tirion",
         "Environment=TIRION_BIN=/usr/local/bin/tirion",
         "UMask=0007",
@@ -39,6 +40,7 @@ test("the systemd unit runs the harness with the required environment and lifecy
     const writePaths = unit.filter((line) => line.startsWith("ReadWritePaths="))
         .flatMap((line) => line.slice("ReadWritePaths=".length).split(/\s+/u));
     assert.ok(writePaths.includes("/var/lib/nightshift"));
+    assert.ok(unit.includes("ProtectSystem=full"));
     assert.ok(writePaths.includes("/home/tirion"));
 });
 
@@ -76,4 +78,15 @@ test("deployment keeps environment files private to root", () => {
     const readme = readDeploy("README.md");
     assert.doesNotMatch(readme, /root:nightshift[^\r\n]*env|env[^\r\n]*root:nightshift/iu);
     assert.match(readme, /\b0600\b/u);
+});
+
+test("pull-logs.sh is an executable strict script that downloads all four log sources", async () => {
+    const path = fileURLToPath(new URL("pull-logs.sh", deployDir));
+    assert.ok((statSync(path).mode & 0o111) !== 0, "pull-logs.sh must be executable");
+    const script = readDeploy("pull-logs.sh");
+    assert.match(script, /^#!\/usr\/bin\/env bash\r?\n(?:#[^\r\n]*\r?\n)*set -euo pipefail\r?\n/u);
+    for (const source of ["logs/omega-trace.json", "logs/tirion.jsonl", "run-log.jsonl", "journal"]) {
+        assert.ok(script.includes(source), `pull-logs.sh must mention ${source}`);
+    }
+    await exec("bash", ["-n", path]);
 });

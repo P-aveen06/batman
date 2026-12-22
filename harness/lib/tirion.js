@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { appEnv, environmentSecrets, safeError, safeText, subprocessEnv } from "./config.js";
 
@@ -18,7 +18,7 @@ export function tirionArgv({ workspace, resultFile, alias, config }) {
     const args = [
         "-C", workspace, "--mode", "build", "--access", "workspace",
         "--build-provider-profile", profile, "--build-base-model", model, "--reasoning-effort", reasoning,
-        "--prompt-permission-mode", "fail-on-ask", "--session-id", alias, "--format", "result-json",
+        "--prompt-permission-mode", "fail-on-ask", "--session-id", alias, "--format", "jsonl",
         "--result-file", resultFile, "--timeout", String(timeoutSeconds), "-q", "-p", "-",
     ];
     return runAs ? { command: "sudo", args: ["-n", "-u", runAs, "-H", bin, ...args] } : { command: bin, args };
@@ -219,10 +219,11 @@ function missingResultReason(exit, signal) {
     return "missing_or_invalid_result";
 }
 
-async function collectRun({ workspace, briefText, resultFile, signal, log, config }, argv, clean, redactions) {
+async function collectRun({ workspace, briefText, resultFile, signal, log, config, card, job, attempt, step, alias }, argv, clean, redactions) {
     if (signal?.aborted) return { reason: "aborted_before_spawn" };
     let exit;
     let result;
+    let stdout;
     try {
         if ([argv.command, ...argv.args].some((value) => clean(value) !== value)) {
             throw new Error("Credentials are not permitted in Tirion arguments");
@@ -234,6 +235,10 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         const stdoutFile = `${resultFile}.stdout.log`;
         const stderrFile = `${resultFile}.stderr.log`;
         for (const file of [resultFile, stdoutFile, stderrFile]) unlinkIfPresent(file);
+        const scope = { card, job, attempt, step, session_alias: alias };
+        writeTirionLog(config.dataDir, {
+            event: "tirion_started", ...scope, model: clean(config.tirion.model), reasoning: clean(config.tirion.reasoning),
+        }, clean);
         const run = await launch({ ...argv, marker: pgidFile(workspace), briefText: clean(briefText), signal, env: appEnv(config.dataDir) });
         exit = run.exit;
         try {
@@ -241,11 +246,12 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         } catch {
             // Do not forward parser or native I/O errors that can contain raw output.
         }
-        writeFileSync(stdoutFile, clean(run.stdout()), { flag: "wx", mode: 0o600 });
+        stdout = run.stdout();
+        writeFileSync(stdoutFile, clean(stdout), { flag: "wx", mode: 0o600 });
         writeFileSync(stderrFile, clean(run.stderr()), { flag: "wx", mode: 0o600 });
-        return { exit, result, reason: result ? undefined : missingResultReason(exit, signal) };
+        return { exit, result, stdout, reason: result ? undefined : missingResultReason(exit, signal) };
     } catch (error) {
-        return { exit, result, reason: safeError(error, redactions) };
+        return { exit, result, stdout, reason: safeError(error, redactions) };
     }
 }
 
@@ -255,17 +261,53 @@ export function tirionSessionTokens(session) {
     return Object.fromEntries(Object.entries(fields).filter(([, count]) => Number.isFinite(count)));
 }
 
+// Append-only Tirion event log (state/logs/tirion.jsonl). Errors are swallowed: a log failure must never fail a step.
+function writeTirionLog(dataDir, entry, clean) {
+    try {
+        const file = join(dataDir, "state", "logs", "tirion.jsonl");
+        // Scrub each string value and key, not the serialized line: a regex match inside JSON can swallow the closing quotes.
+        const line = JSON.stringify(scrubUsage({ ts: new Date().toISOString(), ...entry }, clean));
+        mkdirSync(dirname(file), { recursive: true });
+        const fd = openSync(file, "a", 0o600);
+        try {
+            writeFileSync(fd, `${line}\n`);
+            fsyncSync(fd);
+        } finally {
+            closeSync(fd);
+        }
+    } catch {
+        // Intentionally ignored: see above.
+    }
+}
+
+// stdout is a JSONL event stream. Lines are parsed raw and their strings scrubbed by writeTirionLog; non-object lines are counted.
+export function parseTirionEvents(stdout) {
+    const events = [];
+    let unparsed = 0;
+    for (const raw of (stdout ?? "").split(/\r?\n/u)) {
+        if (!raw.trim()) continue;
+        try {
+            const value = JSON.parse(raw);
+            if (value && typeof value === "object" && !Array.isArray(value)) events.push(value);
+            else unparsed += 1;
+        } catch {
+            unparsed += 1;
+        }
+    }
+    return { events, unparsed };
+}
+
 export async function runTirion(input) {
-    const { config, log, signal } = input;
+    const { config, log, signal, card, job, attempt, step } = input;
     const started = performance.now();
     const argv = tirionArgv(input);
     const secrets = [config.token, config.githubToken, config.sonar?.token, ...environmentSecrets()]
         .filter((value) => typeof value === "string" && value.length > 0);
-    // stdout can be result-json, with secrets escaped as part of JSON strings.
+    // stdout is JSONL; secrets may appear escaped inside its JSON strings.
     const redactions = [...new Set(secrets.flatMap((text) => [text, JSON.stringify(text).slice(1, -1)]))]
         .sort((a, b) => b.length - a.length);
     const clean = (value) => typeof value === "string" ? safeText(value, redactions) : null;
-    const { exit, result, reason } = await collectRun(input, argv, clean, redactions);
+    const { exit, result, stdout, reason } = await collectRun(input, argv, clean, redactions);
     const rawClassification = result?.exit_classification;
     const exitClassification = clean(rawClassification);
     const ok = exit?.code === 0 && rawClassification === "success";
@@ -275,6 +317,14 @@ export async function runTirion(input) {
     };
     const tokens = tirionSessionTokens(usage.session);
     const duration_ms = Math.round(performance.now() - started);
+    const scope = { card, job, attempt, step, session_alias: clean(input.alias) };
+    const { events, unparsed } = parseTirionEvents(stdout);
+    for (const data of events) writeTirionLog(config.dataDir, { event: "tirion_event", ...scope, data }, clean);
+    const finalText = clean(result?.final_text) ?? "";
+    writeTirionLog(config.dataDir, {
+        event: "tirion_finished", ...scope, duration_ms, exit_code: exit?.code ?? null, exit_classification: exitClassification,
+        tokens, final_text: finalText.slice(0, 2000), unparsed_lines: unparsed,
+    }, clean);
     try {
         log?.[ok ? "info" : "warn"]("tirion_run", {
             duration_ms, tokens: Object.keys(tokens).length ? tokens : undefined, model: clean(config.tirion.model),
@@ -288,5 +338,5 @@ export async function runTirion(input) {
     } catch {
         throw new Error("Unable to write Tirion run log");
     }
-    return { ok, seconds: duration_ms / 1_000, finalText: clean(result?.final_text) ?? "", usage, exitClassification };
+    return { ok, seconds: duration_ms / 1_000, finalText, usage, exitClassification };
 }

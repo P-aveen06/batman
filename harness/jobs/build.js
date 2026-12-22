@@ -107,7 +107,10 @@ async function implement(run, config, stepId, startCommit, briefText, message) {
     leaseSignal?.throwIfAborted();
     const resultFile = join(workspace, ".nightshift", `${threadId}-${stepId}.json`);
     const alias = `nightshift-${randomUUID()}`;
-    const result = await runTirion({ workspace, briefText: `${briefText}\n\n${ENVIRONMENT}`, resultFile, alias, signal: leaseSignal, config, log });
+    const result = await runTirion({
+        workspace, briefText: `${briefText}\n\n${ENVIRONMENT}`, resultFile, alias, signal: leaseSignal, config, log,
+        card: run.card, job: run.job, attempt: run.attempt, step: stepId,
+    });
     const tokens = tirionSessionTokens(result.usage.session);
     addTokens(run.usage, tokens);
     if (!result.ok) throw new Error(`Tirion did not complete successfully (${result.exitClassification ?? "no result"})`);

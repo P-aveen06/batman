@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { cacheHitRatio, data, reportLimits, sharedToolBudget, telemetry } from "../lib/agent-run.js";
+import { agentTrace, cacheHitRatio, data, reportLimits, sharedToolBudget, telemetry } from "../lib/agent-run.js";
 import { captureEvents } from "./fixtures/report-agent.js";
 
 const limits = { maxTurns: 3, maxToolCalls: 1 };
@@ -37,4 +40,28 @@ test("shared data blocks and budgets preserve boundaries and account for empty u
     assert.equal(cacheHitRatio({ inputTokens: 100 }), 0);
     assert.equal(cacheHitRatio(), null);
     assert.throws(() => reportLimits(8000, { maxRepairs: -1 }), /maxRepairs/u);
+});
+
+test("agentTrace adds Omega's file sink only when OMEGA_TRACE_FILE is set", async (t) => {
+    const previous = process.env.OMEGA_TRACE_FILE;
+    t.after(() => {
+        if (previous === undefined) delete process.env.OMEGA_TRACE_FILE;
+        else process.env.OMEGA_TRACE_FILE = previous;
+    });
+    const dir = mkdtempSync(join(tmpdir(), "nightshift-agent-trace-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const hooked = [];
+    const hook = { record: (event) => { hooked.push(event); } };
+
+    delete process.env.OMEGA_TRACE_FILE;
+    assert.equal(agentTrace(hook), hook);
+
+    const file = join(dir, "logs", "omega-trace.json");
+    process.env.OMEGA_TRACE_FILE = file;
+    const trace = agentTrace(hook);
+    assert.notEqual(trace, hook);
+    const event = { traceId: "trace-1", kind: "model.requested", data: { turn: 1 } };
+    await trace.record(event);
+    assert.deepEqual(hooked, [event]);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [event]);
 });

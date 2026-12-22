@@ -55,16 +55,26 @@ Under `/var/lib/nightshift`:
 - `workspaces/card-<id>/`: per-card working checkout; `.nightshift/` within it holds Tirion results and harness diagnostics.
 - `npm-cache/` and `npm-cache/_logs/`: setgid mode `2770`; app commands run by both the harness and Tirion use these instead of a home-directory npm cache.
 
-## Download logs to your Mac
+## Logs
 
-Replace `<zone>`, `<vm>`, and `<id>` before running these commands on your Mac:
+Four log sources hold the run history. Under `/var/lib/nightshift/state/`:
+
+- `logs/omega-trace.json`: Omega's native trace for all four Omega agents (planner, builder, gatekeeper, and shipper), written by Omega's file sink through `OMEGA_TRACE_FILE`. It is a JSON array of trace events. It has no card IDs and no step names, so use it for model and tool activity per agent, not for card history.
+- `logs/tirion.jsonl`: every Tirion event, one JSON object per line. Each line has `event` (`tirion_started`, `tirion_event`, or `tirion_finished`) and a `card`, `job`, `attempt`, `step`, and `session_alias` tag. `tirion_event` carries Tirion's own JSONL stream as `data`. `tirion_finished` has the duration, exit code, classification, tokens, the first 2000 characters of the final text, and `unparsed_lines`, the number of Tirion stdout lines that were not JSON objects.
+- `run-log.jsonl`: the harness event log. It has `step_started`, `step_succeeded`, and `step_failed` for each step, `paused`, `resumed`, and `hold_requested` for pause and resume, `claim` and `card_moved` for card lifecycle, and `ts` on every line for timing.
+- `journal/card-<id>.jsonl`: Omega's durable journal, one file per card, with the step records Omega uses to resume a card after a restart.
+
+Omega's file sink keeps every event in memory and appends it to `omega-trace.json`. The in-memory copy is cleared only when the service restarts, so a long-running service keeps growing in memory. Restart the service to reset it, and rotate the file with `logrotate` if it grows too large.
+
+To download all four to your Mac, run this from the repository root. It needs `gcloud` and sudo access on the VM:
 
 ```sh
-gcloud compute scp --recurse --zone <zone> <vm>:/var/lib/nightshift/state ./nightshift-state-$(date +%F)
-gcloud compute scp --recurse --zone <zone> <vm>:/var/lib/nightshift/workspaces/card-<id> ./nightshift-card-<id>-$(date +%F)
+deploy/pull-logs.sh
 ```
 
-If your SSH user cannot read the files, use `sudo` on the VM to copy only the needed files to a private temporary directory readable by that user. Download from there and remove the temporary copy afterward. Do not stage the environment files or loosen live state permissions for a download.
+The script defaults to the VM `nightshift-test` in zone `us-central1-a`. Override them with `NIGHTSHIFT_VM` and `NIGHTSHIFT_ZONE`. It copies the files into `~/nightshift-logs/<UTC timestamp>/`, keeping the `state/` layout (for example `state/logs/omega-trace.json`). It skips any file that is missing on the VM and prints a warning. It uses a temporary directory and tarball on the VM, then removes them. Environment files are never copied.
+
+To download card workspaces, use `gcloud compute scp` on `/var/lib/nightshift/workspaces/card-<id>` with `--recurse`, and copy the files to a private temporary directory first if your SSH user cannot read them. Do not stage the environment files or loosen live state permissions for a download.
 
 ## Rollback
 
