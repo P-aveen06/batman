@@ -67,3 +67,19 @@ test("Omega feedback covers every failed constraint and no passing constraint", 
     assert.doesNotMatch(accepted.feedback, /Test suite/u);
     assert.equal((await decideValidation({ ...ok, checks: [{ passed: false, error: "Runner failed" }] })).verdict, "red");
 });
+
+test("each blocked verdict names the code the card shows, and green and red name none", async () => {
+    const cases = [
+        [{ ...ok, sonarReported: false }, "failed", "sonar_timeout"],
+        [{ ...failing, findingsResult: { findings: [], overflow: true } }, "needs_you", "too_many_findings"],
+        [{ ...failing, findingsResult: hotspot }, "needs_you", "security_review"],
+        [{ ...failing, fixBrief: human }, "needs_you", "question"],
+        [{ ...ok, checks: [{ result: "uncertain" }] }, "needs_you", "unsure_check"],
+        [failing, "red", undefined],
+        [ok, "green", undefined],
+    ];
+    for (const [input, verdict, code] of cases) {
+        const decision = await decideValidation(input);
+        assert.deepEqual([decision.verdict, decision.code], [verdict, code]);
+    }
+});

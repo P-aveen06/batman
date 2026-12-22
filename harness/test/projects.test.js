@@ -86,7 +86,7 @@ test("a file with a project on the env repo gives an old board's card that proje
     assert.equal(projects.configFor("alpha").projectIsBase, false);
 });
 
-test("without a projects file, only the env config exists, and any project id is unknown", () => {
+test("without a projects file, only the env config exists, and without a repo any project id is unknown", () => {
     const projects = readProjects(config, {});
     assert.equal(projects.ids, null);
     assert.equal(projects.configFor(null), config);

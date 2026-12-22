@@ -21,27 +21,28 @@ export async function decideValidation({ checks = [], testsPass, gate, findingsR
         command("No hotspot waiting", !hotspot, "A security hotspot is waiting for review"),
     ]);
     const feedback = acceptanceFeedback(acceptance);
-    const decision = (verdict, usesTry, reason) => ({
-        verdict, usesTry, reasons: reason === undefined ? [...acceptance.violations] : [reason], feedback,
+    // code names the blocker that a card with this verdict shows the person; red has none, because the card retries.
+    const decision = (verdict, usesTry, reason, code) => ({
+        verdict, usesTry, reasons: reason === undefined ? [...acceptance.violations] : [reason], feedback, code,
     });
     if (!reported) {
-        return decision("failed", false, "Sonar did not report an analysis");
+        return decision("failed", false, "Sonar did not report an analysis", "sonar_timeout");
     }
     if (acceptance.accepted) {
         return decision("green", false);
     }
     if (findingsResult?.overflow) {
-        return decision("needs_you", false, "more than 50 findings");
+        return decision("needs_you", false, "more than 50 findings", "too_many_findings");
     }
     if (hotspot) {
-        return decision("needs_you", false, "A security hotspot is waiting for review");
+        return decision("needs_you", false, "A security hotspot is waiting for review", "security_review");
     }
     if (fixBrief?.needsHuman?.length > 0) {
         const reasons = fixBrief.needsHuman.map(({ reason }) => reason?.trim()).filter(Boolean);
-        return { ...decision("needs_you", false), reasons: reasons.length ? reasons : ["The fix brief requires human input"] };
+        return { ...decision("needs_you", false, undefined, "question"), reasons: reasons.length ? reasons : ["The fix brief requires human input"] };
     }
     if (checks.some(({ result }) => result === "uncertain")) {
-        return decision("needs_you", false, "A review check was judged uncertain");
+        return decision("needs_you", false, "A review check was judged uncertain", "unsure_check");
     }
     return decision("red", true);
 }

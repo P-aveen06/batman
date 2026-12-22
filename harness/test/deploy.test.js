@@ -27,7 +27,7 @@ test("the systemd unit runs the harness with the required environment and lifecy
         "User=paveenkumar",
         "Group=nightshift",
         "Environment=HARNESS_DATA_DIR=/var/lib/nightshift",
-        "Environment=OMEGA_TRACE_FILE=/var/lib/nightshift/state/logs/omega-trace.json",
+        "Environment=OMEGA_TRACE_DIR=/var/lib/nightshift/state/logs/traces",
         "Environment=TIRION_RUN_AS=tirion",
         "Environment=TIRION_BIN=/usr/local/bin/tirion",
         "UMask=0007",
@@ -82,12 +82,12 @@ test("deployment keeps environment files private to root", () => {
     assert.match(readme, /\b0600\b/u);
 });
 
-test("pull-logs.sh is an executable strict script that downloads all four log sources", async () => {
+test("pull-logs.sh is an executable strict script that downloads all log sources, including the per-card traces", async () => {
     const path = fileURLToPath(new URL("pull-logs.sh", deployDir));
     assert.ok((statSync(path).mode & 0o111) !== 0, "pull-logs.sh must be executable");
     const script = readDeploy("pull-logs.sh");
     assert.match(script, /^#!\/usr\/bin\/env bash\r?\n(?:#[^\r\n]*\r?\n)*set -euo pipefail\r?\n/u);
-    for (const source of ["logs/omega-trace.json", "logs/tirion.jsonl", "run-log.jsonl", "journal"]) {
+    for (const source of ["logs/omega-trace.json", "logs/traces", "logs/tirion.jsonl", "run-log.jsonl", "journal"]) {
         assert.ok(script.includes(source), `pull-logs.sh must mention ${source}`);
     }
     await exec("bash", ["-n", path]);

@@ -38,16 +38,21 @@ copy_file() {
     fi
 }
 
+copy_dir() {
+    local rel=$1
+    if sudo test -d "$src/$rel"; then
+        mkdir -p "$work/state/$rel"
+        sudo cp -rp "$src/$rel/." "$work/state/$rel/"
+    else
+        echo "warning: missing on VM, skipped: state/$rel/" >&2
+    fi
+}
+
 copy_file logs/omega-trace.json
+copy_dir logs/traces
 copy_file logs/tirion.jsonl
 copy_file run-log.jsonl
-
-if sudo test -d "$src/journal"; then
-    mkdir -p "$work/state/journal"
-    sudo cp -rp "$src/journal/." "$work/state/journal/"
-else
-    echo "warning: missing on VM, skipped: state/journal/" >&2
-fi
+copy_dir journal
 
 sudo chown -R "$(id -u):$(id -g)" "$work"
 chmod -R u+rwX,go+rX "$work"

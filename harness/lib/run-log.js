@@ -8,7 +8,7 @@ export const RUN_EVENTS = Object.freeze([
     "harness_start", "recovery", "claim", "step_started", "step_succeeded", "step_failed", "step_replayed",
     "hold_requested", "paused", "resumed", "lease_lost", "card_moved", "limit_hit", "model_call", "tool_call",
     "tirion_run", "idle", "shutdown", "health_check_failed", "health_check_recovered", "workspace_cleanup",
-    "wait_started", "wait_ended",
+    "wait_started", "wait_ended", "disk_low", "disk_ok",
 ]);
 
 const LEVELS = new Set(["info", "warn", "error"]);

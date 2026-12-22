@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { entrypoint, ModelProviderHttpError } from "@future-agi/omega-core";
+import { BlockedError, blockerFor, cleanBlocker } from "../lib/blockers.js";
 import { jobStep, STEP_RETRY } from "../lib/job-step.js";
 import { withRunContext } from "../lib/run-context.js";
 
@@ -105,4 +106,14 @@ test("an error whose message holds a secret is replaced, and the replacement kee
     assert.equal(error.message.includes(secret), false);
     assert.deepEqual({ kind: error.failureKind, retryAfterMs: error.retryAfterMs, source: error.source },
         { kind: "transient", retryAfterMs: 5_000, source: "opencode" });
+});
+
+test("an error whose message holds a secret is replaced, and the replacement keeps the blocker that the error implied", async () => {
+    const { ctx, config } = fixture([secret]);
+    const step = jobStep("01-test", { ...config, stepRetry: { ...fast, maxAttempts: 1 } }, async () => {
+        throw new BlockedError("builder_failed", `Builder stopped with ${secret}`, "03-run-tirion");
+    });
+    const error = await invokeStep({ ctx, step }).catch((failure) => failure);
+    assert.equal(error.message.includes(secret), false);
+    assert.deepEqual(cleanBlocker(blockerFor(error), error.message, []), { code: "builder_failed", detail: error.message, step: "03-run-tirion" });
 });

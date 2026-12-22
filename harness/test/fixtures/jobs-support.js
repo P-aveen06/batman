@@ -104,6 +104,11 @@ function boardFixture(h) {
             h.card.acceptance_checks = checks;
         },
         async event(_id, _epoch, body) { h.events.set(body.idempotency_key, body); },
+        async session(id, epoch, body) {
+            assert.equal(id, h.card.id);
+            assert.equal(epoch, "test-lease");
+            h.sessions.push(body);
+        },
         async result(_id, _epoch, body) {
             h.results.push(body);
             if (body.branch) h.card.branch = body.branch;
@@ -116,7 +121,7 @@ export async function setupJobs(t, override = {}) {
     const previous = Object.fromEntries(secretNames.map((name) => [name, process.env[name]]));
     Object.assign(process.env, credentials);
     const h = { dir, remote: bareRemote(dir), agents: fakeAgents(), card: { id: 42, attempt: 1, title: "Fixture", acceptance_checks: [check], retry_limit: 3 },
-        acceptances: new Map(), events: new Map(), results: [], hold: false };
+        acceptances: new Map(), events: new Map(), results: [], sessions: [], hold: false };
     const state = createState(dir);
     const logFile = join(dir, "state", "run-log.jsonl");
     const log = createRunLog({ file: logFile, secrets });
@@ -259,7 +264,7 @@ function sonarReply(h, api, path) {
     }
     const responses = {
         component: {}, project_status: { projectStatus: { status: api.gate } },
-        "component_tree": { components: [] }, search: path.includes("issues") ? { issues: api.issues } : { hotspots: [] },
+        "component_tree": { components: [] }, search: path.includes("issues") ? { issues: api.issues } : { hotspots: api.hotspots },
     };
     return responses[kind] ?? {};
 }
@@ -287,7 +292,7 @@ async function apiRequest(h, api, req, res) {
 }
 
 export async function attachApis(t, h, options = {}) {
-    const api = { missing: false, gate: "OK", issues: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], merges: [],
+    const api = { missing: false, gate: "OK", issues: [], hotspots: [], opens: 0, updates: [], marks: 0, polls: 0, requests: [], merges: [],
         runs: [], jobs: [], logText: "", blobRequests: [], ...options };
     const server = createServer((req, res) => void apiRequest(h, api, req, res).catch((error) => {
         res.writeHead(error.status ?? 400, { "Content-Type": "application/json" }).end(JSON.stringify({ message: error.message }));

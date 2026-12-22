@@ -44,9 +44,17 @@ fi
 
 # stdout is a JSONL event stream, as `tirion --format jsonl` writes it. The result itself is only in the result file.
 printf '{"type":"stream_header","format":"jsonl","session_id":"%s"}\n' "$alias"
+if [ "$mode" = big-output ]; then
+    # Longer than the harness keeps, so its stdout is dropped and no event survives.
+    head -c 9000000 /dev/zero | tr '\0' x
+    printf '\n'
+fi
 printf 'fake Tirion plain line that is not JSON\n'
 printf '%s\n' '{"type":"tool_call_started","tool":"fixture","message":"fake Tirion started"}'
 printf '%s\n' '["not","an","event","object"]'
+for tool in ${FAKE_TIRION_TOOLS:-}; do
+    printf '{"type":"tool_call_completed","data":{"tool_name":"%s","status":"completed"}}\n' "$tool"
+done
 printf 'fake Tirion stderr\n' >&2
 if [ "${FAKE_TIRION_EMIT_SECRETS:-0}" = 1 ]; then
     printf '%s\n' '{"type":"tool_call_started","tool":"fixture","message":"stdout fake-token-harness-42 fake-token-sonar-42"}'
@@ -63,11 +71,16 @@ case "$mode" in
     fail|incomplete-zero) classification=incomplete; status=incomplete; [ "$mode" != fail ] || exit_code=1 ;;
     limit) classification=incomplete; status=incomplete; exit_code=1; stop_reason='"usage_limit"' ;;
     success-nonzero) exit_code=7 ;;
+    timed-out) classification=timed_out; status=timed_out; exit_code=124 ;;
     invalid) printf '{"bad":"fake-token-harness-42"' > "$result"; exit 0 ;;
     missing) exit 0 ;;
-    success) ;;
+    success|big-output) ;;
     *) exit 2 ;;
 esac
+
+# The cost is reported only when a test asks for it, so the usage of the other tests stays as it is.
+usd=
+if [ -n "${FAKE_TIRION_USD_MICROS:-}" ]; then usd=", \"estimated_usd_micros\": $FAKE_TIRION_USD_MICROS"; fi
 
 if [ "$classification" = success ] && [ "$exit_code" -eq 0 ]; then
     # Leave a normal workspace file for the caller to stage; the fixture never invokes Git.
@@ -83,7 +96,7 @@ cat > "$result" <<EOF
     "final_text": "Fake Tirion finished",
     "usage": {
         "turn": {"input_tokens": 14, "output_tokens": 4, "cached_input_tokens": 2, "reasoning_output_tokens": 1},
-        "session": {"input_tokens": 30, "output_tokens": 8}
+        "session": {"input_tokens": 30, "output_tokens": 8$usd}
     },
     "stop_reason": $stop_reason,
     "provider_requests": [{}, {}]

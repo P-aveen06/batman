@@ -15,6 +15,9 @@ export function runContext() {
     return run.ctx;
 }
 
+// The active run's context, or undefined outside a run.
+export const currentRunContext = () => runs.getStore()?.ctx;
+
 export function loggedStep(name, fn, options) {
     return task(name, async (...args) => {
         const ctx = runContext();

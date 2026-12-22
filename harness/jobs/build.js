@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { entrypoint } from "@future-agi/omega-core";
+import { entrypoint, getWorkflowContext } from "@future-agi/omega-core";
 import { runBuilder } from "../agents/builder.js";
 import { runPlanner } from "../agents/planner.js";
 import { addTokens, emptyTokens } from "../lib/agent-events.js";
 import { idempotencyKey } from "../lib/board-client.js";
+import { isTokenLimit } from "../lib/blockers.js";
 import { appEnv, readHarnessConfig } from "../lib/config.js";
 import { failureKind } from "../lib/failures.js";
 import { readPatches } from "../lib/git-range.js";
@@ -16,6 +17,7 @@ import { runWorkspaceChecks } from "../lib/job-checks.js";
 import { jobStep, tokenCount } from "../lib/job-step.js";
 import { createSecretScan } from "../lib/secret-scan.js";
 import { COMMAND_LIMITS_MS, CommandTimeoutError, runShell } from "../lib/run-shell.js";
+import { countFiles, endSession, sendSummaries, startSession } from "../lib/session-report.js";
 import { reapStaleTirion, runTirion, TirionFailedError, tirionSessionTokens } from "../lib/tirion.js";
 
 export const VERSION = 1;
@@ -87,13 +89,13 @@ async function planStep(run, card, planner, options) {
             const { result, tokens } = await run.callAgent("planner", planner, {
                 card, repoDir: run.workspace, attempt: card.attempt, previous, ...options,
             });
-            if (result.plan.needsHuman.value) return { failure: result.plan.needsHuman.reason || "Planner needs human input" };
+            if (result.plan.needsHuman.value) return { failure: result.plan.needsHuman.reason || "Planner needs human input", code: "question" };
             const acceptanceChecks = previous?.acceptanceChecks ?? result.acceptanceChecks;
             planned = { ...result, acceptanceChecks, plan: { ...result.plan, acceptanceChecks }, tokens };
         } catch (error) {
             // A provider outage or usage limit is for the step to wait out or retry, not a failed plan.
             if (failureKind(error) !== null) throw error;
-            return { failure: run.errorText(error) };
+            return { failure: run.errorText(error), code: isTokenLimit(error) ? "token_limit" : "other" };
         }
         run.save("plan", planned);
     } else {
@@ -106,24 +108,41 @@ async function planStep(run, card, planner, options) {
     return planned;
 }
 
-// One Tirion run from a clean reset, with a new alias so that it is a new session.
-async function tirionAttempt(run, config, stepId, startCommit, briefText) {
+// One Tirion run from a clean reset, with a new alias so that it is a new session. A run that completes is saved and
+// committed inside its session, and the tokens of the runs before it are added to its own.
+async function tirionAttempt(run, config, step, earlier) {
     const { workspace, threadId, leaseSignal, log } = run;
     leaseSignal?.throwIfAborted();
     reapStaleTirion(workspace, log);
-    await resetTo({ workspace, sha: startCommit });
+    await resetTo({ workspace, sha: step.startCommit });
     // Prepare may have been replayed, and the reset can change the lockfile.
     await installForBuild(run, config);
     leaseSignal?.throwIfAborted();
-    const resultFile = join(workspace, ".nightshift", `${threadId}-${stepId}.json`);
-    const alias = `nightshift-${randomUUID()}`;
-    const result = await runTirion({
-        workspace, briefText: `${briefText}\n\n${ENVIRONMENT}`, resultFile, alias, signal: leaseSignal, config, log,
-        card: run.card, job: run.job, attempt: run.attempt, step: stepId,
+    const resultFile = join(workspace, ".nightshift", `${threadId}-${step.stepId}.json`);
+    const session = await startSession(run, {
+        alias: `nightshift-${randomUUID()}`, purpose: step.stepId === STEPS[4] ? "fix" : "write", model: run.clean(config.tirion.model),
     });
-    const tokens = tirionSessionTokens(result.usage.session);
-    addTokens(run.usage, tokens);
-    return { result, tokens };
+    const outcome = {};
+    try {
+        outcome.tirion = await runTirion({
+            workspace, briefText: `${step.briefText}\n\n${ENVIRONMENT}`, resultFile, alias: session.session_id, signal: leaseSignal, config, log,
+            card: run.card, job: run.job, attempt: run.attempt, step: step.stepId,
+        });
+        const tokens = tirionSessionTokens(outcome.tirion.usage.session);
+        addTokens(run.usage, tokens);
+        if (!outcome.tirion.ok) {
+            outcome.failure = { failureKind: outcome.tirion.failure?.kind };
+            return { tirion: outcome.tirion, tokens };
+        }
+        leaseSignal?.throwIfAborted();
+        const summary = { finalText: outcome.tirion.finalText, tokens: sumTokens(earlier, tokens), session };
+        run.save(step.name, summary);
+        const stepCommit = await commitStep({ workspace, stepId: step.stepId, message: step.message });
+        if (stepCommit) outcome.filesChanged = await countFiles(workspace, stepCommit);
+        return { tirion: outcome.tirion, tokens, summary: { ...summary, headCommit: stepCommit ?? await headSha(workspace) } };
+    } finally {
+        await endSession(run, session, { ...outcome, aborted: getWorkflowContext()?.signal?.aborted });
+    }
 }
 
 // Both runs of an incomplete Tirion step count, in the log and in the step's summary.
@@ -143,26 +162,21 @@ async function implement(run, config, stepId, startCommit, briefText, message) {
         if (saved?.tokens) addTokens(run.usage, saved.tokens);
         return { ...saved, headCommit: previous };
     }
-    let { result, tokens } = await tirionAttempt(run, config, stepId, startCommit, briefText);
+    const step = { stepId, name, startCommit, briefText, message };
+    let attempt = await tirionAttempt(run, config, step, emptyTokens());
     // Tirion can stop before its work is done. One more run from a clean reset usually finishes it.
     // A run that hit a limit or an outage is not tried again at once: the same limit or outage would stop it again.
-    if (result.exitClassification === "incomplete" && !result.failure && !leaseSignal?.aborted) {
+    if (attempt.tirion.exitClassification === "incomplete" && !attempt.tirion.failure && !leaseSignal?.aborted) {
         log.warn("recovery", { details: { reason: "tirion_incomplete" } });
-        const second = await tirionAttempt(run, config, stepId, startCommit, briefText);
-        result = second.result;
-        tokens = sumTokens(tokens, second.tokens);
+        attempt = await tirionAttempt(run, config, step, attempt.tokens);
     }
-    if (!result.ok) {
-        const { failure } = result;
-        throw new TirionFailedError(`Tirion did not complete successfully (${result.exitClassification ?? "no result"})`, {
-            failureKind: failure?.kind ?? null, waitCode: failure?.code ?? null,
+    if (!attempt.summary) {
+        const { failure, exitClassification } = attempt.tirion;
+        throw new TirionFailedError(`Tirion did not complete successfully (${exitClassification ?? "no result"})`, {
+            failureKind: failure?.kind ?? null, waitCode: failure?.code ?? null, step: stepId,
         });
     }
-    leaseSignal?.throwIfAborted();
-    const summary = { finalText: result.finalText, tokens };
-    run.save(name, summary);
-    const headCommit = await commitStep({ workspace, stepId, message }) ?? await headSha(workspace);
-    return { ...summary, headCommit };
+    return attempt.summary;
 }
 
 async function checks(run, config, step, planned) {
@@ -211,8 +225,9 @@ async function writeRemarks(run, card, data, { builder, builderOptions, config, 
     if (blocking.length) {
         // Also drop the commits, so that a retry does not build on top of the secret.
         await resetTo({ workspace: run.workspace, sha: base });
-        return { outcome: "failed", remarks: blockedRemarks(blocking) };
+        return { outcome: "failed", remarks: blockedRemarks(blocking), blocker: { code: "security_review", step: STEPS[5] } };
     }
+    await sendSummaries(run, [built, fixed]);
     const { result, tokens } = await run.callAgent("builder", builder, {
         card, plan: planned.plan, repoDir: run.workspace,
         startCommit: prepared.startCommit, headCommit,
@@ -245,7 +260,7 @@ export function create({ journal, agents = {}, config = readHarnessConfig(), pro
     return entrypoint({ name: "build", journal }, async ({ card }) => {
         const prepared = await prepareStep(card);
         const planned = await plan(card);
-        if (planned.failure) return { outcome: "failed", remarks: planned.failure };
+        if (planned.failure) return { outcome: "failed", remarks: planned.failure, blocker: { code: planned.code, step: STEPS[1] } };
         const built = await implementStep(prepared, planned);
         const checked = await check(planned);
         const fixed = await fixStep(planned, built, checked);

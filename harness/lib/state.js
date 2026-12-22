@@ -67,7 +67,7 @@ function holderAlive(text, boot) {
     return isAlive(owner.pid);
 }
 
-function fileId(value) {
+export function fileId(value) {
     const id = String(value);
     if (!/^[\w.-]+$/u.test(id)) throw new Error("Invalid state file identifier");
     return id;

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ModelProviderHttpError } from "@future-agi/omega-core";
+import { ModelProviderHttpError, OmegaSpendBudgetExceededError } from "@future-agi/omega-core";
 import { runLoggedInstall, STEPS } from "../jobs/build.js";
 import { LeaseLostError } from "../lib/board-client.js";
 import { STEP_RETRY } from "../lib/job-step.js";
@@ -288,11 +288,13 @@ test("Planner needs-human and hard errors resolve as failed without launching Ti
     await h.dispatch("build");
     assert.equal(h.results[0].outcome, "failed");
     assert.equal(h.results[0].remarks, "Clarify requirements");
+    assert.deepEqual(h.results[0].blocker, { code: "question", detail: "Clarify requirements", step: STEPS[1] });
     h.card.attempt = 2;
     h.agents.runPlanner = async () => { throw new Error(`model down: ${fakeToken}`); };
     await h.dispatch("build");
     assert.equal(h.results[1].outcome, "failed");
     assert.equal(h.results[1].remarks, "model down: [redacted]");
+    assert.deepEqual(h.results[1].blocker, { code: "other", detail: "model down: [redacted]", step: STEPS[1] });
     assert.equal(h.acceptances.size, 0);
     assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));
 });
@@ -373,6 +375,7 @@ test("a GitHub token written by Tirion stops the build before the Builder, and t
     };
     await h.dispatch("build");
     assert.deepEqual([h.results[0].outcome, h.results[0].remarks], ["failed", blockedRemarks]);
+    assert.deepEqual(h.results[0].blocker, { code: "security_review", detail: blockedRemarks, step: STEPS[5] });
     assert.equal(builderCalls, 0);
     assert.equal(h.get("build", "remarks"), null);
     assert.equal(existsSync(join(h.workspace, "leak.js")), false);
@@ -512,6 +515,66 @@ test("a Planner outage is tried again by its step, and the build then finishes",
     assert.deepEqual(failed.map(({ step, details }) => [step, details.retry]), [["02-plan", true]]);
 });
 
+// Sets an environment variable that the fake Tirion reads, for one test.
+function setEnv(t, name, value) {
+    const previous = process.env[name];
+    t.after(() => {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+    });
+    process.env[name] = value;
+}
+
+const noActions = { read: 0, command: 0, edit: 0, other: 0 };
+
+test("a build reports its Tirion session: a start, an end after the commit, and the summary once the scan passed", async (t) => {
+    const h = await setupInstalledBuild(t);
+    setEnv(t, "FAKE_TIRION_USD_MICROS", "1250");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    assert.equal(h.sessions.length, 3);
+    const [start, end, summary] = h.sessions;
+    assert.match(start.session_id, /^nightshift-[\da-f-]{36}$/u);
+    const base = { session_id: start.session_id, attempt: 1, purpose: "write", model: h.config.tirion.model, started_at: start.started_at };
+    assert.deepEqual(start, base);
+    assert.deepEqual(end, {
+        ...base, ended_at: end.ended_at, result: "completed", tokens: { input: 30, output: 8 }, estimated_usd: 0.00125,
+        actions: noActions, files_changed: 1,
+    });
+    assert.deepEqual(summary, { ...base, summary: "Fake Tirion finished" });
+});
+
+test("a Tirion timeout ends its session as timed_out, and the build fails without a summary", async (t) => {
+    const h = await setupInstalledBuild(t);
+    setEnv(t, "FAKE_TIRION_MODE", "timed-out");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "failed");
+    assert.match(h.results[0].remarks, /timed_out/u);
+    assert.deepEqual(h.results[0].blocker, { code: "builder_failed", detail: h.results[0].remarks, step: STEPS[2] });
+    assert.equal(h.sessions.length, 2);
+    const [start, end] = h.sessions;
+    assert.deepEqual(end, {
+        session_id: start.session_id, attempt: 1, purpose: "write", model: h.config.tirion.model, started_at: start.started_at,
+        ended_at: end.ended_at, result: "timed_out", tokens: { input: 30, output: 8 }, actions: noActions,
+    });
+});
+
+test("a failed check gets a fix pass, which is reported as a session of its own", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.config.app = { ...h.config.app, testCmd: "node fixture.cjs test || { rm -rf node_modules; exit 1; }" };
+    const planner = h.agents.runPlanner;
+    h.agents.runPlanner = (input) => {
+        markTestsFail(h);
+        return planner(input);
+    };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    assert.deepEqual(h.sessions.map(({ purpose }) => purpose), ["write", "write", "fix", "fix", "write", "fix"]);
+    assert.equal(h.sessions[3].result, "completed");
+    assert.equal(h.sessions[3].files_changed, 1);
+    assert.equal(h.sessions[5].summary, "Fake Tirion finished");
+});
+
 test("a Tirion usage limit waits the card with its own code, and Tirion is not run again at once", async (t) => {
     const h = await setupInstalledBuild(t);
     tirionRuns(h, "FAKE_TIRION_MODE=limit");
@@ -554,4 +617,68 @@ test("a Tirion run that stops incomplete twice fails the card, and the failure i
     assert.equal(h.results[0].outcome, "failed");
     assert.match(h.results[0].remarks, /Tirion did not complete successfully \(incomplete\)/u);
     assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 2);
+});
+
+test("a Tirion run that stops incomplete, and the run after it that completes, are two sessions with their own tokens", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, "[ -f .nightshift/first-run ] || { touch .nightshift/first-run; FAKE_TIRION_MODE=fail; }");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    assert.equal(h.sessions.length, 5);
+    const [first, firstEnd, second, secondEnd] = h.sessions;
+    assert.notEqual(second.session_id, first.session_id);
+    assert.equal(firstEnd.result, "failed");
+    assert.equal("files_changed" in firstEnd, false);
+    assert.equal(secondEnd.result, "completed");
+    assert.equal(secondEnd.files_changed, 1);
+    assert.deepEqual([firstEnd.tokens, secondEnd.tokens], [{ input: 30, output: 8 }, { input: 30, output: 8 }]);
+});
+
+test("a Tirion usage limit ends its session as interrupted, and the card waits", async (t) => {
+    const h = await setupInstalledBuild(t);
+    setEnv(t, "FAKE_TIRION_MODE", "limit");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "waiting");
+    assert.equal(h.sessions.length, 2);
+    assert.equal(h.sessions[1].result, "interrupted");
+});
+
+test("a secret the scan finds keeps the summary unsent, and the session still ends as completed", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, `printf '%s\\n' '${github}' > leak.js`);
+    await h.dispatch("build");
+    assert.equal(h.results[0].remarks, blockedRemarks);
+    assert.equal(h.sessions.length, 2);
+    assert.equal(h.sessions[1].result, "completed");
+    assert.equal(h.sessions[1].files_changed, 2);
+    assert.equal("summary" in h.sessions[1], false);
+});
+
+test("a board error on a session report does not fail the build, and each failed report is one warning", async (t) => {
+    const h = await setupInstalledBuild(t);
+    h.board.session = async () => { throw new Error("Board HTTP 500"); };
+    await h.dispatch("build");
+    assert.deepEqual([h.results[0].outcome, h.results[0].remarks], ["done", "Builder review: [redacted]"]);
+    const warnings = h.entries().filter(({ event, details }) => event === "recovery" && details?.reason === "session_report_failed");
+    assert.deepEqual(warnings.map(({ level }) => level), ["warn", "warn", "warn"]);
+});
+
+test("a Tirion run whose stdout is dropped ends its session without action counts", async (t) => {
+    const h = await setupInstalledBuild(t);
+    setEnv(t, "FAKE_TIRION_MODE", "big-output");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "done");
+    assert.equal(h.sessions[1].result, "completed");
+    assert.equal("actions" in h.sessions[1], false);
+});
+
+test("a Planner that runs out of tokens stops the card as token_limit before Tirion runs", async (t) => {
+    const h = await setupJobs(t);
+    h.agents.runPlanner = async () => {
+        throw new OmegaSpendBudgetExceededError({ dimension: "tokens", reason: "Token budget exhausted" });
+    };
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "failed");
+    assert.deepEqual(h.results[0].blocker, { code: "token_limit", detail: h.results[0].remarks, step: STEPS[1] });
+    assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));
 });

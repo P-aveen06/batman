@@ -18,6 +18,7 @@ import { createHealthCheck } from "../lib/health.js";
 import { readProjects } from "../lib/projects.js";
 import { loggedStep, withRunContext } from "../lib/run-context.js";
 import { createRunLog } from "../lib/run-log.js";
+import { CommandTimeoutError } from "../lib/run-shell.js";
 import { createState, stepsFingerprint } from "../lib/state.js";
 import { UnstoppableProcessError } from "../lib/tirion.js";
 import { JOBS } from "./fixtures/fake-jobs.js";
@@ -1296,6 +1297,23 @@ test("outages wait 1, 2, 5, 10 and 15 minutes, and a sixth failure in a row fail
     assert.equal(h.state.readWait(), null, "the streak ends with the card");
 });
 
+test("a card that fails after its outage waits carries a blocker, with its remarks as the detail", async (t) => {
+    const clock = manualClock();
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two") throw networkError();
+    };
+    await h.dispatcher.runOnce();
+    for (const minutes of [1, 2, 5, 10, 15]) {
+        clock.advance(minutes * MINUTE);
+        h.fake.queued = true;
+        await h.dispatcher.runOnce();
+    }
+    const failed = [...h.fake.results.values()].at(-1);
+    assert.equal(failed.outcome, "failed");
+    assert.deepEqual(failed.blocker, { code: "other", detail: failed.remarks });
+});
+
 test("a result that could not be posted is posted again with its wait, and the wait starts only then", async (t) => {
     const clock = manualClock();
     const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
@@ -1310,4 +1328,180 @@ test("a result that could not be posted is posted again with its wait, and the w
     assert.equal([...h.fake.results.values()][0].outcome, "waiting");
     assert.equal(h.state.readWait().active, true);
     assert.equal(h.fake.statuses.at(-1).state, "waiting");
+});
+
+const GiB = 1024 ** 3;
+
+test("a short disk takes no card until a sweep of the finished workspaces frees enough space", async (t) => {
+    const h = await setup(t);
+    const stale = join(h.state.workspaceFor(7), "node_modules");
+    mkdirSync(stale, { recursive: true });
+    h.fake.tasks = { on_hold: [{ id: 7, run_status: "needs_you" }] };
+    const dispatcher = createDispatcher({ ...h, jobs: JOBS, checkHealth: async () => [], measureDisk: async () => existsSync(stale) ? GiB : 3 * GiB });
+
+    await dispatcher.runOnce();
+
+    assert.equal(existsSync(stale), false);
+    assert.equal(h.fake.claims, 1);
+    assert.equal(h.fake.results.size, 1);
+    const entries = h.logs();
+    assert.deepEqual(entries.filter(({ event }) => event.startsWith("disk_")).map(({ event, level }) => [event, level]), [
+        ["disk_low", "error"], ["disk_ok", "info"],
+    ]);
+    assert.equal(entries.find(({ event }) => event === "workspace_cleanup").details.reason, "disk_sweep");
+});
+
+test("a disk that stays short takes no card and is swept once, and claiming resumes when space returns", async (t) => {
+    const h = await setup(t);
+    let free = GiB;
+    const dispatcher = createDispatcher({ ...h, jobs: JOBS, checkHealth: async () => [], measureDisk: async () => free });
+    const sweeps = () => h.fake.calls.filter((call) => call === "GET /api/tasks").length;
+
+    await dispatcher.runOnce();
+    await dispatcher.runOnce();
+    assert.equal(h.fake.claims, 0);
+    assert.equal(sweeps(), 1);
+    assert.equal(h.logs().filter(({ event }) => event === "disk_low").length, 1);
+
+    free = 3 * GiB;
+    await dispatcher.runOnce();
+    assert.equal(h.fake.claims, 1);
+    assert.equal(sweeps(), 1);
+    assert.equal(h.logs().filter(({ event }) => event === "disk_ok").length, 1);
+});
+
+test("the board hears of a short disk and of its recovery at once, not at the next health interval", async (t) => {
+    const h = await setup(t);
+    let free = 3 * GiB;
+    // Only a disk change may end the monitor's wait: the hourly and five-minute timers never fire in this test.
+    const timers = { setInterval, clearInterval, clearTimeout, setTimeout(callback, ms) { return ms >= 60_000 ? {} : setTimeout(callback, ms); } };
+    const dispatcher = createDispatcher({ ...h, jobs: JOBS, checkHealth: async () => [], measureDisk: async () => free, timers });
+    const started = dispatcher.start();
+    try {
+        await until(() => h.fake.healthReports.length === 1);
+        assert.deepEqual(h.fake.healthReports, [{ healthy: true, failures: [] }]);
+
+        free = GiB;
+        await until(() => h.fake.healthReports.length === 2);
+        assert.deepEqual(h.fake.healthReports[1], { healthy: false, failures: [{ service: "disk", status: "low_space" }] });
+
+        free = 3 * GiB;
+        await until(() => h.fake.healthReports.length === 3);
+        assert.deepEqual(h.fake.healthReports[2], { healthy: true, failures: [] });
+    } finally {
+        await dispatcher.stop();
+        await started;
+    }
+});
+
+// The fake card's project, with the Sonar and GitHub settings that a gate report reads.
+const gateProject = {
+    ids: null,
+    configFor: () => ({
+        project: "alpha", repo: "owner/alpha", githubToken: "mock-gate-github", baseBranch: "main", integrationBranch: "agent/integration",
+        sonar: { token: "mock-gate-sonar", projectKey: "alpha-key", baseUrl: "https://sonar.example" },
+        sonarPoll: { intervalMs: 5, timeoutMs: 60_000 },
+    }),
+};
+
+// The gate reads never reach the network: the integration analysis waits until the reporter is shut down.
+function gateReads({ sonarFails = false } = {}) {
+    const reads = { sonar: 0, waits: [] };
+    return {
+        reads,
+        gateOptions: {
+            makeGitHub: () => ({ async findPull() { return { number: 8, head: { sha: "c".repeat(40) } }; } }),
+            makeSonar: () => {
+                reads.sonar += 1;
+                if (sonarFails) throw new Error("Sonar client broken");
+                return { async projectGate() { return { status: "OK", conditions: [] }; } };
+            },
+            waitFor: (options) => new Promise((_, reject) => {
+                reads.waits.push(options.pr);
+                options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+            }),
+        },
+    };
+}
+
+test("a shipped card is done before its gate report has any analysis, so the report never holds up the card", async (t) => {
+    const { reads, gateOptions } = gateReads();
+    const h = await setupJob(t, "ship", shipSteps, { projects: gateProject, gateOptions });
+    h.fake.resultTo = "in_pr";
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["done", "card-42:ship-1:result-1:done"]]);
+    assert.equal(reads.sonar, 1);
+    await until(() => reads.waits.length === 1);
+    await h.dispatcher.stop();
+});
+
+test("a build that is done starts no gate report", async (t) => {
+    const { reads, gateOptions } = gateReads();
+    const h = await setupJob(t, "build", shipSteps, { projects: gateProject, gateOptions });
+    await h.dispatcher.runOnce();
+    assert.equal(results(h).length, 1);
+    assert.equal(reads.sonar, 0);
+});
+
+test("a gate report that fails is logged as a warning, and the shipped card stays done", async (t) => {
+    const { gateOptions } = gateReads({ sonarFails: true });
+    const h = await setupJob(t, "ship", shipSteps, { projects: gateProject, gateOptions: { ...gateOptions, makeGitHub: () => { throw new Error("GitHub client broken"); } } });
+    h.fake.resultTo = "in_pr";
+    await h.dispatcher.runOnce();
+    assert.deepEqual(results(h), [["done", "card-42:ship-1:result-1:done"]]);
+    await until(() => h.logs().filter(({ details }) => details?.reason === "gate_report_failed").length === 2);
+});
+
+// A one-step job whose step returns what `produce` returns, or throws it, so a test can post any result shape.
+async function setupProducing(t, produce) {
+    const h = await setup(t);
+    h.fake.job = "probe";
+    const step = loggedStep("01-probe", produce);
+    const job = {
+        VERSION: "probe-v1", STEPS: ["01-probe"],
+        create({ journal }) {
+            return entrypoint({ name: "probe", journal }, () => step());
+        },
+    };
+    h.dispatcher = createDispatcher({ ...h, checkHealth: async () => [], jobs: { probe: job } });
+    return h;
+}
+
+test("a failed result without a blocker posts other, with its remarks as the detail", async (t) => {
+    const h = await setupProducing(t, async () => ({ outcome: "failed", remarks: "Boom" }));
+    await h.dispatcher.runOnce();
+    assert.deepEqual([...h.fake.results.values()].map(({ outcome, blocker }) => [outcome, blocker]),
+        [["failed", { code: "other", detail: "Boom" }]]);
+});
+
+test("a blocker posts its scrubbed detail, step and web links, and an unknown code posts other", async (t) => {
+    const blocker = { code: "made_up", detail: `Token ${token} leaked`, step: "05-probe",
+        links: [{ label: "Pull request", url: "https://github.example/pull/7" }, { label: "Script", url: "javascript:void(0)" }] };
+    const h = await setupProducing(t, async () => ({ outcome: "failed", remarks: "Stopped", blocker }));
+    await h.dispatcher.runOnce();
+    assert.deepEqual([...h.fake.results.values()].map((body) => body.blocker), [{
+        code: "other", detail: "Token [redacted] leaked", step: "05-probe",
+        links: [{ label: "Pull request", url: "https://github.example/pull/7" }],
+    }]);
+});
+
+test("a command that runs past its limit posts timed_out with its message", async (t) => {
+    const h = await setupProducing(t, async () => {
+        throw new CommandTimeoutError("Dependency install", 200);
+    });
+    await h.dispatcher.runOnce();
+    const message = "Dependency install was stopped after 200 ms";
+    assert.deepEqual([...h.fake.results.values()].map(({ outcome, remarks, blocker }) => [outcome, remarks, blocker]),
+        [["failed", message, { code: "timed_out", detail: message }]]);
+});
+
+test("a red result posts the Sonar gate it has, and posts none for an unknown or missing gate", async (t) => {
+    const failed = await setupProducing(t, async () => ({ outcome: "red", remarks: "Fix it", gate: "failed" }));
+    await failed.dispatcher.runOnce();
+    assert.deepEqual([...failed.fake.results.values()].map(({ outcome, gate }) => [outcome, gate]), [["red", "failed"]]);
+    for (const extra of [{ gate: "maybe" }, {}]) {
+        const none = await setupProducing(t, async () => ({ outcome: "red", remarks: "Fix it", ...extra }));
+        await none.dispatcher.runOnce();
+        assert.deepEqual([...none.fake.results.values()].map((body) => "gate" in body), [false]);
+    }
 });

@@ -437,3 +437,33 @@ test("a marker from another boot is removed without signalling the group it name
     assert.equal(kill.mock.calls.some(({ arguments: [pid] }) => pid === -child.pid), false);
     assert.equal(processRunning(child.pid), true);
 });
+
+test("runTirion returns its session, model and times, and counts the completed tool calls by kind", async (t) => {
+    const { options, readEvents } = setup(t);
+    setEnv(t, "FAKE_TIRION_TOOLS", "read_slice grep shell apply_patch mystery");
+    const run = await runTirion(options);
+    assert.equal(run.ok, true);
+    assert.equal(run.sessionId, "thread-1");
+    assert.equal(run.model, "test-model");
+    assert.deepEqual(run.actions, { read: 2, command: 1, edit: 1, other: 1 });
+    assert.match(run.startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
+    assert.ok(run.endedAt >= run.startedAt);
+    assertSingleRun(readEvents);
+});
+
+test("a run with no completed tool calls counts zero, and a run whose stdout is dropped has no counts", async (t) => {
+    const { options } = setup(t);
+    assert.deepEqual((await runTirion(options)).actions, { read: 0, command: 0, edit: 0, other: 0 });
+    setEnv(t, "FAKE_TIRION_MODE", "big-output");
+    const dropped = await runTirion(options);
+    assert.equal(dropped.ok, true);
+    assert.equal(dropped.actions, null);
+});
+
+test("a run that Tirion ends by its own timeout reports the timed_out classification", async (t) => {
+    const { options } = setup(t);
+    setEnv(t, "FAKE_TIRION_MODE", "timed-out");
+    const run = await runTirion(options);
+    assert.equal(run.ok, false);
+    assert.equal(run.exitClassification, "timed_out");
+});

@@ -123,6 +123,12 @@ test("the claim state lets the healthy projects claim, unless a failure has no p
         { all: false, failed: ["beta"] });
 });
 
+test("a low disk is reported to the board but does not stop any claim", () => {
+    assert.deepEqual(healthState([{ service: "disk", status: "low_space" }]), { all: true, failed: [] });
+    assert.deepEqual(healthState([{ service: "disk", status: "low_space" }, { service: "github", status: 403, project: "beta" }]),
+        { all: true, failed: ["beta"] });
+});
+
 test("monitorHealth reports each change, logs one line per failure, and hands the dispatcher its claim state", async () => {
     const controller = new AbortController();
     const logs = [];

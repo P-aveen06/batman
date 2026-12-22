@@ -47,6 +47,7 @@ test("ship refuses a missing GitHub credential without contacting the API", asyn
     h.config.githubToken = undefined;
     await h.dispatch("ship");
     assert.deepEqual([h.results[0].outcome, h.results[0].remarks, api.requests.length], ["failed", "GITHUB_TOKEN is required for shipping", 0]);
+    assert.deepEqual(h.results[0].blocker, { code: "credentials", detail: "GITHUB_TOKEN is required for shipping" });
 });
 
 async function shipReady(t, options = {}) {
@@ -89,10 +90,11 @@ test("ship updates an existing morning PR instead of opening another", async (t)
 });
 
 test("ship fails with a needs-you remark when GitHub refuses the merge", async (t) => {
-    const { h } = await shipReady(t, { mergeStatus: 409 });
+    const { h, api } = await shipReady(t, { mergeStatus: 409 });
     await h.dispatch("ship");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks],
         ["failed", "Could not merge into the integration branch; needs you"]);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "merge_conflict", detail: "Could not merge into the integration branch; needs you", step: STEPS[2], links: [{ label: "Pull request", url: api.pull.html_url }] });
 });
 
 async function boardServer(t, handle) {

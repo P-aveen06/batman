@@ -1,5 +1,6 @@
 import { entrypoint } from "@future-agi/omega-core";
 import { runShipper } from "../agents/shipper.js";
+import { BlockedError, pullLinks } from "../lib/blockers.js";
 import { idempotencyKey } from "../lib/board-client.js";
 import { readHarnessConfig } from "../lib/config.js";
 import { commitsSince, gitIn } from "../lib/git.js";
@@ -38,7 +39,7 @@ function remember(run, artifact) {
     return artifact;
 }
 
-async function mergeCard(run, github, config, card, { number }) {
+async function mergeCard(run, github, config, card, { number, url }) {
     const saved = run.readOwn("merge");
     if (saved?.mergeSha) return saved;
     const checks = requireArtifact(run.read("validation", card.attempt, "checks"), "Validation checks");
@@ -49,7 +50,9 @@ async function mergeCard(run, github, config, card, { number }) {
         if (!/^[0-9a-f]{40}$/u.test(mergeSha ?? "")) throw new Error("GitHub merge response has no commit SHA");
         return remember(run, { mergeSha });
     } catch (error) {
-        if (error instanceof MergeRejectedError) return { outcome: "failed", remarks: "Could not merge into the integration branch; needs you" };
+        if (error instanceof MergeRejectedError) {
+            return { outcome: "failed", remarks: "Could not merge into the integration branch; needs you", blocker: { code: "merge_conflict", step: STEPS[2], links: pullLinks(url) } };
+        }
         throw error;
     }
 }
@@ -141,7 +144,7 @@ async function postLink(run, { number, url, branch }) {
 }
 
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, githubApiUrl } = {}) {
-    if (!config.githubToken) throw new Error("GITHUB_TOKEN is required for shipping");
+    if (!config.githubToken) throw new BlockedError("credentials", "GITHUB_TOKEN is required for shipping");
     const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl,
         baseBranch: config.baseBranch, integrationBranch: config.integrationBranch });
     const { runShipper: shipper = runShipper } = agents;

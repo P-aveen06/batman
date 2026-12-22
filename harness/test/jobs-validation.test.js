@@ -123,7 +123,7 @@ test("a blocked workspace reports the unwritable directory before validation can
 });
 
 test("validation posts joined, redacted Gatekeeper reasons with a length limit", async (t) => {
-    const { h } = await setup(t, {}, { gate: "ERROR" });
+    const { h, api } = await setup(t, {}, { gate: "ERROR" });
     const fix = h.agents.runFixBrief;
     h.agents.runFixBrief = async (input) => ({ ...await fix(input), brief: { needsHuman: [
         { reason: `Confirm this value: ${fakeToken}` }, { reason: "Grant\n  access" }, { reason: "界".repeat(300) },
@@ -133,12 +133,14 @@ test("validation posts joined, redacted Gatekeeper reasons with a length limit",
     assert.equal(outcome, "failed");
     assert.match(remarks, /^Confirm this value: \[redacted\]; Grant access; 界+…$/u);
     assert.equal([...remarks].length, 300);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "question", detail: remarks, step: STEPS[7], links: [{ label: "Pull request", url: api.pull.html_url }] });
 });
 
 test("Sonar timeout posts failed, not red, and skips gate and findings", async (t) => {
     const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10", SONAR_POLL_TIMEOUT_MS: "70" }, { missing: true });
     await h.dispatch("validation");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["failed", "Sonar did not report an analysis within 30 minutes"]);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "sonar_timeout", detail: "Sonar did not report an analysis within 30 minutes", step: waitStep, links: [{ label: "Pull request", url: api.pull.html_url }] });
     assert.ok(!api.requests.some(({ path }) => path.includes("qualitygates")));
     assert.equal(h.get("validation", "findings"), null);
 });
@@ -183,6 +185,7 @@ test("validation stops before pushing or opening a PR when the card adds no comm
     await h.dispatch("validation");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks],
         ["failed", "Nothing to change: the work is already on the integration branch"]);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "nothing_to_change", detail: h.results.at(-1).remarks, step: STEPS[1] });
     assert.equal(api.opens, 0);
     assert.ok(!api.requests.some(({ method }) => method === "POST"));
 });
@@ -281,6 +284,7 @@ test("a failed coverage step in CI posts red with a fix brief and finding, and t
     h.agents.runFixBrief = () => assert.fail("a CI failure must not call Gatekeeper");
     await h.dispatch("validation");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["red", `- [ ] F1 check - ${coverageLine}`]);
+    assert.deepEqual([h.results.at(-1).gate, h.results.at(-1).blocker], [undefined, undefined]);
     const { markdown } = h.get("validation", "fix-brief");
     assert.match(markdown, /CI step "Run tests" failed/u);
     assert.ok(markdown.includes(coverageLine));
@@ -305,6 +309,7 @@ test("a CI setup failure posts failed naming the step, with no fix brief and no 
     await h.dispatch("validation");
     assert.equal(h.results.at(-1).outcome, "failed");
     assert.match(h.results.at(-1).remarks, /^CI failed at "Set up job" before Sonar could analyze the change/u);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "ci_setup", detail: h.results.at(-1).remarks, step: waitStep, links: [{ label: "Pull request", url: api.pull.html_url }] });
     assert.equal(h.get("validation", "fix-brief"), null);
     assert.equal(h.get("validation", "findings"), null);
     assert.equal(api.blobRequests.length, 0);
@@ -325,6 +330,7 @@ test("a PR that conflicts with its base fails after two polls and asks for a reb
     const { h, api } = await setup(t, { SONAR_POLL_INTERVAL_MS: "10" }, { missing: true, mergeable: false });
     await h.dispatch("validation");
     assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).remarks], ["failed", conflictRemarks]);
+    assert.deepEqual(h.results.at(-1).blocker, { code: "merge_conflict", detail: conflictRemarks, step: waitStep, links: [{ label: "Pull request", url: api.pull.html_url }] });
     assert.ok(api.polls >= 2);
 });
 
@@ -400,4 +406,59 @@ test("a failing npm ci posts red with npm's first specific error line, not its c
     const { markdown } = h.get("validation", "fix-brief");
     assert.match(markdown, /CI step "Install dependencies" failed/u);
     assert.ok(fencedExcerpt(markdown).includes("npm error A complete log of this run"));
+});
+
+test("a fix brief that runs out of tokens stops the card as token_limit at the fix step", async (t) => {
+    const { h, api } = await setup(t, {}, { gate: "ERROR" });
+    h.agents.runFixBrief = async () => ({ status: "failed", reason: "token_limit" });
+    await h.dispatch("validation");
+    assert.deepEqual(h.results.at(-1).blocker, { code: "token_limit", detail: "token_limit", step: STEPS[6], links: [{ label: "Pull request", url: api.pull.html_url }] });
+});
+
+test("an uncertain review check stops the card as unsure_check", async (t) => {
+    const { h, api } = await setup(t);
+    h.card.acceptance_checks.push(review);
+    h.agents.judgeReviewCheck = async () => ({ result: "uncertain", detail: "The diff does not show it" });
+    await h.dispatch("validation");
+    assert.deepEqual(h.results.at(-1).blocker, { code: "unsure_check", detail: "A review check was judged uncertain", step: STEPS[7], links: [{ label: "Pull request", url: api.pull.html_url }] });
+});
+
+test("more than fifty findings with a failed Sonar gate stop the card as too_many_findings", async (t) => {
+    const issues = Array.from({ length: 51 }, (_, index) => ({
+        key: `issue-${index}`, component: "fixture-project:fixture.cjs", line: index + 1, message: `Improve fixture ${index}`, type: "CODE_SMELL",
+    }));
+    const { h, api } = await setup(t, {}, { gate: "ERROR", issues });
+    await h.dispatch("validation");
+    assert.deepEqual(h.results.at(-1).blocker, { code: "too_many_findings", detail: "more than 50 findings", step: STEPS[7], links: [{ label: "Pull request", url: api.pull.html_url }] });
+});
+
+test("a security hotspot waiting for review stops the card as security_review", async (t) => {
+    const hotspot = { key: "hotspot-1", component: "fixture-project:fixture.cjs", line: 3, message: "Review this input", status: "TO_REVIEW" };
+    const { h, api } = await setup(t, {}, { hotspots: [hotspot] });
+    await h.dispatch("validation");
+    assert.deepEqual(h.results.at(-1).blocker, { code: "security_review", detail: "A security hotspot is waiting for review", step: STEPS[7], links: [{ label: "Pull request", url: api.pull.html_url }] });
+});
+
+test("validation without a GitHub token stops the card as credentials before any API call", async (t) => {
+    const h = await setupJobs(t);
+    const api = await attachApis(t, h);
+    h.config.githubToken = undefined;
+    await h.dispatch("validation");
+    assert.deepEqual([h.results[0].outcome, h.results[0].blocker, api.requests.length],
+        ["failed", { code: "credentials", detail: "GITHUB_TOKEN is required for validation" }, 0]);
+});
+
+test("a red verdict under a passed Sonar gate posts gate passed", async (t) => {
+    const { h } = await setup(t);
+    const failingCheck = { id: "AC9", title: "Expects a created response", purpose: "reproduces", type: "http",
+        steps: [{ method: "GET", path: "/", expect: { status: 201 } }] };
+    h.card.acceptance_checks.push(failingCheck);
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).gate, h.results.at(-1).blocker], ["red", "passed", undefined]);
+});
+
+test("a red verdict under a failed Sonar gate posts gate failed", async (t) => {
+    const { h } = await setup(t, {}, { gate: "ERROR" });
+    await h.dispatch("validation");
+    assert.deepEqual([h.results.at(-1).outcome, h.results.at(-1).gate, h.results.at(-1).blocker], ["red", "failed", undefined]);
 });

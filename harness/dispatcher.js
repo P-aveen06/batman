@@ -2,10 +2,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadJobs } from "./jobs/index.js";
+import { blockerFor, cleanBlocker } from "./lib/blockers.js";
 import { createBoardClient, idempotencyKey, LeaseLostError } from "./lib/board-client.js";
 import { createStatusReporter } from "./lib/board-status.js";
 import { environmentSecrets, readHarnessConfig, safeError, safeText } from "./lib/config.js";
+import { createDiskGuard, freeBytes } from "./lib/disk-space.js";
 import { failureKind } from "./lib/failures.js";
+import { createGateReporter } from "./lib/gate-report.js";
 import { clearStaleLocks } from "./lib/git.js";
 import { createHealthCheck, monitorHealth } from "./lib/health.js";
 import { readModelConfig } from "./lib/model.js";
@@ -185,6 +188,14 @@ function cardFor({ task, module }, ctx) {
     return { ...card, module: { title, goal, acceptance_criteria: criteria } };
 }
 
+const GATE_VERDICTS = new Set(["passed", "failed"]);
+
+// A failed card always says why it stopped. A red card says whether Sonar's gate passed, when Sonar reported.
+function resultExtras({ outcome, blocker, gate }, remarks, secrets) {
+    if (outcome === "failed") return { blocker: cleanBlocker(blocker, remarks, secrets) };
+    return outcome === "red" && GATE_VERDICTS.has(gate) ? { gate } : {};
+}
+
 async function invokeJob(run, job, config) {
     const { ctx, current, signal } = run;
     signal.throwIfAborted();
@@ -196,10 +207,13 @@ async function invokeJob(run, job, config) {
     const input = { card: cardFor(current, ctx), lease, threadId: ctx.threadId, module: current.module ?? null };
     const result = await workflow.invoke(input, { threadId: ctx.threadId, signal });
     if (!finalOutcomes.includes(result?.outcome)) throw new Error("Invalid job outcome");
-    const { outcome, remarks, branch, pr_url, pr_number } = result;
+    const { outcome, remarks, branch, pr_url, pr_number, blocker, gate } = result;
     const clean = (text) => typeof text === "string" ? safeText(text, ctx.secrets) : undefined;
     const message = outcome === "failed" ? safeError(remarks || "Job failed without a reason", ctx.secrets) : clean(remarks);
-    return { outcome, remarks: message, branch: clean(branch), pr_url: clean(pr_url), pr_number };
+    return {
+        outcome, remarks: message, branch: clean(branch), pr_url: clean(pr_url), pr_number,
+        ...resultExtras({ outcome, blocker, gate }, message, ctx.secrets),
+    };
 }
 
 // A card that starts or resumes owns its workspace, so a run killed midway can leave Tirion or a Git lock behind.
@@ -226,10 +240,15 @@ async function jobResult(run, job, config, settings) {
 async function failureResult(run, error, settings) {
     const { ctx } = run;
     const remarks = safeError(error, ctx.secrets);
-    if (failureKind(error) === null || settings.shutdown.aborted || ctx.leaseSignal.aborted) return { outcome: "failed", remarks };
+    if (failureKind(error) === null || settings.shutdown.aborted || ctx.leaseSignal.aborted) return failedResult(run, error, remarks);
     const wait = await settings.waits.plan(error, ctx.card);
     if (wait) return { outcome: "waiting", remarks, wait };
-    return { outcome: "failed", remarks: `Kept failing with a connection error, although every service answers: ${remarks}` };
+    return failedResult(run, error, `Kept failing with a connection error, although every service answers: ${remarks}`);
+}
+
+// Every failed result carries its blocker, built from the error and from the remarks of that same result.
+function failedResult(run, error, remarks) {
+    return { outcome: "failed", remarks, blocker: cleanBlocker(blockerFor(error), remarks, run.ctx.secrets) };
 }
 
 function finish(run, outcome) {
@@ -314,6 +333,15 @@ async function cleanStoppedWorkspace(run, body, saved, { dataDir }) {
     await cleanWorkspace({ card: ctx.card, project: ctx.project, dataDir, reason: "card_stopped", log: ctx.log, secrets: ctx.secrets });
 }
 
+// The gates are read in the background, so the next card starts at once. A failure here is a warning, not a card's failure.
+function reportGates({ log, project, secrets }, { gates, projects }) {
+    try {
+        void gates.report(projects.configFor(project));
+    } catch (error) {
+        log.warn("recovery", { project, details: { reason: "gate_report_failed", error: safeError(error, secrets) } });
+    }
+}
+
 async function reportResult(run, body, settings) {
     const { ctx, current } = run;
     if (ctx.leaseSignal.aborted) return finish(run, "lease_lost");
@@ -338,6 +366,7 @@ async function reportResult(run, body, settings) {
         await settings.waits.begin(current.pendingWait, run.fields, body.remarks);
     } else {
         settings.waits.settle();
+        if (body.job === "ship" && body.outcome === "done") reportGates(ctx, settings);
         // Before finish(): a crash here leaves pendingResult, so the next claim replays the result and finishes the clean-up.
         await cleanStoppedWorkspace(run, body, saved, settings);
     }
@@ -359,13 +388,14 @@ function waitForClaim(ms, timers, signal) {
 
 export function createDispatcher({
     config, board, jobs, state, log, clock = Date, timers = globalThis, projects = readProjects(config),
-    checkHealth = createHealthCheck(config, { projects }),
-    usage = createUsageCheck({ apiKey: readModelConfig().apiKey, timers }),
+    checkHealth = createHealthCheck(config, { projects }), usage = createUsageCheck({ apiKey: readModelConfig().apiKey, timers }),
+    measureDisk = freeBytes, gateOptions = {},
 }) {
     const { holder, intervals } = config;
     const shutdownController = new AbortController();
     const shutdown = shutdownController.signal;
     const secrets = [config.token, ...environmentSecrets()];
+    const gates = createGateReporter({ board, log, shutdown, secrets, ...gateOptions });
     let idleSince;
     let active;
     let lifetime;
@@ -374,7 +404,16 @@ export function createDispatcher({
     const healthy = () => claimable.all && claimable.failed.length === 0;
     const status = createStatusReporter({ board, log, secrets });
     const waits = createWaits({ state, board, status, log, clock, usage, healthy });
-    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects, waits };
+    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects, waits, gates };
+    let swept = false;
+    // A disk change ends the health monitor's wait, so the board hears of it at once.
+    let wake = new AbortController();
+    const disk = createDiskGuard({
+        dir: config.dataDir, log, measure: measureDisk, onChange() { wake.abort(); wake = new AbortController(); },
+    });
+    const healthWait = (ms) => waitForClaim(ms, timers, AbortSignal.any([shutdown, wake.signal]));
+    const diskFailures = async () => (await disk.isLow() ? [{ service: "disk", status: "low_space" }] : []);
+    const healthCheck = async (signal) => [...await checkHealth(signal), ...await diskFailures()];
 
     async function adopt(run) {
         const { fields, ctx } = run;
@@ -408,16 +447,32 @@ export function createDispatcher({
         idleSince = now;
     }
 
-    async function sweepStartup() {
-        if (shutdown.aborted) return;
+    async function sweepFinished(reason) {
         try {
             const cards = await board.tasks(shutdown);
             await sweepWorkspaces({
-                cards, dataDir: config.dataDir, current: state.readCurrent()?.card, signal: shutdown, log, secrets,
+                cards, dataDir: config.dataDir, current: state.readCurrent()?.card, signal: shutdown, log, secrets, reason,
             });
         } catch (error) {
-            log.warn("workspace_cleanup", { details: { reason: "startup_sweep", error: safeError(error, secrets) } });
+            log.warn("workspace_cleanup", { details: { reason, error: safeError(error, secrets) } });
         }
+    }
+
+    async function sweepStartup() {
+        if (shutdown.aborted) return;
+        await sweepFinished("startup_sweep");
+    }
+
+    // A short disk takes no card. The finished workspaces are swept once per shortage, then the disk is checked again.
+    async function diskHasRoom() {
+        if (!await disk.isLow()) {
+            swept = false;
+            return true;
+        }
+        if (swept) return false;
+        swept = true;
+        await sweepFinished("disk_sweep");
+        return !await disk.isLow();
     }
 
     async function cycle() {
@@ -434,6 +489,7 @@ export function createDispatcher({
         if (await waits.holds()) return;
         const scope = claimScope(claimable, projects.ids);
         if (scope === undefined) return;
+        if (!await diskHasRoom()) return;
         const claimed = await board.claim(holder, scope);
         if (!claimed) return trackIdle();
         idleSince = undefined;
@@ -477,7 +533,7 @@ export function createDispatcher({
             await waits.announce(since);
             await sweepStartup();
             const health = monitorHealth({
-                check: checkHealth, report: board.health, log, intervalMs: intervals.healthMs, wait, signal: shutdown,
+                check: healthCheck, report: board.health, log, intervalMs: intervals.healthMs, wait: healthWait, signal: shutdown,
                 setHealthy: (next) => { claimable = next; },
             }).catch((error) => { if (!shutdown.aborted) throw error; });
             const claims = claimLoop();
@@ -485,7 +541,7 @@ export function createDispatcher({
                 await Promise.all([health, claims]);
             } finally {
                 shutdownController.abort("shutdown");
-                await Promise.allSettled([health, claims]);
+                await Promise.allSettled([health, claims, gates.settled()]);
             }
         } finally {
             try {

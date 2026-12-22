@@ -118,6 +118,8 @@ export function createBoardClient({
         heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}, HEARTBEAT),
         result: (id, epoch, body) => task(id, epoch, "result", body),
         event: (id, epoch, body) => task(id, epoch, "events", body),
+        session: (id, epoch, body) => task(id, epoch, "sessions", body),
+        gate: (projectId, body, signal) => post(`/projects/${encodeURIComponent(projectId)}/gate`, body, undefined, signal),
         saveAcceptanceChecks: (id, epoch, checks, key) => task(id, epoch, "acceptance-checks", {
             acceptance_checks: checks, idempotency_key: key,
         }),

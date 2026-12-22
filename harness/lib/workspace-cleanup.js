@@ -104,11 +104,11 @@ export async function cleanWorkspace({ card, project, dataDir, reason, log, secr
     }
 }
 
-export async function sweepWorkspaces({ cards, dataDir, current, signal, log, secrets }) {
+export async function sweepWorkspaces({ cards, dataDir, current, signal, log, secrets, reason = "startup_sweep" }) {
     for (const card of cards) {
         if (signal?.aborted) return;
         if (finished(card) && !sameCard(card.id, current)) {
-            await cleanWorkspace({ card: card.id, dataDir, reason: "startup_sweep", log, secrets });
+            await cleanWorkspace({ card: card.id, dataDir, reason, log, secrets });
         }
     }
 }

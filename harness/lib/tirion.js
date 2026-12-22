@@ -19,13 +19,14 @@ export class UnstoppableProcessError extends Error {
     }
 }
 
-// A Tirion run that ended without its result. The kind says whether another try can help.
+// A Tirion run that ended without its result. The kind says whether another try can help, and the step is where it stopped.
 export class TirionFailedError extends Error {
-    constructor(message, { failureKind = null, waitCode = null } = {}) {
+    constructor(message, { failureKind = null, waitCode = null, step = null } = {}) {
         super(message);
         this.name = "TirionFailedError";
         this.failureKind = failureKind;
         this.waitCode = waitCode;
+        this.step = step;
         this.source = "chatgpt";
     }
 }
@@ -368,10 +369,11 @@ export function parseTirionEvents(stdout) {
 const LIMIT_TEXT = /usage[ _-]?limit|rate[ _-]?limit|quota|too many requests|\b429\b|limit (?:reached|exceeded)/iu;
 const OUTAGE_CATEGORIES = new Set(["transport", "network", "timeout", "overloaded"]);
 const FAILURE_EVENT = /error|retry|failed|notice/iu;
+const RECOVERY_EXHAUSTED = "recovery_exhausted";
 
 // The reason, category and message of an error, and the category of its last failure. No other field is read.
 function errorRecord(value) {
-    if (typeof value === "string") return { text: value };
+    if (typeof value === "string") return { text: value, reason: value };
     if (!value || typeof value !== "object") return { text: "" };
     const last = value.recovery?.last_failure;
     const parts = [value.reason, value.category, value.message, last?.category];
@@ -384,24 +386,55 @@ function errorRecord(value) {
 }
 
 const isFailureEvent = (event) => [event?.kind, event?.type].some((name) => typeof name === "string" && FAILURE_EVENT.test(name));
-const isOutage = (record) => OUTAGE_CATEGORIES.has(record.category) || (record.reason === "idle_timeout" && record.exhausted);
+const isOutageRecord = (record) => OUTAGE_CATEGORIES.has(record.category);
+
+// Only the last failure event of each reason counts: an early try that a later try got past is not the failure.
+function lastFailures(failures) {
+    const byReason = new Map();
+    for (const event of failures) byReason.set(event.payload?.reason, event);
+    return [...byReason.values()];
+}
+
+// Without an outage in the run's own error fields, the last failure event can name one, but only when the recovery is
+// exhausted or the run wrote no result: a blip that the run got past says nothing about why it stopped.
+function lastOutage(result, runRecords, failures) {
+    const last = failures.at(-1);
+    if (!last) return null;
+    const record = errorRecord(last.payload);
+    const exhausted = !result || record.exhausted || runRecords.some(({ reason }) => reason === RECOVERY_EXHAUSTED);
+    return exhausted && (isOutageRecord(record) || record.reason === "idle_timeout") ? record : null;
+}
 
 // The failure of a Tirion run that did not succeed: a usage limit, or an outage that a later try may outlast. Null otherwise.
 export function tirionFailure({ exit, result, stderr = "", events = [], aborted = false }) {
     if (aborted || (exit?.code === 0 && result?.exit_classification === "success")) return null;
-    const records = [
-        errorRecord(result?.stop_reason), errorRecord(result?.outcome?.reason), errorRecord(result?.incomplete), errorRecord(result?.error),
-        { text: stderr },
-        ...events.filter(isFailureEvent).flatMap((event) => [errorRecord(event), errorRecord(event.payload)]),
-    ];
-    if (records.some((record) => LIMIT_TEXT.test(record.text))) return { kind: "limit", code: "usage_limit" };
-    const outage = records.find(isOutage);
+    const runRecords = [result?.stop_reason, result?.outcome?.reason, result?.incomplete, result?.error].map(errorRecord);
+    const failures = events.filter(isFailureEvent);
+    const counted = lastFailures(failures).flatMap((event) => [errorRecord(event), errorRecord(event.payload)]);
+    if ([...runRecords, { text: stderr }, ...counted].some((record) => LIMIT_TEXT.test(record.text))) return { kind: "limit", code: "usage_limit" };
+    const outage = runRecords.find(isOutageRecord) ?? lastOutage(result, runRecords, failures);
     if (!outage) return null;
     return { kind: "outage", code: outage.category === "overloaded" ? "service_down" : "network" };
 }
 
+// Tirion's completed tool calls by kind. Only the tool names are counted: arguments and output never leave the harness.
+const TOOL_KINDS = new Map([
+    ...["read_slice", "grep", "glob", "list_dir", "read_file"].map((tool) => [tool, "read"]),
+    ["shell", "command"],
+    ...["apply_patch", "write_file", "edit"].map((tool) => [tool, "edit"]),
+]);
+
+function countActions(events) {
+    const counts = { read: 0, command: 0, edit: 0, other: 0 };
+    for (const { type, data } of events) {
+        if (type === "tool_call_completed") counts[TOOL_KINDS.get(data?.tool_name) ?? "other"] += 1;
+    }
+    return counts;
+}
+
 export async function runTirion(input) {
     const { config, log, signal, card, job, attempt, step } = input;
+    const startedAt = new Date().toISOString();
     const started = performance.now();
     const argv = tirionArgv(input);
     const secrets = [config.token, config.githubToken, config.sonar?.token, ...environmentSecrets()]
@@ -411,6 +444,7 @@ export async function runTirion(input) {
         .sort((a, b) => b.length - a.length);
     const clean = (value) => typeof value === "string" ? safeText(value, redactions) : null;
     const { exit, result, stdout, stderr, reason } = await collectRun(input, argv, clean, redactions);
+    const endedAt = new Date().toISOString();
     const rawClassification = result?.exit_classification;
     const exitClassification = clean(rawClassification);
     const ok = exit?.code === 0 && rawClassification === "success";
@@ -423,6 +457,8 @@ export async function runTirion(input) {
     const scope = { card, job, attempt, step, session_alias: clean(input.alias) };
     const { events, unparsed } = parseTirionEvents(stdout);
     const failure = tirionFailure({ exit, result, stderr, events, aborted: signal?.aborted ?? false });
+    // No events means the stdout was dropped or empty, so the counts are unknown rather than zero.
+    const actions = events.length ? countActions(events) : null;
     for (const data of events) writeTirionLog(config.dataDir, { event: "tirion_event", ...scope, data }, clean);
     const finalText = clean(result?.final_text) ?? "";
     writeTirionLog(config.dataDir, {
@@ -442,5 +478,8 @@ export async function runTirion(input) {
     } catch {
         throw new Error("Unable to write Tirion run log");
     }
-    return { ok, seconds: duration_ms / 1_000, finalText, usage, exitClassification, failure };
+    return {
+        ok, seconds: duration_ms / 1_000, finalText, usage, exitClassification, failure,
+        sessionId: clean(input.alias), model: clean(config.tirion.model), startedAt, endedAt, actions,
+    };
 }

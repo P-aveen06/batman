@@ -232,3 +232,27 @@ test("Sonar network errors and server errors that survive the retries are transi
     await assert.rejects(client(() => response(400)).gate(pr), { failureKind: null });
     await assert.rejects(client(() => response(404)).sourceLines(fileKey, pr), { failureKind: null });
 });
+
+test("projectGate reads the gate of the main branch, without a pull request", async () => {
+    const calls = [];
+    const client = createSonarClient({
+        projectKey, token: "mock-token",
+        fetch: async (url) => {
+            calls.push(new URL(url));
+            return json({ projectStatus: { status: "ERROR", conditions: [{ metricKey: "new_coverage", status: "ERROR" }] } });
+        },
+    });
+    assert.deepEqual(await client.projectGate(), { status: "ERROR", conditions: [{ metricKey: "new_coverage", status: "ERROR" }] });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].pathname, "/api/qualitygates/project_status");
+    assert.equal(calls[0].searchParams.get("projectKey"), projectKey);
+    assert.equal(calls[0].searchParams.has("pullRequest"), false);
+});
+
+test("an HTTP error keeps its status and is not retried, so a credential problem can be told from an outage", async () => {
+    const client = createSonarClient({
+        projectKey, token: "mock-token", fetch: async () => response(401),
+        sleep: async () => { throw new Error("A credential error must not be retried"); },
+    });
+    await assert.rejects(client.projectGate(), (error) => error.status === 401 && !error.message.includes("secret response body"));
+});

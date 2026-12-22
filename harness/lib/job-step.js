@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { getWorkflowContext, task } from "@future-agi/omega-core";
 import { createArtifacts } from "./artifacts.js";
 import { addTokens, agentEventLogger, emptyTokens } from "./agent-events.js";
+import { blockerFor } from "./blockers.js";
 import { environmentSecrets, safeError, safeText } from "./config.js";
 import { failureDetail, failureKind } from "./failures.js";
 import { runContext } from "./run-context.js";
@@ -75,10 +76,10 @@ function retryFollows(retry, error, stepAttempt) {
     return stepAttempt < retry.maxAttempts && retry.retryOn(error) && !getWorkflowContext()?.signal?.aborted;
 }
 
-// The replacement has no cause to walk, so it carries what the original error said about retrying.
+// The replacement has no cause to walk, so it carries what the original error said about retrying and why the card stopped.
 function carryFailure(replacement, error) {
     const { kind, source, retryAfterMs, code } = failureDetail(error);
-    return Object.assign(replacement, { failureKind: kind, source, retryAfterMs, waitCode: code });
+    return Object.assign(replacement, { failureKind: kind, source, retryAfterMs, waitCode: code, blocker: blockerFor(error) });
 }
 
 // H1 uses the same activity names and stepAttempt counter for journal replay logging.

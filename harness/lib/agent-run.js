@@ -1,5 +1,6 @@
 import { agent, CompositeTraceSink, createOmega, createSpendBudgetedModelProvider, createSpendBudgetLedger, OmegaSpendBudgetExceededError, resolveDefaultTraceSink } from "@future-agi/omega-core";
 import { jsonBytes, TOOL_BUDGET_ERROR } from "../tools/budget.js";
+import { cardTraceSink } from "./card-trace.js";
 import { failureKind } from "./failures.js";
 import { createOpenCodeProvider, readModelConfig } from "./model.js";
 
@@ -7,13 +8,15 @@ export function data(label, value) {
     return `<${label}_data>\n${JSON.stringify(value).replaceAll("<", "\\u003c")}\n</${label}_data>`;
 }
 
-// Omega's native trace file (OMEGA_TRACE_FILE) is only used by its default sink, and passing our own
-// trace hook overrides that default. When the variable is set, record to both so one JSON file holds
-// every agent's events; otherwise keep the observer alone so no extra in-memory sink is added.
+// Omega's trace hook replaces its default sink (OMEGA_TRACE_FILE), so the observer and every file sink are
+// passed together. The composite also keeps a failed trace write from failing the agent: Omega awaits
+// trace writes without a catch. Outside a card's run there is no per-card file, and the observer is alone.
 export function agentTrace(observeTrace) {
-    const file = process.env.OMEGA_TRACE_FILE;
-    if (!file) return observeTrace;
-    return new CompositeTraceSink([observeTrace, resolveDefaultTraceSink()]);
+    const sinks = [observeTrace];
+    if (process.env.OMEGA_TRACE_FILE) sinks.push(resolveDefaultTraceSink());
+    const card = cardTraceSink();
+    if (card) sinks.push(card);
+    return sinks.length === 1 ? observeTrace : new CompositeTraceSink(sinks);
 }
 
 export const cacheHitRatio = (usage) => usage?.inputTokens ? (usage.cacheReadInputTokens ?? 0) / usage.inputTokens : null;

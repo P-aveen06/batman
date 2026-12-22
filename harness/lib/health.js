@@ -84,9 +84,9 @@ function healthChange(failures, previous, log) {
 }
 
 // What the dispatcher may claim. A failure with no project stops every claim (all: false); otherwise only the
-// failing projects are left out.
+// failing projects are left out. A disk failure only reaches the board: the dispatcher checks the disk before a claim.
 export function healthState(failures) {
-    const projects = failures.map(({ project }) => project);
+    const projects = failures.filter(({ service }) => service !== "disk").map(({ project }) => project);
     return {
         all: projects.every((project) => project !== undefined),
         failed: [...new Set(projects.filter((project) => project !== undefined))],

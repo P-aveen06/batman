@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { entrypoint, getWorkflowContext } from "@future-agi/omega-core";
 import { judgeReviewCheck, runFixBrief } from "../agents/gatekeeper.js";
+import { BlockedError, pullLinks } from "../lib/blockers.js";
 import { createCiWatch, keepTail, tellingLine } from "../lib/ci-status.js";
 import { readHarnessConfig } from "../lib/config.js";
 import { decideValidation, needsFixBrief } from "../lib/decide.js";
@@ -50,7 +51,7 @@ function checkResultNotRun({ id, title, type }) {
 async function push(run, config, card, { branch, head }) {
     const { startCommit } = requireArtifact(run.manifestFor("build", card.attempt), "Build manifest");
     if (Number((await gitIn(run.workspace, ["rev-list", "--count", `${startCommit}..HEAD`])).trim()) === 0) {
-        return { outcome: "failed", remarks: "Nothing to change: the work is already on the integration branch" };
+        return { outcome: "failed", remarks: "Nothing to change: the work is already on the integration branch", blocker: { code: "nothing_to_change", step: STEPS[1] } };
     }
     const { expectedRemoteSha } = requireArtifact(run.read("build", card.attempt, "remarks"), "Builder remarks");
     const askpass = await createAskpass({ dataDir: config.dataDir, token: config.githubToken });
@@ -105,9 +106,9 @@ function infraRemarks(step) {
     return `CI failed${where} before Sonar could analyze the change. This is not the card's fault: fix CI, then run the card again.`;
 }
 
-function ciOutcome({ status, step, infra, log }) {
-    if (status === "conflict") return { outcome: "failed", remarks: CONFLICT_REMARKS };
-    if (infra) return { outcome: "failed", remarks: infraRemarks(step) };
+function ciOutcome({ status, step, infra, log }, pr) {
+    if (status === "conflict") return { outcome: "failed", remarks: CONFLICT_REMARKS, blocker: { code: "merge_conflict", step: STEPS[3], links: pullLinks(pr.url) } };
+    if (infra) return { outcome: "failed", remarks: infraRemarks(step), blocker: { code: "ci_setup", step: STEPS[3], links: pullLinks(pr.url) } };
     return { outcome: "red", remarks: findingsChecklist({ findings: [ciFinding({ step, log })] }) };
 }
 
@@ -131,6 +132,12 @@ async function find(run, sonar, pr, card, { checks, tests }, gate) {
     return result;
 }
 
+// A fix brief that ran out of tokens stops the card as token_limit. Any other failure stays a plain error.
+function fixBriefFailure(reason, pr) {
+    const message = reason || "Gatekeeper could not write a fix brief";
+    return reason === "token_limit" ? new BlockedError("token_limit", message, STEPS[6], pullLinks(pr.url)) : new Error(message);
+}
+
 async function fix(run, config, sonar, card, input, getBrief, options) {
     if (!await needsFixBrief(input)) return "skipped";
     const { plan } = requireArtifact(run.read("build", card.attempt, "plan"), "Planner plan");
@@ -141,7 +148,7 @@ async function fix(run, config, sonar, card, input, getBrief, options) {
         findingsResult: input.findingsResult, diffStat: diffFacts.diffStat, repoDir: run.workspace, sonar,
         cacheDir: join(config.dataDir, "state", "sonar-rules"), ...options,
     });
-    if (result.status === "failed") throw new Error(result.reason || "Gatekeeper could not write a fix brief");
+    if (result.status === "failed") throw fixBriefFailure(result.reason, input.pr);
     run.save("fix-brief", result);
     run.save("tokens", { gatekeeper: input.reviewTokens + tokenCount(tokens) });
     return result.brief;
@@ -162,16 +169,18 @@ function failureReason(run, reasons) {
 }
 
 async function decide(run, input, pr, remarks) {
-    const { verdict, reasons } = await decideValidation(input);
+    const { verdict, reasons, code } = await decideValidation(input);
     if (verdict === "green") {
         return { outcome: "done", branch: input.branch, pr_url: pr.url, pr_number: pr.number, remarks };
     }
-    if (verdict === "red") return { outcome: "red", remarks: findingsChecklist(input.findingsResult) || reasons.join("; ") };
-    return { outcome: "failed", remarks: failureReason(run, reasons) };
+    if (verdict === "red") {
+        return { outcome: "red", remarks: findingsChecklist(input.findingsResult) || reasons.join("; "), gate: input.gate?.status === "OK" ? "passed" : "failed" };
+    }
+    return { outcome: "failed", remarks: failureReason(run, reasons), blocker: { code, step: STEPS[7], links: pullLinks(pr.url) } };
 }
 
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, githubApiUrl } = {}) {
-    if (!config.githubToken) throw new Error("GITHUB_TOKEN is required for validation");
+    if (!config.githubToken) throw new BlockedError("credentials", "GITHUB_TOKEN is required for validation");
     if (!config.sonar.projectKey) throw new Error("SONAR_PROJECT_KEY is required for validation");
     const github = createGitHub({ token: config.githubToken, repo: config.repo, apiUrl: githubApiUrl,
         baseBranch: config.baseBranch, integrationBranch: config.integrationBranch });
@@ -199,11 +208,13 @@ export function create({ journal, agents = {}, config = readHarnessConfig(), pro
         const sha = pushed;
         const pr = await draftStep(card, checks.branch);
         const status = await waitStep(pr.number, sha);
-        if (status === "timeout") return { outcome: "failed", remarks: "Sonar did not report an analysis within 30 minutes" };
-        if (status !== "reported") return ciOutcome(status);
+        if (status === "timeout") {
+            return { outcome: "failed", remarks: "Sonar did not report an analysis within 30 minutes", blocker: { code: "sonar_timeout", step: STEPS[3], links: pullLinks(pr.url) } };
+        }
+        if (status !== "reported") return ciOutcome(status, pr);
         const gate = await gateStep(pr.number, checks);
         const findingsResult = await findingsStep(pr.number, card, checks, gate);
-        const input = { ...checks, gate, findingsResult, sonarReported: true };
+        const input = { ...checks, gate, findingsResult, sonarReported: true, pr };
         const brief = await fixStep(card, input);
         return decideStep(card, { ...input, fixBrief: brief === "skipped" ? undefined : brief }, pr);
     });

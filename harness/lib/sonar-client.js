@@ -13,8 +13,9 @@ function projectStatus(data) {
     return { status, conditions: Array.isArray(conditions) ? conditions : [] };
 }
 
-function errorFor(endpoint, reason, failureKind = null) {
+function errorFor(endpoint, reason, { status, failureKind = null } = {}) {
     const error = new Error(`Sonar ${endpoint}: ${reason}`);
+    error.status = status;
     error.failureKind = failureKind;
     error.source = "sonar";
     return error;
@@ -31,7 +32,7 @@ async function requestAttempt(fetch, url, headers, retryNotFound) {
     const status = Number.isInteger(response.status) ? response.status : 0;
     if (!response.ok) {
         const unavailable = status === 429 || (status >= 500 && status < 600);
-        return { reason: `HTTP ${status}`, retry: unavailable || (retryNotFound && status === 404), transient: unavailable };
+        return { reason: `HTTP ${status}`, status, retry: unavailable || (retryNotFound && status === 404), transient: unavailable };
     }
     try {
         return { data: await response.json() };
@@ -107,12 +108,12 @@ export function createSonarClient({
         const url = requestUrl(baseUrl, endpoint, params);
         const retryNotFound = PR_FILE_ENDPOINTS.has(endpoint);
         for (let retry = 0; ; retry++) {
-            const { data, reason, retry: retryable, transient } = await requestAttempt(fetch, url, headers, retryNotFound);
+            const { data, reason, status, retry: retryable, transient } = await requestAttempt(fetch, url, headers, retryNotFound);
             if (!reason) {
                 return data;
             }
             if (!retryable || retry >= RETRY_DELAYS.length) {
-                throw errorFor(endpoint, reason, transient ? "transient" : null);
+                throw errorFor(endpoint, reason, { status, failureKind: transient ? "transient" : null });
             }
             await sleep(RETRY_DELAYS[retry]);
         }
@@ -121,6 +122,10 @@ export function createSonarClient({
     return {
         async gate(pr) {
             return projectStatus(await get("api/qualitygates/project_status", { projectKey, pullRequest: pr }));
+        },
+        // Without a pull request, Sonar reads the gate of the project's main branch: the only branch the Free plan analyses.
+        async projectGate() {
+            return projectStatus(await get("api/qualitygates/project_status", { projectKey }));
         },
         issues: (pr) => readIssues(get, projectKey, pr),
         hotspots: (pr) => get("api/hotspots/search", { projectKey, pullRequest: pr, status: "TO_REVIEW" }),
