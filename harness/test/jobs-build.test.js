@@ -45,8 +45,8 @@ function loseNextResult(h) {
 
 test("build prepares, plans, runs Tirion and checks, then posts redacted Builder remarks", async (t) => {
     const h = await setupInstalledBuild(t);
-    // The fake Planner makes one tool call; keep the build limit at 1 so that call still reaches it.
-    h.config = { ...h.config, buildLimits: { ...h.config.buildLimits, maxToolCalls: 1 } };
+    // The fake Planner makes one tool call; keep the Planner's limit at 1 so that call still reaches it.
+    h.config = { ...h.config, plannerLimits: { ...h.config.plannerLimits, maxToolCalls: 1 } };
     const realBuilder = h.agents.runBuilder;
     h.agents.runBuilder = (input) => {
         assert.equal(input.plan.summary, "Add feature");
@@ -77,10 +77,11 @@ test("build prepares, plans, runs Tirion and checks, then posts redacted Builder
     assert.ok(!JSON.stringify(await h.state.journalFor(42).list()).includes(fakeToken));
 });
 
-test("build gives Planner and Builder the doubled limits", async (t) => {
+test("build gives the Planner twice the build tokens, and the Builder the build limits", async (t) => {
     const h = await setupInstalledBuild(t);
-    const { limits, buildLimits } = h.config;
+    const { limits, buildLimits, plannerLimits } = h.config;
     assert.deepEqual(buildLimits, { maxRunTokens: 2 * limits.maxRunTokens, maxTurns: 2 * limits.maxTurns, maxToolCalls: 2 * limits.maxToolCalls });
+    assert.deepEqual(plannerLimits, { maxRunTokens: 2 * buildLimits.maxRunTokens, maxTurns: buildLimits.maxTurns, maxToolCalls: buildLimits.maxToolCalls });
     const seen = {};
     const { runPlanner, runBuilder } = h.agents;
     h.agents.runPlanner = (input) => {
@@ -93,7 +94,7 @@ test("build gives Planner and Builder the doubled limits", async (t) => {
     };
     await h.dispatch("build");
     assert.equal(h.results.at(-1).outcome, "done");
-    assert.deepEqual(seen, { planner: buildLimits, builder: buildLimits });
+    assert.deepEqual(seen, { planner: plannerLimits, builder: buildLimits });
 });
 
 test("prepare installs once per lockfile in the same workspace", async (t) => {

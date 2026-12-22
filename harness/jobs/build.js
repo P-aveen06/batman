@@ -153,15 +153,16 @@ async function writeRemarks(run, card, data, builder, options) {
 
 export function create({ journal, agents = {}, config = readHarnessConfig(), provider, secretScan } = {}) {
     const { runPlanner: planner = runPlanner, runBuilder: builder = runBuilder } = agents;
-    const options = { provider, limits: config.buildLimits };
+    const plannerOptions = { provider, limits: config.plannerLimits };
+    const builderOptions = { provider, limits: config.buildLimits };
     const step = (index, fn) => jobStep(STEPS[index], config, fn);
     const prepareStep = step(0, (run, card) => prepare(run, config, card));
-    const plan = step(1, (run, card) => planStep(run, card, planner, options));
+    const plan = step(1, (run, card) => planStep(run, card, planner, plannerOptions));
     const implementStep = step(2, (run, prepared, planned) =>
         implement(run, config, STEPS[2], prepared.startCommit, planned.brief, "Implement Nightshift plan"));
     const check = step(3, (run, planned) => checks(run, config, STEPS[3], planned));
     const fixStep = step(4, (run, planned, built, checked) => fix(run, config, planned, built, checked));
-    const remarks = step(5, (run, card, data) => writeRemarks(run, card, data, builder, { ...options, secretScan }));
+    const remarks = step(5, (run, card, data) => writeRemarks(run, card, data, builder, { ...builderOptions, secretScan }));
 
     return entrypoint({ name: "build", journal }, async ({ card }) => {
         const prepared = await prepareStep(card);

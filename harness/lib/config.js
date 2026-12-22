@@ -103,6 +103,9 @@ function readLimits(env) {
 export function readHarnessConfig(env = process.env) {
     const repoUrl = env.HARNESS_REPO_URL || DEFAULT_REPO_URL;
     const limits = readLimits(env);
+    const buildLimits = Object.freeze({
+        maxRunTokens: limits.maxRunTokens * 2, maxTurns: limits.maxTurns * 2, maxToolCalls: limits.maxToolCalls * 2,
+    });
     return Object.freeze({
         repoUrl,
         repo: repoName(repoUrl),
@@ -132,10 +135,9 @@ export function readHarnessConfig(env = process.env) {
         }),
         intervals: readIntervals(env),
         limits,
-        // The build job's Planner and Builder agents get double the shared limits; Gatekeeper and Shipper keep `limits`.
-        buildLimits: Object.freeze({
-            maxRunTokens: limits.maxRunTokens * 2, maxTurns: limits.maxTurns * 2, maxToolCalls: limits.maxToolCalls * 2,
-        }),
+        // Build's Builder gets double the shared limits; its Planner gets double the Builder's tokens. Gatekeeper and Shipper keep `limits`.
+        buildLimits,
+        plannerLimits: Object.freeze({ ...buildLimits, maxRunTokens: buildLimits.maxRunTokens * 2 }),
     });
 }
 
