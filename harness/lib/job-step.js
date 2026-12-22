@@ -3,7 +3,7 @@ import { getWorkflowContext, task } from "@future-agi/omega-core";
 import { createArtifacts } from "./artifacts.js";
 import { addTokens, agentEventLogger, emptyTokens } from "./agent-events.js";
 import { environmentSecrets, safeError, safeText } from "./config.js";
-import { failureInfo, failureKind } from "./failures.js";
+import { failureDetail, failureKind } from "./failures.js";
 import { runContext } from "./run-context.js";
 
 // A step tries again after a transient failure: four tries in all, waiting about 5, 15 and 45 seconds.
@@ -77,8 +77,8 @@ function retryFollows(retry, error, stepAttempt) {
 
 // The replacement has no cause to walk, so it carries what the original error said about retrying.
 function carryFailure(replacement, error) {
-    const { kind, source, retryAfterMs } = failureInfo(error);
-    return Object.assign(replacement, { failureKind: kind, source, retryAfterMs });
+    const { kind, source, retryAfterMs, code } = failureDetail(error);
+    return Object.assign(replacement, { failureKind: kind, source, retryAfterMs, waitCode: code });
 }
 
 // H1 uses the same activity names and stepAttempt counter for journal replay logging.

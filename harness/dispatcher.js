@@ -3,14 +3,19 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadJobs } from "./jobs/index.js";
 import { createBoardClient, idempotencyKey, LeaseLostError } from "./lib/board-client.js";
+import { createStatusReporter } from "./lib/board-status.js";
 import { environmentSecrets, readHarnessConfig, safeError, safeText } from "./lib/config.js";
+import { failureKind } from "./lib/failures.js";
 import { clearStaleLocks } from "./lib/git.js";
 import { createHealthCheck, monitorHealth } from "./lib/health.js";
+import { readModelConfig } from "./lib/model.js";
 import { assertProjectRepo, ProjectMismatchError, readProjects, UnknownProjectError } from "./lib/projects.js";
 import { runContext, withRunContext } from "./lib/run-context.js";
-import { createRunLog, harnessSha } from "./lib/run-log.js";
+import { createRunLog, harnessSha, lastLogTime, runLogFile } from "./lib/run-log.js";
 import { createState, stepsFingerprint } from "./lib/state.js";
 import { reapStaleTirion, UnstoppableProcessError } from "./lib/tirion.js";
+import { createUsageCheck } from "./lib/usage-limit.js";
+import { createWaits, waitBody } from "./lib/wait-state.js";
 import { cardStopped, cleanWorkspace, sweepWorkspaces } from "./lib/workspace-cleanup.js";
 
 const finalOutcomes = ["done", "red", "failed"];
@@ -61,7 +66,7 @@ function newRun({ current, board, state, log, shutdown, secrets }) {
     };
 }
 
-function heartbeatMonitor(run, { intervals, timers, clock }) {
+function heartbeatMonitor(run, { intervals, timers, clock, waits }) {
     const { ctx } = run;
     let closed = false;
     let busy = false;
@@ -86,6 +91,8 @@ function heartbeatMonitor(run, { intervals, timers, clock }) {
             lastGood = clock.now();
             armGrace(intervals.leaseGraceMs);
             run.observe(status);
+            // A heartbeat never waits for the status calls. A failed refresh is retried by the next claim cycle.
+            waits.refresh().catch(() => {});
         } catch (error) {
             if (!closed && error instanceof LeaseLostError) run.loseLease();
         } finally {
@@ -203,7 +210,7 @@ async function clearLeftovers({ ctx, fields }) {
     if (locks > 0) log.warn("recovery", { ...fields, details: { reason: "stale_git_lock", count: locks } });
 }
 
-async function jobResult(run, job, config) {
+async function jobResult(run, job, config, settings) {
     try {
         return await invokeJob(run, job, config);
     } catch (error) {
@@ -211,8 +218,18 @@ async function jobResult(run, job, config) {
         // The live Tirion is not a card result: the restart clears it, and the next start adopts the card.
         if (error instanceof UnstoppableProcessError) throw error;
         if (run.signal.reason === "hold") return { outcome: "paused" };
-        return { outcome: "failed", remarks: safeError(error, run.ctx.secrets) };
+        return failureResult(run, error, settings);
     }
+}
+
+// A failure that another try may outlast waits instead of failing the card. Not during a shutdown or after a lost lease.
+async function failureResult(run, error, settings) {
+    const { ctx } = run;
+    const remarks = safeError(error, ctx.secrets);
+    if (failureKind(error) === null || settings.shutdown.aborted || ctx.leaseSignal.aborted) return { outcome: "failed", remarks };
+    const wait = await settings.waits.plan(error, ctx.card);
+    if (wait) return { outcome: "waiting", remarks, wait };
+    return { outcome: "failed", remarks: `Kept failing with a connection error, although every service answers: ${remarks}` };
 }
 
 function finish(run, outcome) {
@@ -261,9 +278,9 @@ function resolveProject(projects, current, secrets) {
 }
 
 // A blocked result is keyed by the claim's start, so a later claim of the same attempt is not a replay of it.
-function resultBody(ctx, current, result, step = `result-${current.invocation ?? 0}`) {
+function resultBody(ctx, current, { wait, ...result }, step = `result-${current.invocation ?? 0}`) {
     const key = idempotencyKey({ card: ctx.card, threadId: ctx.threadId, step, kind: result.outcome });
-    return { ...result, job: ctx.job, idempotency_key: key };
+    return { ...result, ...(wait && { wait: waitBody(wait) }), job: ctx.job, idempotency_key: key };
 }
 
 // A leftover that cannot be cleared must not repeat for ever: the job runs, and its own steps decide what happens.
@@ -284,7 +301,9 @@ async function prepareResult(run, job, settings) {
     ctx.workspace = ctx.state.workspaceFor(ctx.card);
     await clearLeftoversOrLog(run);
     await prepareThread(run, job);
-    const result = await jobResult(run, job, project.config);
+    const result = await jobResult(run, job, project.config, settings);
+    // The wait is kept with the result, so a replay after a crash starts the same wait.
+    if (result.wait) current.pendingWait = result.wait;
     return resultBody(ctx, current, result);
 }
 
@@ -314,8 +333,14 @@ async function reportResult(run, body, settings) {
         const manifest = ctx.state.readManifest(ctx.card, ctx.threadId);
         ctx.state.writeManifest(ctx.card, ctx.threadId, { ...manifest, resultPosted: true });
     }
-    // Before finish(): a crash here leaves pendingResult, so the next claim replays the result and finishes the clean-up.
-    await cleanStoppedWorkspace(run, body, saved, settings);
+    // A waiting card is not finished: its workspace stays, and its finished steps replay on the next claim.
+    if (body.outcome === "waiting") {
+        await settings.waits.begin(current.pendingWait, run.fields, body.remarks);
+    } else {
+        settings.waits.settle();
+        // Before finish(): a crash here leaves pendingResult, so the next claim replays the result and finishes the clean-up.
+        await cleanStoppedWorkspace(run, body, saved, settings);
+    }
     finish(run, body.outcome);
 }
 
@@ -335,17 +360,21 @@ function waitForClaim(ms, timers, signal) {
 export function createDispatcher({
     config, board, jobs, state, log, clock = Date, timers = globalThis, projects = readProjects(config),
     checkHealth = createHealthCheck(config, { projects }),
+    usage = createUsageCheck({ apiKey: readModelConfig().apiKey, timers }),
 }) {
     const { holder, intervals } = config;
     const shutdownController = new AbortController();
     const shutdown = shutdownController.signal;
     const secrets = [config.token, ...environmentSecrets()];
-    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects };
     let idleSince;
     let active;
     let lifetime;
     let stopReason;
     let claimable = { all: true, failed: [] };
+    const healthy = () => claimable.all && claimable.failed.length === 0;
+    const status = createStatusReporter({ board, log, secrets });
+    const waits = createWaits({ state, board, status, log, clock, usage, healthy });
+    const settings = { clock, timers, intervals, shutdown, dataDir: config.dataDir, projects, waits };
 
     async function adopt(run) {
         const { fields, ctx } = run;
@@ -401,6 +430,8 @@ export function createDispatcher({
             if (await withRunContext(run.ctx, () => adopt(run))) return;
         }
         if (shutdown.aborted) return;
+        await waits.refresh();
+        if (await waits.holds()) return;
         const scope = claimScope(claimable, projects.ids);
         if (scope === undefined) return;
         const claimed = await board.claim(holder, scope);
@@ -439,8 +470,11 @@ export function createDispatcher({
     async function loop() {
         state.acquireLock();
         try {
+            // Read before harness_start is written: it is the last line of the run before this start.
+            const since = lastLogTime(runLogFile(config.dataDir));
             log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
             claimable = { all: false, failed: [] };
+            await waits.announce(since);
             await sweepStartup();
             const health = monitorHealth({
                 check: checkHealth, report: board.health, log, intervalMs: intervals.healthMs, wait, signal: shutdown,
@@ -505,7 +539,7 @@ async function main() {
     const sha = await harnessSha(fileURLToPath(new URL(".", import.meta.url)));
     const state = createState(config.dataDir);
     const log = createRunLog({
-        file: join(config.dataDir, "state", "run-log.jsonl"), sha, secrets: [config.token], mirror: createMirror(),
+        file: runLogFile(config.dataDir), sha, secrets: [config.token], mirror: createMirror(),
     });
     const board = createBoardClient({ ...config, retryDelaysMs: config.intervals.retryDelaysMs, log });
     const dispatcher = createDispatcher({ config, board, jobs, state, log });

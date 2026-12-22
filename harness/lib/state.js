@@ -81,6 +81,7 @@ export function createState(dataDir, { bootId = readBootId() } = {}) {
     const root = join(dataDir, "state");
     const current = join(root, "current.json");
     const lock = join(root, "harness.pid");
+    const wait = join(root, "wait.json");
     const lockText = `${JSON.stringify({ pid: process.pid, boot: bootId })}\n`;
     const journalPath = (card) => join(root, "journal", `card-${fileId(card)}.jsonl`);
     const manifestPath = (card, threadId) => join(root, "attempts", `card-${fileId(card)}-${fileId(threadId)}.json`);
@@ -117,6 +118,9 @@ export function createState(dataDir, { bootId = readBootId() } = {}) {
         readCurrent: () => readJson(current),
         writeCurrent: (value) => atomicJson(current, value),
         clearCurrent: () => rmSync(current, { force: true }),
+        readWait: () => readJson(wait),
+        writeWait: (value) => atomicJson(wait, value),
+        clearWait: () => rmSync(wait, { force: true }),
         acquireLock,
         releaseLock,
         readManifest: (card, threadId) => readJson(manifestPath(card, threadId)),

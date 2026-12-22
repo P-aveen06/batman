@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { entrypoint, task as omegaTask } from "@future-agi/omega-core";
+import { entrypoint, ModelProviderHttpError, task as omegaTask } from "@future-agi/omega-core";
 import { createDispatcher, createMirror } from "../dispatcher.js";
 import { STEPS as shipSteps } from "../jobs/ship.js";
 import { STEPS as validationSteps } from "../jobs/validation.js";
@@ -55,6 +55,10 @@ function routeFake(fake, req, res, body) {
 function routeBoard(fake, req, res, body) {
     if (req.method !== "POST" || req.headers.authorization !== `Bearer ${token}`) return reply(res, 401, {});
     if (req.url === "/api/harness/health") return healthReply(fake, req, res, body);
+    if (req.url === "/api/harness/status") {
+        fake.statuses.push(body);
+        return reply(res, 200, {});
+    }
     if (req.url === "/api/harness/claim") {
         fake.claims++;
         fake.claimBodies.push(body);
@@ -93,7 +97,7 @@ function routeBoard(fake, req, res, body) {
 async function setup(t, overrides = {}, mirror) {
     const dir = mkdtempSync(join(tmpdir(), "nightshift-dispatcher-"));
     const fake = { job: "build", queued: true, epochs: 0, hold: false, results: new Map(), events: new Map(), resultRequests: [],
-        faults: new Map(), claims: 0, claimBodies: [], healthReports: [], calls: [], tasks: {} };
+        faults: new Map(), claims: 0, claimBodies: [], healthReports: [], calls: [], tasks: {}, statuses: [] };
     const server = createServer(async (req, res) => {
         let text = "";
         for await (const chunk of req) text += chunk;
@@ -128,7 +132,7 @@ async function setup(t, overrides = {}, mirror) {
     };
 }
 
-async function setupJob(t, name, steps) {
+async function setupJob(t, name, steps, options = {}) {
     const h = await setup(t);
     h.fake.job = name;
     const activities = steps.slice(0, -1).map((step) => loggedStep(step, async () => {
@@ -148,7 +152,8 @@ async function setupJob(t, name, steps) {
             });
         },
     };
-    h.dispatcher = createDispatcher({ ...h, checkHealth: async () => [], jobs: { [name]: job } });
+    h.jobs = { [name]: job };
+    h.dispatcher = createDispatcher({ ...h, checkHealth: async () => [], ...options });
     return h;
 }
 
@@ -1139,4 +1144,170 @@ test("an unstoppable Tirion exits the harness with code 1 even while its child h
     assert.ok(existsSync(pidFile));
     assert.ok(h.logs().some(({ event, details }) => event === "recovery" && details?.reason === "tirion_unstoppable"));
     assert.equal(h.fake.resultRequests.length, 0);
+});
+
+// The wait tests run on a clock that the test moves by hand, so no test sleeps.
+const START = Date.parse("2026-12-22T10:00:00.000Z");
+const MINUTE = 60_000;
+const iso = (ms) => new Date(ms).toISOString();
+const noUsage = async () => null;
+const limitError = () => new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402);
+const networkError = () => new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+
+function manualClock() {
+    let now = START;
+    return { now: () => now, advance: (ms) => { now += ms; } };
+}
+
+// Runs the dispatcher on the manual clock in half-minute steps, until the clock reaches `end`.
+async function runUntil(h, clock, end) {
+    while (clock.now() < end) {
+        clock.advance(30_000);
+        await h.dispatcher.runOnce();
+    }
+}
+
+test("a usage limit waits the card: no claim until the reset, a waiting status each minute, then the same thread resumes", async (t) => {
+    const clock = manualClock();
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
+    const ran = [];
+    let limits = 1;
+    h.fake.beforeStep = (step) => {
+        ran.push(step);
+        if (step === "02-two" && limits-- > 0) throw limitError();
+    };
+    await h.dispatcher.runOnce();
+    const [waiting] = h.fake.results.values();
+    assert.equal(waiting.outcome, "waiting");
+    assert.deepEqual(waiting.wait, { code: "usage_limit", resume_at: iso(START + 15 * MINUTE) });
+    assert.deepEqual(h.fake.statuses, [{ state: "waiting", code: "usage_limit", resume_at: iso(START + 15 * MINUTE), since: iso(START) }]);
+    assert.ok(existsSync(h.workspace), "a waiting card keeps its workspace");
+
+    const claims = h.fake.claims;
+    await runUntil(h, clock, START + 14 * MINUTE);
+    assert.equal(h.fake.claims, claims, "no card is claimed while the wait holds");
+    assert.equal(h.fake.statuses.filter(({ state }) => state === "waiting").length, 15, "waiting is repeated every minute");
+
+    clock.advance(MINUTE);
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    assert.equal(h.fake.statuses.at(-1).state, "running");
+    assert.deepEqual([...h.fake.results.values()].map(({ outcome }) => outcome), ["waiting", "done"]);
+    assert.deepEqual(ran, ["01-one", "02-two", "02-two"], "the finished step is not run again");
+    assert.ok(h.logs().some(({ event, step }) => event === "step_replayed" && step === "01-one"));
+    assert.deepEqual(h.logs().find(({ event }) => event === "wait_ended").details, { code: "usage_limit", waited_ms: 15 * MINUTE, reason: "time" });
+    assert.equal(h.logs().filter(({ event }) => event === "wait_started").length, 1);
+});
+
+test("two usage limits in a row wait 15 and then 30 minutes, and each result has its own key", async (t) => {
+    const clock = manualClock();
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
+    let limits = 2;
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two" && limits-- > 0) throw limitError();
+    };
+    await h.dispatcher.runOnce();
+    clock.advance(15 * MINUTE);
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    const [, second] = h.fake.results.values();
+    assert.deepEqual(second.wait, { code: "usage_limit", resume_at: iso(START + 45 * MINUTE) });
+    clock.advance(30 * MINUTE);
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    assert.deepEqual([...h.fake.results.values()].map(({ outcome }) => outcome), ["waiting", "waiting", "done"]);
+    assert.equal(new Set(h.fake.results.keys()).size, 3);
+});
+
+test("a restart in the middle of a wait keeps the saved wait, and the board is told it is waiting", async (t) => {
+    const clock = manualClock();
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two") throw limitError();
+    };
+    await h.dispatcher.runOnce();
+    const saved = h.state.readWait();
+    clock.advance(5 * MINUTE);
+    const restarted = createDispatcher({ ...h, checkHealth: async () => [], clock, usage: noUsage });
+    const claims = h.fake.claims;
+    const started = restarted.start();
+    await until(() => h.fake.statuses.length === 2);
+    assert.deepEqual(h.fake.statuses[1], { state: "waiting", code: "usage_limit", resume_at: saved.resumeAt, since: saved.since });
+    assert.deepEqual(h.state.readWait(), saved, "the restart does not move the wait");
+    assert.equal(h.fake.claims, claims, "no claim while the restarted harness waits");
+    await restarted.stop();
+    await started;
+});
+
+test("a start says running, since the last line of the run log before it", async (t) => {
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"]);
+    h.log.info("idle");
+    const [previous] = h.logs().slice(-1);
+    const started = h.dispatcher.start();
+    await until(() => h.fake.statuses.length >= 1);
+    assert.deepEqual(h.fake.statuses[0], { state: "running", since: previous.ts });
+    await h.dispatcher.stop();
+    await started;
+});
+
+test("an OpenCode limit ends early when its usage address shows no limit, asked once an hour", async (t) => {
+    const clock = manualClock();
+    const asked = [];
+    const usage = async () => {
+        asked.push(clock.now());
+        return asked.length === 1 ? { limited: true, resumeAt: START + 3 * 60 * MINUTE } : { limited: false };
+    };
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage });
+    let limits = 1;
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two" && limits-- > 0) throw limitError();
+    };
+    await h.dispatcher.runOnce();
+    const [waiting] = h.fake.results.values();
+    // The usage check hands over the resume time it has already worked out, so the wait takes it as it is.
+    assert.deepEqual(waiting.wait, { code: "usage_limit", resume_at: iso(START + 3 * 60 * MINUTE) });
+    await runUntil(h, clock, START + 60 * MINUTE - 30_000);
+    assert.deepEqual(asked, [START], "the usage address is not asked again before an hour");
+    clock.advance(30_000);
+    h.fake.queued = true;
+    await h.dispatcher.runOnce();
+    assert.deepEqual(asked, [START, START + 60 * MINUTE]);
+    assert.equal(h.logs().find(({ event }) => event === "wait_ended").details.reason, "limit_reset");
+    assert.deepEqual([...h.fake.results.values()].map(({ outcome }) => outcome), ["waiting", "done"]);
+});
+
+test("outages wait 1, 2, 5, 10 and 15 minutes, and a sixth failure in a row fails the card while every service answers", async (t) => {
+    const clock = manualClock();
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two") throw networkError();
+    };
+    await h.dispatcher.runOnce();
+    for (const minutes of [1, 2, 5, 10, 15]) {
+        clock.advance(minutes * MINUTE);
+        h.fake.queued = true;
+        await h.dispatcher.runOnce();
+    }
+    const saved = [...h.fake.results.values()];
+    assert.deepEqual(saved.map(({ outcome }) => outcome), ["waiting", "waiting", "waiting", "waiting", "waiting", "failed"]);
+    assert.deepEqual(saved.slice(0, 5).map(({ wait }) => wait.code), Array(5).fill("network"));
+    assert.deepEqual(saved.slice(0, 5).map(({ wait }) => wait.resume_at), [1, 3, 8, 18, 33].map((minutes) => iso(START + minutes * MINUTE)));
+    assert.equal(saved[5].remarks, "Kept failing with a connection error, although every service answers: fetch failed");
+    assert.equal(h.state.readWait(), null, "the streak ends with the card");
+});
+
+test("a result that could not be posted is posted again with its wait, and the wait starts only then", async (t) => {
+    const clock = manualClock();
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, usage: noUsage });
+    h.fake.beforeStep = (step) => {
+        if (step === "02-two") throw limitError();
+    };
+    h.fake.faults.set("result", [503, 503, 503]);
+    await assert.rejects(h.dispatcher.runOnce(), /Board HTTP 503/);
+    assert.ok(h.state.readCurrent().pendingWait, "the wait is kept with the unposted result");
+    assert.equal(h.state.readWait(), null, "no wait starts before the board has the result");
+    await h.dispatcher.runOnce();
+    assert.equal([...h.fake.results.values()][0].outcome, "waiting");
+    assert.equal(h.state.readWait().active, true);
+    assert.equal(h.fake.statuses.at(-1).state, "waiting");
 });

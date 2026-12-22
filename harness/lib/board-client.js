@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { DEFAULT_RETRY_DELAYS_MS, environmentSecrets, safeText, trimBoardUrl } from "./config.js";
+import { createContact } from "./contact.js";
 
 export class BoardError extends Error {
     constructor(status, message, failureKind = null) {
@@ -52,15 +53,22 @@ function flattenTasks(body) {
 
 export function createBoardClient({
     boardUrl, token, fetch = globalThis.fetch, sleep = delay, timeoutSignal = (ms) => AbortSignal.timeout(ms),
-    retryDelaysMs = DEFAULT_RETRY_DELAYS_MS, log,
+    retryDelaysMs = DEFAULT_RETRY_DELAYS_MS, log, contact = createContact(),
 }) {
     const base = trimBoardUrl(boardUrl);
     const prefix = `${base}/api/harness`;
     const secrets = [token, ...environmentSecrets()];
 
     async function send(url, options) {
+        let response;
         try {
-            const response = await fetch(url, options);
+            response = await fetch(url, options);
+        } catch {
+            contact.missed();
+            throw new BoardError(undefined, "Board request failed", "transient");
+        }
+        contact.answered();
+        try {
             // Release unused response bodies before retrying; never include them in an error.
             if (response.status >= 500 || response.status === 409) await response.body?.cancel().catch(() => {});
             return await readResponse(response, secrets);
@@ -104,6 +112,9 @@ export function createBoardClient({
         tasks,
         claim: (holder, projects) => post("/claim", projects === undefined || projects === null ? { holder } : { holder, projects }),
         health: (body, signal) => post("/health", body, undefined, signal),
+        // One attempt only: a status that is not sent now is replaced by the next one.
+        status: (body, signal) => post("/status", body, undefined, signal, { retryDelays: [] }),
+        lostContact: contact.take,
         heartbeat: (id, epoch) => task(id, epoch, "heartbeat", {}, HEARTBEAT),
         result: (id, epoch, body) => task(id, epoch, "result", body),
         event: (id, epoch, body) => task(id, epoch, "events", body),

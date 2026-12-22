@@ -512,12 +512,24 @@ test("a Planner outage is tried again by its step, and the build then finishes",
     assert.deepEqual(failed.map(({ step, details }) => [step, details.retry]), [["02-plan", true]]);
 });
 
+test("a Tirion usage limit waits the card with its own code, and Tirion is not run again at once", async (t) => {
+    const h = await setupInstalledBuild(t);
+    tirionRuns(h, "FAKE_TIRION_MODE=limit");
+    await h.dispatch("build");
+    assert.equal(h.results[0].outcome, "waiting");
+    assert.equal(h.results[0].wait.code, "usage_limit");
+    assert.equal(h.entries().filter(({ event }) => event === "tirion_run").length, 1);
+    assert.equal(h.entries().find(({ event }) => event === "wait_started").details.source, "chatgpt");
+});
+
 test("a Planner usage limit fails its step at once, with no retry and no Tirion run", async (t) => {
     const h = await setupInstalledBuild(t);
     h.config = { ...h.config, stepRetry: { ...STEP_RETRY, initialIntervalMs: 0, maxIntervalMs: 0 } };
     h.agents.runPlanner = async () => { throw new ModelProviderHttpError("Model provider opencode failed: 402 payment required", 402); };
     await h.dispatch("build");
-    assert.equal(h.results[0].outcome, "failed");
+    // A usage limit waits the card instead of failing it. The step itself still fails at once, without a retry.
+    assert.equal(h.results[0].outcome, "waiting");
+    assert.equal(h.results[0].wait.code, "usage_limit");
     const failed = h.entries().filter(({ event }) => event === "step_failed");
     assert.deepEqual(failed.map(({ details }) => details.retry), [undefined]);
     assert.ok(!h.entries().some(({ event }) => event === "tirion_run"));

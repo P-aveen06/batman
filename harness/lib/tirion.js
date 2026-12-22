@@ -21,10 +21,11 @@ export class UnstoppableProcessError extends Error {
 
 // A Tirion run that ended without its result. The kind says whether another try can help.
 export class TirionFailedError extends Error {
-    constructor(message, { failureKind = null } = {}) {
+    constructor(message, { failureKind = null, waitCode = null } = {}) {
         super(message);
         this.name = "TirionFailedError";
         this.failureKind = failureKind;
+        this.waitCode = waitCode;
         this.source = "chatgpt";
     }
 }
@@ -312,8 +313,9 @@ async function collectRun({ workspace, briefText, resultFile, signal, log, confi
         }
         stdout = run.stdout();
         writeFileSync(stdoutFile, clean(stdout), { flag: "wx", mode: 0o600 });
-        writeFileSync(stderrFile, clean(run.stderr()), { flag: "wx", mode: 0o600 });
-        return { exit, result, stdout, reason: result ? undefined : missingResultReason(exit, signal) };
+        const stderr = run.stderr();
+        writeFileSync(stderrFile, clean(stderr), { flag: "wx", mode: 0o600 });
+        return { exit, result, stdout, stderr, reason: result ? undefined : missingResultReason(exit, signal) };
     } catch (error) {
         if (error instanceof UnstoppableProcessError) throw error;
         return { exit, result, stdout, reason: safeError(error, redactions) };
@@ -362,6 +364,42 @@ export function parseTirionEvents(stdout) {
     return { events, unparsed };
 }
 
+// Usage limits show in the error fields of a run, as a message or a reason. The final text is the model's own words and never counts.
+const LIMIT_TEXT = /usage[ _-]?limit|rate[ _-]?limit|quota|too many requests|\b429\b|limit (?:reached|exceeded)/iu;
+const OUTAGE_CATEGORIES = new Set(["transport", "network", "timeout", "overloaded"]);
+const FAILURE_EVENT = /error|retry|failed|notice/iu;
+
+// The reason, category and message of an error, and the category of its last failure. No other field is read.
+function errorRecord(value) {
+    if (typeof value === "string") return { text: value };
+    if (!value || typeof value !== "object") return { text: "" };
+    const last = value.recovery?.last_failure;
+    const parts = [value.reason, value.category, value.message, last?.category];
+    return {
+        text: parts.filter((part) => typeof part === "string").join("\n"),
+        category: [last?.category, value.category].find((part) => typeof part === "string"),
+        reason: value.reason,
+        exhausted: value.recovery?.exhausted === true,
+    };
+}
+
+const isFailureEvent = (event) => [event?.kind, event?.type].some((name) => typeof name === "string" && FAILURE_EVENT.test(name));
+const isOutage = (record) => OUTAGE_CATEGORIES.has(record.category) || (record.reason === "idle_timeout" && record.exhausted);
+
+// The failure of a Tirion run that did not succeed: a usage limit, or an outage that a later try may outlast. Null otherwise.
+export function tirionFailure({ exit, result, stderr = "", events = [], aborted = false }) {
+    if (aborted || (exit?.code === 0 && result?.exit_classification === "success")) return null;
+    const records = [
+        errorRecord(result?.stop_reason), errorRecord(result?.outcome?.reason), errorRecord(result?.incomplete), errorRecord(result?.error),
+        { text: stderr },
+        ...events.filter(isFailureEvent).flatMap((event) => [errorRecord(event), errorRecord(event.payload)]),
+    ];
+    if (records.some((record) => LIMIT_TEXT.test(record.text))) return { kind: "limit", code: "usage_limit" };
+    const outage = records.find(isOutage);
+    if (!outage) return null;
+    return { kind: "outage", code: outage.category === "overloaded" ? "service_down" : "network" };
+}
+
 export async function runTirion(input) {
     const { config, log, signal, card, job, attempt, step } = input;
     const started = performance.now();
@@ -372,7 +410,7 @@ export async function runTirion(input) {
     const redactions = [...new Set(secrets.flatMap((text) => [text, JSON.stringify(text).slice(1, -1)]))]
         .sort((a, b) => b.length - a.length);
     const clean = (value) => typeof value === "string" ? safeText(value, redactions) : null;
-    const { exit, result, stdout, reason } = await collectRun(input, argv, clean, redactions);
+    const { exit, result, stdout, stderr, reason } = await collectRun(input, argv, clean, redactions);
     const rawClassification = result?.exit_classification;
     const exitClassification = clean(rawClassification);
     const ok = exit?.code === 0 && rawClassification === "success";
@@ -384,6 +422,7 @@ export async function runTirion(input) {
     const duration_ms = Math.round(performance.now() - started);
     const scope = { card, job, attempt, step, session_alias: clean(input.alias) };
     const { events, unparsed } = parseTirionEvents(stdout);
+    const failure = tirionFailure({ exit, result, stderr, events, aborted: signal?.aborted ?? false });
     for (const data of events) writeTirionLog(config.dataDir, { event: "tirion_event", ...scope, data }, clean);
     const finalText = clean(result?.final_text) ?? "";
     writeTirionLog(config.dataDir, {
@@ -403,5 +442,5 @@ export async function runTirion(input) {
     } catch {
         throw new Error("Unable to write Tirion run log");
     }
-    return { ok, seconds: duration_ms / 1_000, finalText, usage, exitClassification };
+    return { ok, seconds: duration_ms / 1_000, finalText, usage, exitClassification, failure };
 }

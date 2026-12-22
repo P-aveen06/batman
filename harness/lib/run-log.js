@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { environmentSecrets, safeText } from "./config.js";
 
@@ -8,6 +8,7 @@ export const RUN_EVENTS = Object.freeze([
     "harness_start", "recovery", "claim", "step_started", "step_succeeded", "step_failed", "step_replayed",
     "hold_requested", "paused", "resumed", "lease_lost", "card_moved", "limit_hit", "model_call", "tool_call",
     "tirion_run", "idle", "shutdown", "health_check_failed", "health_check_recovered", "workspace_cleanup",
+    "wait_started", "wait_ended",
 ]);
 
 const LEVELS = new Set(["info", "warn", "error"]);
@@ -85,5 +86,40 @@ export async function harnessSha(repoDir) {
         return stdout.trim() || "unknown";
     } catch {
         return "unknown";
+    }
+}
+
+export const runLogFile = (dataDir) => join(dataDir, "state", "run-log.jsonl");
+
+const TAIL_BYTES = 64 * 1024;
+
+function timeOf(line) {
+    try {
+        const { ts } = JSON.parse(line);
+        return typeof ts === "string" ? ts : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+// The ts of the last complete line in the last 64 KB of the log. A line cut at either end of that window is not read.
+export function lastLogTime(file) {
+    let fd;
+    try {
+        fd = openSync(file, "r");
+    } catch (error) {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+    }
+    try {
+        const { size } = fstatSync(fd);
+        const start = Math.max(0, size - TAIL_BYTES);
+        const buffer = Buffer.alloc(size - start);
+        readSync(fd, buffer, 0, buffer.length, start);
+        // The first line may begin before the window. The last one has no newline after it yet, so it may be cut.
+        const lines = buffer.toString("utf8").split("\n").slice(start > 0 ? 1 : 0, -1);
+        return lines.reverse().map(timeOf).find(Boolean);
+    } finally {
+        closeSync(fd);
     }
 }

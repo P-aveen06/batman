@@ -94,6 +94,9 @@ function boardFixture(h) {
             return { task: structuredClone(h.card), lease: { epoch_id: "test-lease", holder, job } };
         },
         async heartbeat() { return { hold_requested: h.hold }; },
+        // No lost contact and no status route are needed by these job tests.
+        lostContact: () => null,
+        async status() {},
         async saveAcceptanceChecks(id, epoch, checks, key) {
             assert.equal(id, h.card.id);
             assert.equal(epoch, "test-lease");
@@ -146,7 +149,8 @@ export async function setupJobs(t, override = {}) {
 }
 
 function attachDispatcher(h) {
-    h.dispatcher = createDispatcher({ ...h, jobs: Object.fromEntries(Object.entries(JOBS).map(([name, job]) => [name, {
+    // No test reaches the OpenCode usage address: a test that needs a usage answer sets h.usage.
+    h.dispatcher = createDispatcher({ ...h, usage: h.usage ?? (async () => null), jobs: Object.fromEntries(Object.entries(JOBS).map(([name, job]) => [name, {
         ...job, create: ({ journal }) => job.create({ journal: h.wrapJournal?.(journal) ?? journal,
             agents: h.agents, config: h.config, githubApiUrl: h.apiUrl }),
     }])) });

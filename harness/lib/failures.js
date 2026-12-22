@@ -42,9 +42,18 @@ function inferredModelKind(error) {
     return transientModelErrorClass(error) === undefined ? null : "transient";
 }
 
+const WAIT_CODES = new Set(["network", "service_down"]);
+
+// What a wait is for: a usage limit, a server that answered with an error, or a connection that failed.
+function waitCode(kind, node) {
+    if (kind === "limit") return "usage_limit";
+    if (WAIT_CODES.has(node.waitCode)) return node.waitCode;
+    return Number.isInteger(node.status) ? "service_down" : "network";
+}
+
 function details(kind, node, source) {
     const { retryAfterMs } = node;
-    return { kind, source, retryAfterMs: Number.isFinite(retryAfterMs) ? retryAfterMs : undefined };
+    return { kind, source, retryAfterMs: Number.isFinite(retryAfterMs) ? retryAfterMs : undefined, code: waitCode(kind, node) };
 }
 
 // An error from one of our classes carries its own kind, and that is trusted as it is, even when it is null.
@@ -62,7 +71,7 @@ function nested(error) {
 }
 
 // Walks the error, its cause and its aggregate errors, each node once and no deeper than MAX_DEPTH.
-export function failureInfo(error) {
+export function failureDetail(error) {
     const seen = new Set();
     let best = null;
     const visit = (node, depth) => {
@@ -73,7 +82,12 @@ export function failureInfo(error) {
         for (const child of nested(node)) visit(child, depth + 1);
     };
     visit(error, 0);
-    return best ?? { kind: null, source: null, retryAfterMs: undefined };
+    return best ?? { kind: null, source: null, retryAfterMs: undefined, code: undefined };
+}
+
+export function failureInfo(error) {
+    const { kind, source, retryAfterMs } = failureDetail(error);
+    return { kind, source, retryAfterMs };
 }
 
 export function failureKind(error) {

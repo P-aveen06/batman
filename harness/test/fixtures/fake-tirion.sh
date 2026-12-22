@@ -58,8 +58,10 @@ printf '{"type":"tool_call_started","tool":"fixture","message":"env=%s,%s,%s,%s,
 classification=success
 status=completed
 exit_code=0
+stop_reason=null
 case "$mode" in
     fail|incomplete-zero) classification=incomplete; status=incomplete; [ "$mode" != fail ] || exit_code=1 ;;
+    limit) classification=incomplete; status=incomplete; exit_code=1; stop_reason='"usage_limit"' ;;
     success-nonzero) exit_code=7 ;;
     invalid) printf '{"bad":"fake-token-harness-42"' > "$result"; exit 0 ;;
     missing) exit 0 ;;
@@ -83,6 +85,7 @@ cat > "$result" <<EOF
         "turn": {"input_tokens": 14, "output_tokens": 4, "cached_input_tokens": 2, "reasoning_output_tokens": 1},
         "session": {"input_tokens": 30, "output_tokens": 8}
     },
+    "stop_reason": $stop_reason,
     "provider_requests": [{}, {}]
 }
 EOF

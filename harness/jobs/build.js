@@ -145,13 +145,19 @@ async function implement(run, config, stepId, startCommit, briefText, message) {
     }
     let { result, tokens } = await tirionAttempt(run, config, stepId, startCommit, briefText);
     // Tirion can stop before its work is done. One more run from a clean reset usually finishes it.
-    if (result.exitClassification === "incomplete" && !leaseSignal?.aborted) {
+    // A run that hit a limit or an outage is not tried again at once: the same limit or outage would stop it again.
+    if (result.exitClassification === "incomplete" && !result.failure && !leaseSignal?.aborted) {
         log.warn("recovery", { details: { reason: "tirion_incomplete" } });
         const second = await tirionAttempt(run, config, stepId, startCommit, briefText);
         result = second.result;
         tokens = sumTokens(tokens, second.tokens);
     }
-    if (!result.ok) throw new TirionFailedError(`Tirion did not complete successfully (${result.exitClassification ?? "no result"})`);
+    if (!result.ok) {
+        const { failure } = result;
+        throw new TirionFailedError(`Tirion did not complete successfully (${result.exitClassification ?? "no result"})`, {
+            failureKind: failure?.kind ?? null, waitCode: failure?.code ?? null,
+        });
+    }
     leaseSignal?.throwIfAborted();
     const summary = { finalText: result.finalText, tokens };
     run.save(name, summary);
