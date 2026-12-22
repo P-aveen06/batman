@@ -1,0 +1,126 @@
+:is(.projects-page) { gap: 24px; }
+
+:where(.projects-page) .needs-you {
+    padding: 0;
+    overflow: hidden;
+    border-color: #f5c2cc;
+    background: #fff5f7;
+}
+
+:where(.projects-page) .needs-you-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 14px;
+    padding: 16px 20px;
+    border-bottom: 1px solid #f5c2cc;
+}
+
+:where(.projects-page) .needs-you-head h2 { font-size: 20px; }
+
+:where(.projects-page) .needs-you-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+:where(.projects-page) .needs-you-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    padding: 16px 20px;
+}
+
+:where(.projects-page) .needs-you-item + .needs-you-item { border-top: 1px solid #f5c2cc; }
+
+:where(.projects-page) .needs-you-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 320px;
+}
+
+:where(.projects-page) .needs-you-text p { margin: 0; }
+:where(.projects-page) .needs-you-title { font-weight: 700; }
+
+:where(.projects-page) .needs-you-item .btn-secondary {
+    background: #fff;
+    text-decoration: none;
+    color: var(--ink);
+}
+
+:where(.projects-page) .project-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 20px;
+}
+
+:where(.projects-page) .project-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+:where(.projects-page) .project-card-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+}
+
+:where(.projects-page) .project-card-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+}
+
+:where(.projects-page) .project-card-title h2 { font-size: 22px; overflow-wrap: anywhere; }
+
+:where(.projects-page) .project-repo {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+:where(.projects-page) .project-description { margin: 0; }
+
+:where(.projects-page) .project-counts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+:where(.projects-page) .project-count-main { font-weight: 700; }
+
+:where(.projects-page) .project-card-foot {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    margin-top: auto;
+}
+
+:where(.projects-page) .project-card-foot > span {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+:where(.projects-page) .project-open {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target);
+    font-weight: 700;
+}
+
+.projects-page .error-message { margin: 0; }

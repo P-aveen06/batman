@@ -1,0 +1,301 @@
+/* Project header (shared by the Modules and Board pages) and the Modules page. */
+
+:where(.modules-page, .board-page) .project-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+:where(.modules-page, .board-page) .project-title-row > .project-autopilot {
+    margin-left: auto;
+}
+
+:where(.modules-page, .board-page) .project-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 20px;
+}
+
+:where(.modules-page, .board-page) .project-name {
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+:where(.modules-page, .board-page) .project-repo {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+:where(.modules-page, .board-page) .project-tabs {
+    gap: 24px;
+    border-bottom: 1px solid var(--line);
+}
+
+:where(.modules-page, .board-page) .project-tabs a {
+    padding: 0 4px;
+    font-size: 15px;
+}
+
+:where(.modules-page) .modules-intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px 24px;
+}
+
+:where(.modules-page) .modules-intro-text {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 680px;
+    min-width: 0;
+}
+
+:where(.modules-page) .modules-intro-text p {
+    margin: 0;
+    color: var(--muted);
+}
+
+:where(.modules-page) .modules-intro-text .modules-off-note {
+    color: var(--ink);
+    font-weight: 600;
+}
+
+:where(.modules-page) .finished-modules {
+    padding: 0;
+    overflow: hidden;
+}
+
+:where(.modules-page) .finished-toggle {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: var(--target);
+    padding: 12px 20px;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font-weight: 600;
+    text-align: left;
+}
+
+:where(.modules-page) .finished-action {
+    color: var(--link);
+}
+
+:where(.modules-page) .finished-list {
+    margin: 0;
+    padding: 0 20px 14px 44px;
+    color: var(--muted);
+}
+
+:where(.modules-page) .module-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+:where(.modules-page) .module-item {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    min-width: 0;
+}
+
+:where(.modules-page) .module-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    padding: 18px 20px;
+}
+
+:where(.modules-page) .module-toggle {
+    display: flex;
+    flex: 1 1 260px;
+    align-items: flex-start;
+    gap: 16px;
+    min-width: 0;
+    min-height: var(--target);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
+}
+
+:where(.modules-page) .module-number {
+    min-width: 1.2em;
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--muted);
+}
+
+:where(.modules-page) .module-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+:where(.modules-page) .module-name {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+:where(.modules-page) .module-goal {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+:where(.modules-page) .module-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    margin-left: auto;
+}
+
+:where(.modules-page) .module-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 160px;
+}
+
+:where(.modules-page) .module-progress-text {
+    font-size: 13px;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+:where(.modules-page) .module-progress .progress {
+    width: 100%;
+}
+
+:where(.modules-page) .module-subtasks {
+    margin: 0 20px;
+    padding: 4px 0 8px;
+    border-top: 1px solid var(--line);
+}
+
+:where(.modules-page) .subtask-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+:where(.modules-page) .subtask-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    min-height: var(--target);
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+:where(.modules-page) .subtask-row:last-child {
+    border-bottom: 0;
+}
+
+:where(.modules-page) .subtask-title {
+    flex: 1 1 260px;
+    min-width: 0;
+    color: var(--ink);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    text-decoration: none;
+}
+
+:where(.modules-page) .subtask-title:hover {
+    text-decoration: underline;
+}
+
+:where(.modules-page) .subtask-type,
+:where(.modules-page) .subtask-criteria,
+:where(.modules-page) .subtask-autopilot {
+    font-size: 14px;
+    color: var(--muted);
+}
+
+:where(.modules-page) .subtask-row .chip {
+    margin-left: auto;
+}
+
+:where(.modules-page) .single-subtasks {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+:where(.modules-page) .single-subtasks-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+}
+
+:where(.modules-page) .single-subtasks-head h2 {
+    font-size: 18px;
+}
+
+:where(.modules-page) .single-subtasks .subtask-list {
+    padding: 0 20px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+@media (max-width: 640px) {
+    :where(.modules-page, .board-page) .project-title-row > .project-autopilot {
+        flex: 1 1 100%;
+        margin-left: 0;
+    }
+
+    :where(.modules-page) .module-head {
+        padding: 16px;
+    }
+
+    :where(.modules-page) .module-meta {
+        width: 100%;
+        margin-left: 0;
+        justify-content: space-between;
+    }
+
+    :where(.modules-page) .module-progress {
+        min-width: 0;
+        flex: 1 1 160px;
+    }
+
+    :where(.modules-page) .module-subtasks {
+        margin: 0 16px;
+    }
+
+    :where(.modules-page) .subtask-row .chip {
+        margin-left: 0;
+    }
+
+    :where(.modules-page) .single-subtasks .subtask-list {
+        padding: 0 16px;
+    }
+
+    :where(.modules-page, .board-page) .project-name {
+        font-size: 24px;
+    }
+}

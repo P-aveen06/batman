@@ -1,0 +1,426 @@
+/* New module, New subtask and the criteria/subtask editors they share. */
+
+:is(.new-module) {
+    gap: 24px;
+}
+
+.new-module .field {
+    gap: 2px;
+}
+
+:where(.new-module) .new-task-form {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+}
+
+:where(.new-module) .eyebrow {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+:where(.new-module) .page-title {
+    font-size: 28px;
+}
+
+:where(.new-module) .module-head {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+:where(.new-module) .module-title-input,
+:where(.new-module) .module-goal-input {
+    width: 100%;
+    min-height: var(--target);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+}
+
+:where(.new-module) .module-title-input {
+    font-family: var(--font-display);
+    font-size: 30px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+:where(.new-module) .module-goal-input {
+    font-size: 16px;
+}
+
+:where(.new-module) .module-picks {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+:where(.new-module) .pill-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+:where(.new-module) .pill {
+    min-height: var(--target);
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--card);
+    color: #44403c;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+:where(.new-module) .pill[aria-pressed="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fff;
+}
+
+:where(.new-module) .module-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 20px;
+    align-items: flex-start;
+}
+
+:where(.new-module) .module-options > .options-panel {
+    flex: 1 1 100%;
+}
+
+:where(.new-module) .options-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card);
+}
+
+:where(.new-module) .options-title {
+    font-weight: 600;
+}
+
+/* Subtasks on the left, the selected one on the right. */
+:where(.new-module) .module-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card);
+    overflow: hidden;
+}
+
+:where(.new-module) .subtask-list-pane,
+:where(.new-module) .subtask-detail-pane {
+    min-width: 0;
+    padding: 22px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+:where(.new-module) .subtask-detail-pane {
+    border-left: 1px solid var(--line);
+    background: #fffdfa;
+}
+
+:where(.new-module) .pane-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 0 4px;
+}
+
+:where(.new-module) .pane-head h2 {
+    font-size: 19px;
+}
+
+:where(.new-module) .subtask-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+:where(.new-module) .subtask-row,
+:where(.new-module) .subtask-add {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 52px;
+    padding: 4px 6px 4px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    min-width: 0;
+}
+
+:where(.new-module) .subtask-row.is-selected {
+    background: #fff3e6;
+    border-color: #fdba74;
+}
+
+:where(.new-module) .subtask-add {
+    border-style: dashed;
+    border-color: #bfb3a6;
+}
+
+:where(.new-module) .subtask-number {
+    flex: 0 0 22px;
+    font-family: var(--font-display);
+    font-weight: 700;
+    color: var(--muted);
+}
+
+:where(.new-module) .subtask-title-input,
+:where(.new-module) .subtask-quick-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--target);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+}
+
+:where(.new-module) .subtask-quick-input {
+    font-weight: 500;
+}
+
+:where(.new-module) .subtask-tools {
+    display: flex;
+    flex: none;
+}
+
+:where(.new-module) .row-icon,
+:where(.new-module, .task-page) .criteria-remove {
+    flex: none;
+    width: var(--target);
+    height: var(--target);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 18px;
+    cursor: pointer;
+    padding: 0;
+}
+
+:where(.new-module) .row-icon:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+:where(.new-module) .subtask-count {
+    flex: none;
+    min-height: var(--target);
+    padding: 0 10px;
+    border: 0;
+    background: transparent;
+    color: var(--link);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+:where(.new-module) .hint {
+    margin: 0;
+    padding: 0 4px;
+}
+
+:where(.new-module) .subtask-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+}
+
+:where(.new-module) .subtask-editor-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+}
+
+:where(.new-module) .subtask-editor-title {
+    font-size: 19px;
+}
+
+:where(.new-module, .task-page) .type-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+:where(.new-module, .task-page) .type-choice {
+    min-height: var(--target);
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--card);
+    color: #44403c;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+:where(.new-module, .task-page) .type-choice[aria-pressed="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fff;
+}
+
+:where(.new-module) .subtask-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+:where(.new-module) .detail-actions {
+    display: flex;
+    justify-content: flex-end;
+}
+
+/* Criteria lists (module-wide, per subtask, and the edit form). */
+:where(.new-module, .task-page) .criteria-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+:where(.new-module, .task-page) .criteria-label {
+    font-weight: 600;
+}
+
+:where(.new-module, .task-page) .criteria-items {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+:where(.new-module, .task-page) .criteria-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+:where(.new-module, .task-page) .criteria-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--muted);
+}
+
+:where(.new-module, .task-page) .criteria-input {
+    min-height: var(--target);
+    padding: 9px 12px;
+    font-size: 14px;
+}
+
+:where(.new-module) .options-panel .criteria-list {
+    gap: 8px;
+}
+
+/* Submit bar: autopilot, API request, submit. */
+:where(.new-module) .submit-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card);
+    min-width: 0;
+}
+
+:where(.new-module) .submit-bar-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+:where(.new-module) .submit-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+:where(.new-module) .problem-list {
+    margin: 0;
+    padding-left: 18px;
+}
+
+:where(.new-module) .api-request {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+:where(.new-module) .api-request-code {
+    margin: 0;
+    max-height: 360px;
+    overflow: auto;
+    padding: 16px;
+    border-radius: 8px;
+    background: var(--ink);
+    color: #e7e0d8;
+    font: 400 13px/1.55 ui-monospace, Menlo, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+    :where(.new-module) .module-body {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    :where(.new-module) .subtask-detail-pane {
+        border-left: 0;
+        border-top: 1px solid var(--line);
+    }
+
+    :where(.new-module) .module-title-input {
+        font-size: 24px;
+    }
+
+    :where(.new-module) .submit-buttons {
+        width: 100%;
+    }
+
+    :where(.new-module) .submit-buttons > button {
+        flex: 1 1 auto;
+    }
+}

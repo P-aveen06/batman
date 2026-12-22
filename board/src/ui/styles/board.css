@@ -1,0 +1,372 @@
+/* Board page: filters, five kanban columns, cards and the error toast. */
+
+:where(.board-page) .board-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+}
+
+:where(.board-page) .board-search {
+    flex: 0 1 280px;
+}
+
+:where(.board-page) .board-module {
+    flex: 0 1 240px;
+}
+
+:where(.board-page) .board-filters .field > label {
+    font-size: 14px;
+}
+
+:where(.board-page) .board-off-note {
+    margin: 0;
+    font-weight: 600;
+    color: var(--chip-wait-fg);
+}
+
+:where(.board-page) .board-scroll {
+    --column-bg: #f0ebe5;
+    position: relative;
+    max-width: 100%;
+    overflow-x: auto;
+    padding-bottom: 6px;
+}
+
+:where(.board-page) .board-scroll .kanban-board-container {
+    background: transparent;
+    min-height: 0;
+    border-radius: 0;
+}
+
+:where(.board-page) .board-scroll .kanban-board {
+    display: flex;
+    align-items: stretch;
+    gap: 12px;
+    min-height: 0;
+    padding: 0;
+    overflow: visible;
+    scroll-behavior: auto;
+}
+
+:where(.board-page) .board-scroll .kanban-column {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 220px;
+    width: auto;
+    max-width: none;
+    max-height: none;
+    height: auto;
+    margin: 0;
+    padding: 14px 12px;
+    background: var(--column-bg);
+    border: 0;
+    border-radius: var(--radius);
+    box-shadow: none;
+    overflow: visible;
+}
+
+:where(.board-page) .board-scroll .column-content {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    max-height: none;
+    padding: 0;
+    overflow: visible;
+    background: transparent;
+}
+
+:where(.board-page) .board-scroll .column-empty-state {
+    height: auto;
+    margin: 0;
+    padding: 4px 2px;
+    border: 0;
+    background: none;
+    font-style: normal;
+    color: var(--muted);
+}
+
+:where(.board-page) .board-scroll .sortable-card-wrapper,
+:where(.board-page) .board-scroll .card-wrapper {
+    min-width: 0;
+}
+
+:where(.board-page) .board-column-head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 2px;
+}
+
+:where(.board-page) .board-column-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+:where(.board-page) .board-column-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+:where(.board-page) .board-column-count {
+    font-weight: 600;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+:where(.board-page) .board-column-caption,
+:where(.board-page) .board-column-note {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+:where(.board-page) .board-column-note {
+    padding-top: 4px;
+    font-size: 13px;
+}
+
+:where(.board-page) .board-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 13px 14px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: var(--ink);
+    cursor: grab;
+}
+
+:where(.board-page) .board-card-needs-you {
+    background: #fff7f8;
+    border-color: #f0a8b5;
+}
+
+:where(.board-page) .board-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+:where(.board-page) .board-card-path {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+:where(.board-page) .board-card-title {
+    display: block;
+    padding: 2px 0;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    text-decoration: none;
+}
+
+:where(.board-page) .board-card-title:hover {
+    text-decoration: underline;
+}
+
+:where(.board-page) .board-card-try,
+:where(.board-page) .board-card-reason {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: #57534e;
+}
+
+:where(.board-page) .board-card-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+:where(.board-page) .board-card-pr {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--link);
+}
+
+:where(.board-page) .board-toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    left: 16px;
+    z-index: 40;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 14px 16px;
+    border: 1px solid #f0a8b5;
+    border-radius: var(--radius);
+    background: var(--chip-you-bg);
+    color: var(--chip-you-fg);
+    box-shadow: 0 12px 28px rgb(28 25 23 / 0.18);
+}
+
+:where(.board-page) .board-toast-body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+:where(.board-page) .board-toast-title {
+    margin: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+:where(.board-page) .board-toast-hint {
+    margin: 4px 0 0;
+    font-size: 14px;
+}
+
+:where(.board-page) .board-toast .btn-secondary {
+    flex: none;
+}
+
+:where(.board-page) .board-select-toggle { align-self: flex-end; }
+
+/* 40x40 hit area; the negative margins keep the visual footprint on the path line. */
+:where(.board-page) .board-card-select {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin: -9px -9px -9px 0;
+    cursor: default;
+}
+
+:where(.board-page) .board-card-select input {
+    width: 22px;
+    height: 22px;
+    margin: 0;
+    accent-color: var(--orange);
+    cursor: pointer;
+}
+
+:where(.board-page) .board-card-autopilot {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+:where(.board-page) .board-selection-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 12px 16px;
+    background: var(--card);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    box-shadow: 0 -6px 18px rgb(28 25 23 / 0.12);
+}
+
+:where(.board-page) .board-selection-info {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 16px;
+    min-width: 0;
+}
+
+:where(.board-page) .board-selection-count {
+    margin: 0;
+    font-weight: 700;
+}
+
+:where(.board-page) .board-selection-status {
+    margin: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+:where(.board-page) .board-selection-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+:where(.board-page) .board-selection-autopilot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+@media (max-width: 640px) {
+    :where(.board-page) .board-search,
+:where(.board-page) .board-module {
+        flex: 1 1 100%;
+    }
+
+    :where(.board-page) .board-needs-toggle,
+    :where(.board-page) .board-select-toggle {
+        flex: 1 1 0;
+        align-self: stretch;
+        min-width: 0;
+    }
+
+    :where(.board-page).board-page-selecting {
+        padding-bottom: 200px;
+    }
+
+    :where(.board-page) .board-card-selecting,
+    :where(.board-page) .board-card-selecting .board-card-select {
+        scroll-margin-bottom: 180px;
+    }
+
+    :where(.board-page) .board-selection-info {
+        flex: 1 1 100%;
+    }
+
+    :where(.board-page) .board-selection-actions {
+        width: 100%;
+    }
+
+    :where(.board-page) .board-selection-autopilot {
+        flex: 1 1 100%;
+    }
+
+    :where(.board-page) .board-selection-autopilot .btn-primary,
+    :where(.board-page) .board-selection-autopilot .btn-secondary {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    :where(.board-page) .board-scroll .kanban-column {
+        min-width: 240px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :where(.board-page) .board-card {
+        transition: none;
+    }
+}
