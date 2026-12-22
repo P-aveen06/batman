@@ -135,3 +135,14 @@ test("config has frozen defaults and strictly parses overrides without echoing i
     assert.throws(() => readHarnessConfig({}), /BOARD_URL is required/u);
     assert.throws(() => readHarnessConfig({ BOARD_URL: env.BOARD_URL, HARNESS_TOKEN: " " }), /HARNESS_TOKEN is required/u);
 });
+
+test("the alive time survives a restart, and a missing or damaged file has none", (t) => {
+    const { dir, state } = setup(t);
+    assert.equal(state.readAlive(), undefined);
+    state.writeAlive("2026-12-22T16:09:28.000Z");
+    assert.equal(createState(dir).readAlive(), "2026-12-22T16:09:28.000Z");
+    for (const text of ["", "{\"at\":\"2026-12-22T16", "null", "{\"at\":5}", "{\"at\":\"soon\"}"]) {
+        writeFileSync(join(dir, "state", "alive.json"), text);
+        assert.equal(state.readAlive(), undefined, text);
+    }
+});

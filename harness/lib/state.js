@@ -18,6 +18,16 @@ function readJson(file) {
     return text === null ? null : JSON.parse(text);
 }
 
+// The alive time is only a better guess of when a run ended, so a file that cannot be read counts as missing.
+function readTime(file) {
+    try {
+        const { at } = readJson(file) ?? {};
+        return typeof at === "string" && !Number.isNaN(Date.parse(at)) ? at : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function atomicJson(file, value) {
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
@@ -82,6 +92,7 @@ export function createState(dataDir, { bootId = readBootId() } = {}) {
     const current = join(root, "current.json");
     const lock = join(root, "harness.pid");
     const wait = join(root, "wait.json");
+    const alive = join(root, "alive.json");
     const lockText = `${JSON.stringify({ pid: process.pid, boot: bootId })}\n`;
     const journalPath = (card) => join(root, "journal", `card-${fileId(card)}.jsonl`);
     const manifestPath = (card, threadId) => join(root, "attempts", `card-${fileId(card)}-${fileId(threadId)}.json`);
@@ -121,6 +132,8 @@ export function createState(dataDir, { bootId = readBootId() } = {}) {
         readWait: () => readJson(wait),
         writeWait: (value) => atomicJson(wait, value),
         clearWait: () => rmSync(wait, { force: true }),
+        readAlive: () => readTime(alive),
+        writeAlive: (at) => atomicJson(alive, { at }),
         acquireLock,
         releaseLock,
         readManifest: (card, threadId) => readJson(manifestPath(card, threadId)),

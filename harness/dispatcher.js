@@ -69,6 +69,23 @@ function newRun({ current, board, state, log, shutdown, secrets }) {
     };
 }
 
+const ALIVE_MS = 5_000;
+
+// Saves the time every few seconds. The run log is silent while a long step works, so after a kill or a power cut its last
+// line says nothing about when the harness stopped.
+function startAliveClock({ state, timers, clock }) {
+    const save = () => {
+        try {
+            state.writeAlive(new Date(clock.now()).toISOString());
+        } catch {
+            // A full disk must not stop the harness. The next start then uses an older time.
+        }
+    };
+    save();
+    const timer = timers.setInterval(save, ALIVE_MS);
+    return () => timers.clearInterval(timer);
+}
+
 function heartbeatMonitor(run, { intervals, timers, clock, waits }) {
     const { ctx } = run;
     let closed = false;
@@ -526,9 +543,11 @@ export function createDispatcher({
 
     async function loop() {
         state.acquireLock();
+        let stopAliveClock;
         try {
-            // Read before harness_start is written: it is the last line of the run before this start.
-            const since = lastLogTime(runLogFile(config.dataDir));
+            // Read before this start writes anything: the later of the two is when the run before it ended.
+            const since = [lastLogTime(runLogFile(config.dataDir)), state.readAlive()].filter(Boolean).sort().at(-1);
+            stopAliveClock = startAliveClock({ state, timers, clock });
             log.info("harness_start", { details: { holder, sha: log.sha ?? "unknown" } });
             claimable = { all: false, failed: [] };
             await waits.announce(since);
@@ -545,6 +564,7 @@ export function createDispatcher({
                 await Promise.allSettled([health, claims, gates.settled()]);
             }
         } finally {
+            stopAliveClock?.();
             try {
                 log.info("shutdown", { details: { reason: stopReason ?? "shutdown" } });
             } finally {

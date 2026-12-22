@@ -1264,6 +1264,48 @@ test("a start says running, since the last line of the run log before it", async
     await started;
 });
 
+test("after a kill in a silent step, the start says running since the last saved time, not the last log line", async (t) => {
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"]);
+    h.log.info("idle");
+    const killed = new Date(Date.parse(h.logs().at(-1).ts) + 9 * MINUTE).toISOString();
+    h.state.writeAlive(killed);
+    const started = h.dispatcher.start();
+    await until(() => h.fake.statuses.length >= 1);
+    assert.deepEqual(h.fake.statuses[0], { state: "running", since: killed });
+    await h.dispatcher.stop();
+    await started;
+});
+
+test("the alive time is saved at the start and every five seconds until the harness stops", async (t) => {
+    const clock = manualClock();
+    const ticks = [];
+    const cleared = [];
+    const timers = {
+        setTimeout, clearTimeout,
+        setInterval(callback, ms) {
+            if (ms !== 5_000) return setInterval(callback, ms);
+            ticks.push(callback);
+            return "alive";
+        },
+        clearInterval(timer) {
+            if (timer === "alive") cleared.push(timer);
+            else clearInterval(timer);
+        },
+    };
+    const h = await setupJob(t, "build", ["01-one", "02-two", "03-three"], { clock, timers });
+    const started = h.dispatcher.start();
+    await until(() => h.fake.statuses.length >= 1);
+    assert.equal(h.state.readAlive(), iso(START));
+    clock.advance(5_000);
+    ticks[0]();
+    assert.equal(h.state.readAlive(), iso(START + 5_000));
+    h.state.writeAlive = () => { throw new Error("no space left"); };
+    assert.doesNotThrow(ticks[0]);
+    await h.dispatcher.stop();
+    await started;
+    assert.deepEqual([ticks.length, cleared.length], [1, 1]);
+});
+
 test("an OpenCode limit ends early when its usage address shows no limit, asked once an hour", async (t) => {
     const clock = manualClock();
     const asked = [];
