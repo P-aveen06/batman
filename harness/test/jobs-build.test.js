@@ -221,7 +221,7 @@ test("target app commands use the shared npm cache and strip production flags an
         assert.equal(lines.filter((line) => line === `npm_config_cache=${cache}`).length, invocations);
         assert.equal(lines.filter((line) => line === `npm_config_logs_dir=${logs}`).length, invocations);
         assert.doesNotMatch(env, /\/home\/harness\/\.npm/u);
-        assert.doesNotMatch(env, /^(?:node_env|npm_config_(?:omit|production)|my_test_secret|github_token|sonar_token|harness_token|opencode_api_key)=/imu);
+        assert.doesNotMatch(env, /^(?:node_env|npm_config_(?:omit|production)|my_test_secret|github_token|sonar_token|harness_token|opencode_api_key|openai_api_key)=/imu);
     }
     assert.equal(readFileSync(join(dir, "install-env"), "utf8").match(/^PATH=/gmu).length, 2);
     assert.equal(process.env.NODE_ENV, "production");

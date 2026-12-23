@@ -34,7 +34,7 @@ function leaseExpiry({ clock, config }) {
     return new Date(clock.getTime() + config.leaseMinutes * 60_000).toISOString();
 }
 
-const healthServices = new Set(["sonar", "github", "opencode", "disk"]);
+const healthServices = new Set(["sonar", "github", "opencode", "openai", "disk"]);
 const healthStatuses = new Set(["invalid_credentials", "missing_credential", "missing_push_permission", "invalid_response", "network_error"]);
 
 const MAX_FAILURES = 50;

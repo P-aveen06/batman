@@ -48,6 +48,14 @@ test("publishes only the latest global health report, without a lease or credent
     expect(await expectJson(call("/health"), 200)).toEqual(saved);
 });
 
+test("accepts a failure of either model service, and refuses a service it does not know", async () => {
+    for (const service of ["opencode", "openai"]) {
+        const body = { healthy: false, failures: [{ service, status: 401 }] };
+        expect(await expectJson(harness("/health", { body }), 200)).toEqual({ ...body, checked_at: expect.any(String) });
+    }
+    await expectJson(harness("/health", { body: { healthy: false, failures: [{ service: "claude", status: 401 }] } }), 400);
+});
+
 test("accepts a disk low_space failure only without a project", async () => {
     const disk = { service: "disk", status: "low_space" };
     await expectJson(harness("/health", { body: { healthy: false, failures: [{ ...disk, project: "shelf" }] } }), 400);

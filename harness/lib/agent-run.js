@@ -2,7 +2,7 @@ import { agent, CompositeTraceSink, createOmega, createSpendBudgetedModelProvide
 import { jsonBytes, TOOL_BUDGET_ERROR } from "../tools/budget.js";
 import { cardTraceSink } from "./card-trace.js";
 import { failureKind } from "./failures.js";
-import { createOpenCodeProvider, readModelConfig } from "./model.js";
+import { createModelProvider } from "./model.js";
 
 export function data(label, value) {
     return `<${label}_data>\n${JSON.stringify(value).replaceAll("<", "\\u003c")}\n</${label}_data>`;
@@ -154,7 +154,7 @@ export function reportLimits(maxRunTokens, overrides, toolCalls = 0) {
 
 export async function runReport({ identity, instructions, input, output, tools, limits, observe, provider }) {
     try {
-        provider ??= createOpenCodeProvider(readModelConfig());
+        provider ??= createModelProvider();
         const spendBudget = tokenBudget(limits.maxRunTokens, limits.maxReplyTokens);
         // The provider ledger also bounds JSON repair, which can be a separate invocation.
         const bounded = createSpendBudgetedModelProvider(provider, createSpendBudgetLedger({ policy: spendBudget }));

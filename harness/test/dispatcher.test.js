@@ -592,7 +592,7 @@ test("stops claiming on health failure, finishes an active card, and resumes aft
         await until(() => scheduled.has(ms));
         scheduled.get(ms)();
     }
-    const checkHealth = createHealthCheck(h.config, { fetch: api.fetch, openCode: { apiKey: api.env.OPENCODE_API_KEY } });
+    const checkHealth = createHealthCheck(h.config, { fetch: api.fetch, model: { provider: "opencode", apiKey: api.env.OPENCODE_API_KEY } });
     const dispatcher = createDispatcher({ ...h, jobs: JOBS, checkHealth, timers });
     const release = gateStep(h);
     api.replies.sonar.push(401, 401, { body: { valid: false } });

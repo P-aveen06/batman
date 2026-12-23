@@ -15,6 +15,7 @@ export async function prepareBuilderCase(sampleDir, cache, patch, { id, card, pl
     const dispose = () => rm(repoDir, { recursive: true, force: true });
     const env = { ...process.env };
     delete env.OPENCODE_API_KEY;
+    delete env.OPENAI_API_KEY;
     const git = (...args) => exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Nightshift Eval",
         "-c", "user.email=eval@example.invalid", "-c", "commit.gpgSign=false", ...args], { cwd: repoDir, env });
     try {

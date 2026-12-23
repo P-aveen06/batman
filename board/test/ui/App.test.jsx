@@ -173,6 +173,14 @@ describe("App shell", () => {
         expect(await screen.findByText("The harness is not claiming new cards: the machine is almost out of disk space.")).toBeInTheDocument();
     });
 
+    it("names OpenAI when its key is refused", async () => {
+        stubApi(routes({
+            "GET /health": { healthy: false, checked_at: minutesAgo(1), failures: [{ service: "openai", status: 401 }] },
+        }));
+        render(<App />);
+        expect(await screen.findByText("The harness is not claiming new cards: OpenAI (HTTP 401).")).toBeInTheDocument();
+    });
+
     it("keeps the project id in the banner when the project is not loaded", async () => {
         stubApi(routes({
             "GET /projects": [],

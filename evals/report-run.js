@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { cacheHitRatio } from "../harness/lib/agent-run.js";
-import { createOpenCodeProvider, readModelConfig } from "../harness/lib/model.js";
+import { createModelProvider, readModelConfig } from "../harness/lib/model.js";
 
 export function scoreTrace(evidence, judges) {
     if (!evidence) {
@@ -67,7 +67,7 @@ export async function reportCli({ url, version, run, score, prepare = async () =
         const cases = JSON.parse(await readFile(join(dir, "cases.json"), "utf8"));
         const { repeats, chosen } = chooseRuns(process.argv.slice(2), cases);
         const model = readModelConfig();
-        const provider = () => createOpenCodeProvider(model);
+        const provider = () => createModelProvider(model);
         provider(); // Fail before extracting a fixture if the key is not configured.
         const prepareCase = await prepare(dir);
         const timestamp = new Date().toISOString();

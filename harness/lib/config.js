@@ -39,7 +39,7 @@ export function trimBoardUrl(url) {
 
 const DEFAULT_REPO_URL = "https://github.com/P-aveen06/nightshift-todo-app";
 const PRIVATE_ENV = new Set([
-    "SONAR_TOKEN", "OPENCODE_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "HARNESS_TOKEN", "NIGHTSHIFT_GIT_TOKEN",
+    "SONAR_TOKEN", "OPENCODE_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "HARNESS_TOKEN", "NIGHTSHIFT_GIT_TOKEN",
 ]);
 
 export function subprocessEnv(env = process.env) {

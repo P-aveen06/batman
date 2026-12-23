@@ -13,7 +13,7 @@ import { readHarnessConfig, subprocessEnv } from "../../lib/config.js";
 import { createRunLog } from "../../lib/run-log.js";
 import { createState } from "../../lib/state.js";
 
-const secretNames = ["SONAR_TOKEN", "OPENCODE_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "HARNESS_TOKEN", "NIGHTSHIFT_GIT_TOKEN"];
+const secretNames = ["SONAR_TOKEN", "OPENCODE_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "HARNESS_TOKEN", "NIGHTSHIFT_GIT_TOKEN"];
 const credentials = Object.fromEntries(secretNames.map((name) => [name, `fake-job-secret-${name.toLowerCase()}`]));
 const secrets = Object.values(credentials);
 export const check = { id: "AC1", title: "App is ready", purpose: "reproduces", type: "http", steps: [{ method: "GET", path: "/", expect: { status: 200 } }] };

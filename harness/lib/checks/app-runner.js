@@ -46,10 +46,11 @@ function splitStartCommand(command) {
     return args;
 }
 
-// The app and its install and build never receive the OpenCode key.
+// The app and its install and build never receive the key of the agents' model.
 function processEnv(extra) {
     const env = { ...process.env, ...extra };
     delete env.OPENCODE_API_KEY;
+    delete env.OPENAI_API_KEY;
     return env;
 }
 

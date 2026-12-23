@@ -28,6 +28,16 @@ test("a short refused rate limit is transient, and its wait is carried with the 
     assert.deepEqual(failureInfo(http(429, RATE, 5_000)), { kind: "transient", source: "opencode", retryAfterMs: 5_000 });
 });
 
+test("with an OpenAI key, a model failure names OpenAI", (t) => {
+    const previous = process.env.MODEL_PROVIDER;
+    t.after(() => {
+        if (previous === undefined) delete process.env.MODEL_PROVIDER;
+        else process.env.MODEL_PROVIDER = previous;
+    });
+    process.env.MODEL_PROVIDER = "openai";
+    assert.deepEqual(failureInfo(http(429, SPENT)), { kind: "limit", source: "openai", retryAfterMs: undefined });
+});
+
 test("provider timeouts, conflicts and server errors are transient", () => {
     for (const status of [408, 409, 500, 502, 503, 504, 529]) {
         assert.equal(failureKind(http(status)), "transient", `status ${status}`);

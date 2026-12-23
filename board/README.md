@@ -42,7 +42,7 @@ Every claim, heartbeat, health post and status post refreshes the harness's last
 
 ## Existing harness and UI notes
 
-`POST /api/harness/health` requires the harness token but no lease. It replaces the latest health report. Each failure is `{ service: sonar|github|opencode, status, project? }`, or `{ service: disk, status: low_space }` with no project, where `project` is an optional project slug (up to 40 characters). A service can fail once per project, and at most 50 failures are accepted. `project` is stored and returned only when the harness sends it. `healthy` is false whenever there is any failure. `GET /api/health` returns the stored report, or null before the first post.
+`POST /api/harness/health` requires the harness token but no lease. It replaces the latest health report. Each failure is `{ service: sonar|github|opencode|openai, status, project? }`, or `{ service: disk, status: low_space }` with no project, where `project` is an optional project slug (up to 40 characters). A service can fail once per project, and at most 50 failures are accepted. `project` is stored and returned only when the harness sends it. `healthy` is false whenever there is any failure. `GET /api/health` returns the stored report, or null before the first post.
 
 `POST /api/harness/tasks/:id/acceptance-checks` accepts an `acceptance_checks` array and non-blank `idempotency_key`. A live Build lease at attempt 1 can save checks and receive the updated card.
 
