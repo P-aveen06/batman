@@ -36,14 +36,29 @@ export function ProjectMenu({ projects, route }) {
 
     useEffect(() => {
         if (!open) return undefined;
+        const root = rootRef.current;
         function closeOnOutside(event) {
-            if (!rootRef.current?.contains(event.target)) setOpen(false);
+            if (!root?.contains(event.target)) setOpen(false);
+        }
+        function closeOnEscape(event) {
+            if (event.key !== "Escape") return;
+            setOpen(false);
+            buttonRef.current?.focus();
+        }
+        function closeOnFocusOut(event) {
+            // Safari does not focus links on click, so a null relatedTarget is not focus leaving the menu.
+            if (event.relatedTarget === null) return;
+            if (!root?.contains(event.relatedTarget)) setOpen(false);
         }
         document.addEventListener("mousedown", closeOnOutside);
         document.addEventListener("touchstart", closeOnOutside);
+        root?.addEventListener("keydown", closeOnEscape);
+        root?.addEventListener("focusout", closeOnFocusOut);
         return () => {
             document.removeEventListener("mousedown", closeOnOutside);
             document.removeEventListener("touchstart", closeOnOutside);
+            root?.removeEventListener("keydown", closeOnEscape);
+            root?.removeEventListener("focusout", closeOnFocusOut);
         };
     }, [open]);
 
@@ -52,18 +67,8 @@ export function ProjectMenu({ projects, route }) {
         buttonRef.current?.focus();
     }
 
-    function handleKeyDown(event) {
-        if (event.key === "Escape" && open) closeToButton();
-    }
-
-    function handleBlur(event) {
-        // Safari does not focus links on click, so a null relatedTarget is not focus leaving the menu.
-        if (event.relatedTarget === null) return;
-        if (!rootRef.current?.contains(event.relatedTarget)) setOpen(false);
-    }
-
     return (
-        <div className="project-menu" ref={rootRef} onBlur={handleBlur} onKeyDown={handleKeyDown}>
+        <div className="project-menu" ref={rootRef}>
             <div className="nav-join">
                 <a
                     className="nav-join-link"

@@ -313,5 +313,50 @@ describe("App shell", () => {
             expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument();
             expect(toggle).toHaveAttribute("aria-expanded", "false");
         });
+
+        it("closes on Escape from the button and returns focus to it", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            await within(nav).findByRole("link", { name: "Alpha Shop" });
+            expect(toggle).toHaveFocus();
+            await user.keyboard("{Escape}");
+            expect(within(nav).queryByRole("link", { name: "Alpha Shop" })).not.toBeInTheDocument();
+            expect(toggle).toHaveAttribute("aria-expanded", "false");
+            expect(toggle).toHaveFocus();
+        });
+
+        it("stays open when focus moves between items in the menu", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            const alpha = await within(nav).findByRole("link", { name: "Alpha Shop" });
+            const desk = within(nav).getByRole("link", { name: "Beta Desk Off" });
+            alpha.focus();
+            act(() => desk.focus());
+            expect(within(nav).getByRole("link", { name: "Alpha Shop" })).toBeInTheDocument();
+            expect(within(nav).getByRole("link", { name: "Beta Desk Off" })).toHaveFocus();
+            expect(toggle).toHaveAttribute("aria-expanded", "true");
+        });
+
+        it("does not move focus on Escape after the menu has closed", async () => {
+            const user = userEvent.setup();
+            stubApi(routes());
+            render(<App />);
+            const { nav, toggle } = await openMenu(user);
+            await user.click(toggle);
+            await within(nav).findByRole("link", { name: "Alpha Shop" });
+            await user.keyboard("{Escape}");
+            expect(toggle).toHaveAttribute("aria-expanded", "false");
+            const runLog = within(nav).getByRole("link", { name: "Run log" });
+            act(() => runLog.focus());
+            await user.keyboard("{Escape}");
+            expect(runLog).toHaveFocus();
+            expect(toggle).not.toHaveFocus();
+        });
     });
 });
