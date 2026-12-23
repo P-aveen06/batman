@@ -1,0 +1,59 @@
+:root { --judge-height: 140px; }
+
+body { padding-bottom: var(--judge-height); }
+
+.judge-bar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 90;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 12px 20px;
+    border-top: 3px solid #ff5a1f;
+    background: #161614;
+    color: #fff;
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.judge-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+}
+
+.judge-bar p { margin: 0; }
+.judge-bar .judge-note { margin-bottom: 8px; color: #d6d3cb; }
+.judge-note strong { color: #ff9a73; }
+.judge-state { flex: 1 1 320px; font-weight: 600; }
+.judge-bar .judge-story { margin-top: 8px; color: #ffd9c9; white-space: pre-line; }
+.judge-bar .judge-story::first-line { color: #fff; font-weight: 600; }
+.judge-bar .judge-story:empty { display: none; }
+
+.judge-bar button,
+.judge-bar input {
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid #77746b;
+    border-radius: 6px;
+    background: #2a2a27;
+    color: #fff;
+    font: inherit;
+}
+
+.judge-bar button { cursor: pointer; }
+.judge-bar button:disabled { cursor: default; opacity: 0.45; }
+.judge-bar .judge-main { border-color: #ff5a1f; background: #ff5a1f; color: #161614; font-weight: 650; }
+.judge-bar .judge-main:disabled { border-color: #77746b; background: #2a2a27; color: #fff; }
+.judge-bar :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+.judge-log {
+    margin: 10px 0 0;
+    padding: 10px 12px;
+    overflow-x: auto;
+    border-radius: 6px;
+    background: #000;
+    color: #e9e7e0;
+    font: 12px/1.5 ui-monospace, monospace;
+}

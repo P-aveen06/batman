@@ -1,0 +1,10 @@
+{
+    "name": "judge-demo-app",
+    "private": true,
+    "type": "module",
+    "description": "The small app that tickets of the judge run change",
+    "scripts": {
+        "start": "node server.js",
+        "test": "node --test"
+    }
+}
