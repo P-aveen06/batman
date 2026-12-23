@@ -161,6 +161,25 @@ test("an OpenCode limit ends early when the usage address shows no limit, and th
     assert.equal(h.entries.find(({ event }) => event === "wait_ended").details.reason, "limit_reset");
 });
 
+test("a wait for OpenCode ends when the agents were moved to OpenAI, and the other way round", async (t) => {
+    const previous = process.env.MODEL_PROVIDER;
+    t.after(() => {
+        if (previous === undefined) delete process.env.MODEL_PROVIDER;
+        else process.env.MODEL_PROVIDER = previous;
+    });
+    for (const [source, provider] of [["opencode", "openai"], ["openai", "opencode"]]) {
+        const h = harness({ ...saved("usage_limit", 1), source, resumeAt: iso(START + 7 * 24 * 60 * MINUTE), active: true });
+        const waits = h.make(usageSays({ limited: true }));
+        process.env.MODEL_PROVIDER = source;
+        assert.equal(await waits.holds(), true);
+        process.env.MODEL_PROVIDER = provider;
+        assert.equal(await waits.holds(), false);
+        assert.equal(h.entries.find(({ event }) => event === "wait_ended").details.reason, "provider_changed");
+        h.state.writeWait({ ...saved("service_down", OUTAGE_CAP), source });
+        assert.equal((await waits.plan(serviceDown(), 7)).count, 1, "the old service's streak does not count for the new one");
+    }
+});
+
 test("a restart keeps the saved wait as it is, and announces it as waiting", async () => {
     const h = harness();
     const wait = { code: "usage_limit", source: "opencode", since: iso(START), resumeAt: iso(START + 15 * MINUTE), count: 1, card: 7, active: true };

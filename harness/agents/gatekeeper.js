@@ -2,7 +2,7 @@ import { agent, createModelAdversarialVerifier, createOmega, jsonParser, validat
 import { agentTrace, data, failureReason, reportLimits, runReport, telemetry, tokenBudget } from "../lib/agent-run.js";
 import { failureKind } from "../lib/failures.js";
 import { cleanBrief, fixBriefOutputSchema, renderFixBrief, validateFixBrief } from "../lib/fix-brief.js";
-import { createOpenCodeProvider, readModelConfig } from "../lib/model.js";
+import { createModelProvider } from "../lib/model.js";
 import { sanitizeText } from "../lib/sanitize.js";
 import { createToolBudget } from "../tools/budget.js";
 import { createGetRule } from "../tools/get-rule.js";
@@ -143,7 +143,7 @@ export async function judgeReviewCheck({ check, card, remarks = "", diff = "", p
     let providerError;
     const verifier = createModelAdversarialVerifier({ onError: "block", async generate(prompt) {
         try {
-            const model = provider ?? createOpenCodeProvider(readModelConfig());
+            const model = provider ?? createModelProvider();
             const judge = agent({ ...identity, model: model.id, instructions: judgeInstructions, reasoningEffort: settings.reasoningEffort });
             const app = createOmega({ agents: [judge], providers: [model], trace: agentTrace(observe.trace),
                 maxTurns: 1, maxModelCalls: 1, spendBudget: tokenBudget(settings.maxRunTokens) });

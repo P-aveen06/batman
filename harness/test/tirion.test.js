@@ -197,7 +197,7 @@ test("tirion.jsonl still finishes a failed run and a log write failure never fai
 
 test("sets the Tirion npm cache and keeps credentials out of its environment", async (t) => {
     const { options } = setup(t);
-    const secrets = ["OPENCODE_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN", "HARNESS_TOKEN", "MY_EXTRA_SECRET"];
+    const secrets = ["OPENCODE_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN", "HARNESS_TOKEN", "MY_EXTRA_SECRET"];
     const valueFor = (name) => `fixture-${name.toLowerCase()}-value`;
     for (const name of secrets) setEnv(t, name, valueFor(name));
     setEnv(t, "FAKE_TIRION_RESULT_FILE", options.resultFile);

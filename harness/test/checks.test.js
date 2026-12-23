@@ -524,6 +524,22 @@ test("rejects an uncaptured HTTP assertion placeholder even if stated in the car
     }
 });
 
+test("the app's build gets neither the OpenCode key nor the OpenAI key", async (t) => {
+    const repoDir = await mkdtemp(join(tmpdir(), "planner-env-"));
+    const names = ["OPENCODE_API_KEY", "OPENAI_API_KEY"];
+    const previous = names.map((name) => [name, process.env[name]]);
+    t.after(async () => {
+        for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+        await rm(repoDir, { recursive: true, force: true });
+    });
+    for (const name of names) process.env[name] = "fake-key-for-testing";
+    await prepareApp({ repoDir, revision: "env", buildCmd: "env > build-env" });
+    assert.doesNotMatch(await readFile(join(repoDir, "build-env"), "utf8"), /OPENCODE_API_KEY|OPENAI_API_KEY|fake-key-for-testing/u);
+});
+
 test("builds once per revision, starts with fresh state for each check, and stops the process", async (t) => {
     const repoDir = await mkdtemp(join(tmpdir(), "planner-app-"));
     t.after(() => rm(repoDir, { recursive: true, force: true }));

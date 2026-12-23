@@ -3,7 +3,7 @@ import { basename, dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { cacheHitRatio, PLANNER_VERSION, runPlanner } from "../../harness/agents/planner.js";
-import { createOpenCodeProvider, readModelConfig } from "../../harness/lib/model.js";
+import { createModelProvider, readModelConfig } from "../../harness/lib/model.js";
 import { prepareFixedSample, prepareSample } from "./sample.js";
 import { caseOutcome, rescoreResults, runOutcome, scoreChecks, scorePlan, scoreTrace } from "./scoring.js";
 
@@ -139,7 +139,7 @@ async function main() {
     }
     const model = readModelConfig();
     // Fail before preparing the sample if no API key is configured.
-    createOpenCodeProvider(model);
+    createModelProvider(model);
     const cache = join(DIR, ".cache");
     const baseline = await prepareSample(cache);
     const timestamp = new Date().toISOString();
@@ -153,7 +153,7 @@ async function main() {
     await writeFile(eventsPath, "", { flag: "wx" });
     const results = [];
     for (const testCase of chosen) {
-        results.push(await runCase(testCase, { baseline, cache, repeats, noMap, eventsPath, provider: () => createOpenCodeProvider(model) }));
+        results.push(await runCase(testCase, { baseline, cache, repeats, noMap, eventsPath, provider: () => createModelProvider(model) }));
     }
     await writeFile(resultsPath, `${JSON.stringify({ plannerVersion: PLANNER_VERSION, date, noMap, repeats, cases: results }, null, 4)}\n`, { flag: "wx" });
     printResults(results, resultsPath, eventsPath);

@@ -1,4 +1,4 @@
-const serviceNames = { sonar: "Sonar", github: "GitHub", opencode: "OpenCode", disk: "Disk" };
+const serviceNames = { sonar: "Sonar", github: "GitHub", opencode: "OpenCode", openai: "OpenAI", disk: "Disk" };
 const diskText = "the machine is almost out of disk space";
 
 function failureText(failure) {

@@ -1,4 +1,5 @@
 import { failureDetail } from "./failures.js";
+import { isModelProvider, modelProvider } from "./model.js";
 
 // Waits for a usage limit or an outage: how long each lasts, how a streak counts, and the gate that holds the claims.
 export const OUTAGE_CAP = 5;
@@ -13,6 +14,9 @@ const iso = (ms) => new Date(ms).toISOString();
 // A streak counts its waits from 1, and the last minutes of a schedule repeat.
 const scheduleMs = (minutes, count) => minutes[Math.min(count, minutes.length) - 1] * MINUTE_MS;
 const usageAddressWait = (wait) => wait.code === "usage_limit" && wait.source === "opencode";
+// A wait for the service that answered the agents before MODEL_PROVIDER was changed. It could hold the new one for days, and
+// its streak says nothing about the new one.
+const providerChanged = ({ source }) => isModelProvider(source) && source !== modelProvider();
 const waitingStatus = (wait) => ({ state: "waiting", code: wait.code, resume_at: wait.resumeAt, since: wait.since });
 
 export const waitBody = ({ code, resumeAt }) => ({ code, resume_at: resumeAt });
@@ -29,7 +33,7 @@ async function usageResume(kind, source, usage) {
 export async function planWait({ error, previous, card, now, healthy, usage }) {
     const { kind, code, source, retryAfterMs } = failureDetail(error);
     const group = groupOf(code);
-    const streak = Boolean(previous) && groupOf(previous.code) === group;
+    const streak = Boolean(previous) && !providerChanged(previous) && groupOf(previous.code) === group;
     if (group === "outage" && healthy && streak && previous.card === card && previous.count >= OUTAGE_CAP) return null;
     const count = streak ? previous.count + 1 : 1;
     const resumed = await usageResume(kind, source, usage);
@@ -45,11 +49,13 @@ export function createWaits({ state, board, status, log, clock, usage, healthy }
     let lastStatusAt = 0;
     let nextUsageAt;
 
-    // Why the wait is over, if it is: its time has come, or the usage address shows no limited meter.
+    // Why the wait is over, if it is: its time has come, the agents use another service now, or the usage address shows no
+    // limited meter.
     async function endReason(wait, now) {
         // A resume time that cannot be read ends the wait at once, rather than holding the harness for ever.
         const resumeAt = Date.parse(wait.resumeAt);
         if (Number.isNaN(resumeAt) || now >= resumeAt) return "time";
+        if (providerChanged(wait)) return "provider_changed";
         if (!usageAddressWait(wait) || (nextUsageAt !== undefined && now < nextUsageAt)) return null;
         nextUsageAt = now + USAGE_RECHECK_MS;
         const answer = await usage();

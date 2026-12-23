@@ -7,7 +7,7 @@ import { isTokenLimit } from "../lib/blockers.js";
 import { renderBrief } from "../lib/brief.js";
 import { acceptanceChecksSchema, arraySchema, objectSchema, missingItemAdvice, text, validateChecks, validateRunnableChecks } from "../lib/checks/schema.js";
 import { runSelfCheck } from "../lib/checks/self-check.js";
-import { createOpenCodeProvider, readModelConfig } from "../lib/model.js";
+import { createModelProvider } from "../lib/model.js";
 import { buildRepoMap } from "../lib/repo-map.js";
 import { createToolBudget } from "../tools/budget.js";
 import { createReadFile } from "../tools/read-file.js";
@@ -205,7 +205,7 @@ export async function runPlanner({ card, repoDir, attempt = 1, previous, provide
     try {
         const map = settings.includeRepoMap === false ? "[Repository map omitted]" : await buildRepoMap(repoDir);
         const input = [data("repo_map", map), data("card", card), data("attempt", { attempt, previous })].join("\n\n");
-        const app = setupPlanner({ provider: provider ?? createOpenCodeProvider(readModelConfig()), repoDir, limits: settings, observe });
+        const app = setupPlanner({ provider: provider ?? createModelProvider(), repoDir, limits: settings, observe });
         const schema = plannerOutputSchema(attempt);
         const output = frozen === undefined ? { schema, standardSchema: validator } : schema;
         result = await app.runJson(input, {

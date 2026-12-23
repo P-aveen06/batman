@@ -25,6 +25,7 @@ function subprocessEnv(program) {
     const env = { ...process.env };
     delete env.SONAR_TOKEN;
     delete env.OPENCODE_API_KEY;
+    delete env.OPENAI_API_KEY;
     if (program === "git") {
         for (const key of Object.keys(env)) {
             if (key.toUpperCase().startsWith("GIT_")) {

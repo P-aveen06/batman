@@ -14,6 +14,7 @@ const BUILD = "npm run build --workspace web";
 function subprocessEnv() {
     const env = { ...process.env };
     delete env.OPENCODE_API_KEY;
+    delete env.OPENAI_API_KEY;
     return env;
 }
 

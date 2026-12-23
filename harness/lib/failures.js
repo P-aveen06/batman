@@ -1,6 +1,7 @@
 import {
     isModelStreamInterruptedError, isModelStreamStalledError, ModelProviderHttpError, transientModelErrorClass,
 } from "@future-agi/omega-core";
+import { modelProvider } from "./model.js";
 
 const KINDS = new Set(["limit", "transient", "outage"]);
 // The strongest kind wins: a usage limit outranks an outage, which outranks a transient failure.
@@ -63,7 +64,7 @@ function classify(node) {
         return KINDS.has(node.failureKind) ? details(node.failureKind, node, source) : null;
     }
     const kind = inferredModelKind(node);
-    return kind === null ? null : details(kind, node, "opencode");
+    return kind === null ? null : details(kind, node, modelProvider());
 }
 
 function nested(error) {

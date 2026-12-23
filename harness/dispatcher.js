@@ -423,7 +423,7 @@ function waitForClaim(ms, timers, signal) {
 
 export function createDispatcher({
     config, board, jobs, state, log, clock = Date, timers = globalThis, projects = readProjects(config),
-    checkHealth = createHealthCheck(config, { projects }), usage = createUsageCheck({ apiKey: readModelConfig().apiKey, timers }),
+    checkHealth = createHealthCheck(config, { projects }), usage = createUsageCheck({ ...readModelConfig(), timers }),
     measureDisk = freeBytes, gateOptions = {},
 }) {
     const { holder, intervals } = config;

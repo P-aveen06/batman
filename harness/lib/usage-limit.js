@@ -41,10 +41,10 @@ async function fetchUsage({ apiKey, fetch, timers, timeoutMs }) {
 
 // Asks the OpenCode usage address. The result is { limited: false }, { limited: true, resumeAt } (epoch ms), or null when
 // the answer cannot be used.
-export function createUsageCheck({ apiKey, fetch = globalThis.fetch, clock = Date, timers = globalThis, timeoutMs = TIMEOUT_MS }) {
+export function createUsageCheck({ provider = "opencode", apiKey, fetch = globalThis.fetch, clock = Date, timers = globalThis, timeoutMs = TIMEOUT_MS }) {
     return async function usageCheck() {
-        // Without a key the address refuses, so the caller's own schedule applies.
-        if (!apiKey) return null;
+        // Without a key the address refuses, and another service's key must never be sent there. The caller's own schedule applies.
+        if (provider !== "opencode" || !apiKey) return null;
         const body = await fetchUsage({ apiKey, fetch, timers, timeoutMs });
         return body === null ? null : readUsage(body, clock.now());
     };

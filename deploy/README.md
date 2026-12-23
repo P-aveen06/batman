@@ -12,7 +12,7 @@ On the GCP Debian/Ubuntu VM, systemd runs `/opt/batman/harness/dispatcher.js` as
 
 | File | Variable names |
 | --- | --- |
-| `/etc/nightshift/opencode.env` | `OPENCODE_API_KEY`, `OPENCODE_MODEL` |
+| `/etc/nightshift/opencode.env` | `OPENCODE_API_KEY`, `OPENCODE_MODEL`. With an OpenAI key instead: `MODEL_PROVIDER=openai`, `OPENAI_API_KEY`, `OPENAI_MODEL` |
 | `/etc/nightshift/github.env` | `GITHUB_TOKEN` |
 | `/etc/nightshift/sonar.env` | `SONAR_TOKEN`, `SONAR_ORGANIZATION`, `SONAR_PROJECT_KEY` |
 | `/etc/nightshift/harness.env` | `BOARD_URL`, `HARNESS_TOKEN`, `HOLDER`, `HARNESS_REPO_URL` |
@@ -39,7 +39,7 @@ sudo systemctl stop nightshift-harness
 sudo systemctl restart nightshift-harness
 ```
 
-Before claiming work and then every hour (`HEALTH_INTERVAL_MS` in `harness.env`), the harness checks Sonar authentication, OpenCode authentication via the Console model list, and GitHub push permission for each project's repo (`HARNESS_REPO_URL` when there is no projects file). The OpenCode key must be able to list models. When the Sonar or OpenCode check fails, the harness stops claiming new cards. When a project's GitHub check fails, it stops claiming that project's cards and keeps claiming the others. It posts a board banner and rechecks every five minutes. An active card is not interrupted. The board Worker and its `0002_harness_health.sql` D1 migration must be deployed for the banner to work. Apply `0003_needs_you_reason.sql` before deploying the board Worker that displays failure reasons.
+Before claiming work and then every hour (`HEALTH_INTERVAL_MS` in `harness.env`), the harness checks Sonar authentication, OpenCode authentication via the Console model list (OpenAI's model list with `MODEL_PROVIDER=openai`), and GitHub push permission for each project's repo (`HARNESS_REPO_URL` when there is no projects file). The OpenCode or OpenAI key must be able to list models. When the Sonar, OpenCode or OpenAI check fails, the harness stops claiming new cards. When a project's GitHub check fails, it stops claiming that project's cards and keeps claiming the others. It posts a board banner and rechecks every five minutes. An active card is not interrupted. The board Worker and its `0002_harness_health.sql` D1 migration must be deployed for the banner to work. Deploy the current board Worker before you set `MODEL_PROVIDER=openai`: an older one refuses reports that name OpenAI. Apply `0003_needs_you_reason.sql` before deploying the board Worker that displays failure reasons.
 
 On stop or restart, systemd sends `SIGTERM` to all processes in the service's cgroup. The dispatcher stops claiming work and has up to 10 minutes for the current step to finish or unwind; cancellable work can stop sooner. After the timeout systemd kills any remaining service processes. The next start adopts the saved lease if it is still valid and resumes from the journal.
 

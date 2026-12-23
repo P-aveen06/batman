@@ -13,7 +13,7 @@ async function setup(t) {
     const config = readHarnessConfig({ ...api.env, BOARD_URL: api.url, HARNESS_TOKEN: "test-harness-token" });
     const delays = [];
     const check = createHealthCheck(config, {
-        fetch: api.fetch, openCode: { apiKey: api.env.OPENCODE_API_KEY },
+        fetch: api.fetch, model: { provider: "opencode", apiKey: api.env.OPENCODE_API_KEY },
         pause: async (ms) => { delays.push(ms); },
     });
     return { ...api, check: () => check(new AbortController().signal), delays };
@@ -90,14 +90,33 @@ function listedProjects(t, list) {
 test("checks GitHub push for each listed project, Sonar and OpenCode once, and names the project that fails", async (t) => {
     const { fetch, requests } = stubFetch({ "/repos/owner/beta": 403 });
     const projects = listedProjects(t, [alpha, beta]);
-    const check = createHealthCheck(projectConfig, { fetch, pause: async () => {}, openCode: { apiKey: "test-opencode-key" }, projects });
+    const check = createHealthCheck(projectConfig, { fetch, pause: async () => {}, model: { provider: "opencode", apiKey: "test-opencode-key" }, projects });
     assert.deepEqual(await check(signal()), [{ service: "github", status: 403, project: "beta" }]);
     assert.deepEqual(requests.map((url) => new URL(url).pathname).sort(), ["/api/authentication/validate", "/console/api/v1/models", "/repos/owner/alpha", "/repos/owner/beta"]);
 });
 
+test("with an OpenAI key, the OpenAI model list is checked and OpenCode is never asked", async () => {
+    const statuses = [200, 401];
+    const requests = [];
+    const fetch = async (url, { headers }) => {
+        const { hostname } = new URL(url);
+        if (hostname === "api.github.com") return Response.json({ permissions: { push: true } });
+        if (hostname === "sonarqube.us") return Response.json({ valid: true });
+        requests.push({ url, key: headers.Authorization });
+        return Response.json({ object: "list", data: [] }, { status: statuses.shift() });
+    };
+    const check = createHealthCheck(projectConfig, { fetch, pause: async () => {}, model: { provider: "openai", apiKey: "test-openai-key" } });
+    assert.deepEqual(await check(signal()), []);
+    assert.deepEqual(await check(signal()), [{ service: "openai", status: 401 }]);
+    assert.deepEqual(requests, Array(2).fill({ url: "https://api.openai.com/v1/models", key: "Bearer test-openai-key" }));
+
+    const withoutKey = createHealthCheck(projectConfig, { fetch, pause: async () => {}, model: { provider: "openai", apiKey: "" } });
+    assert.deepEqual(await withoutKey(signal()), [{ service: "openai", status: "missing_credential" }]);
+});
+
 test("without a projects file, the one HARNESS_REPO_URL check names no project", async () => {
     const { fetch, requests } = stubFetch({ "/repos/owner/alpha": 403 });
-    const check = createHealthCheck(projectConfig, { fetch, pause: async () => {}, openCode: { apiKey: "test-opencode-key" } });
+    const check = createHealthCheck(projectConfig, { fetch, pause: async () => {}, model: { provider: "opencode", apiKey: "test-opencode-key" } });
     assert.deepEqual(await check(signal()), [{ service: "github", status: 403 }]);
     assert.equal(requests.filter((url) => url.startsWith("https://api.github.com")).length, 1);
 });
@@ -109,7 +128,7 @@ test("a project without a GitHub token is reported as missing its credential, wi
     });
     const { fetch } = stubFetch();
     const projects = listedProjects(t, [alpha]);
-    const check = createHealthCheck(withoutToken, { fetch, pause: async () => {}, openCode: { apiKey: "test-opencode-key" }, projects });
+    const check = createHealthCheck(withoutToken, { fetch, pause: async () => {}, model: { provider: "opencode", apiKey: "test-opencode-key" }, projects });
     assert.deepEqual(await check(signal()), [{ service: "github", status: "missing_credential", project: "alpha" }]);
 });
 

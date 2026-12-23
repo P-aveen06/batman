@@ -71,6 +71,13 @@ test("a request that is not answered within 15 seconds gives null", async () => 
     assert.deepEqual(timeouts, [15_000]);
 });
 
+test("another service's key is never sent to the OpenCode usage address", async () => {
+    let asked = false;
+    const fetch = async () => { asked = true; return new Response("{}"); };
+    assert.equal(await createUsageCheck({ provider: "openai", apiKey: "fake-key-for-testing", fetch, clock, timers: idleTimers })(), null);
+    assert.equal(asked, false);
+});
+
 test("without a key nothing is asked", async () => {
     let asked = false;
     const fetch = async () => {

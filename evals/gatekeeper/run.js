@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { GATEKEEPER_VERSION, judgeReviewCheck, runFixBrief } from "../../harness/agents/gatekeeper.js";
 import { decideValidation } from "../../harness/lib/decide.js";
 import { collectFindings } from "../../harness/lib/findings.js";
-import { createOpenCodeProvider, readModelConfig } from "../../harness/lib/model.js";
+import { createModelProvider } from "../../harness/lib/model.js";
 import { createReplaySonarClient } from "../../harness/lib/sonar-client.js";
 import { extractCommit, prepareSampleCheckout } from "../planner/sample.js";
 import { chooseRuns } from "../report-run.js";
@@ -67,6 +67,7 @@ function prepareJudge({ card, remarks, diff, expected, checks }) {
 async function applyPatch(repoDir, patchPath) {
     const env = { ...process.env };
     delete env.OPENCODE_API_KEY;
+    delete env.OPENAI_API_KEY;
     delete env.SONAR_TOKEN;
     const options = { cwd: repoDir, env };
     await exec("patch", ["--batch", "--forward", "-p1", "-i", patchPath], options);
@@ -215,7 +216,7 @@ async function runCli() {
             sample ??= prepareSampleCheckout(join(DIR, "../planner/.cache"));
             await extractCommit(await sample, repoDir);
         },
-        createProvider: () => createOpenCodeProvider(readModelConfig()),
+        createProvider: () => createModelProvider(),
         onSkip: (id) => console.log(`${id}: not recorded (skipped).`),
     });
     return printResults(result);

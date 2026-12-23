@@ -5,6 +5,11 @@ import { readModelConfig } from "./model.js";
 const RETRY_DELAYS_MS = [1_000, 5_000];
 const RECOVERY_INTERVAL_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 15_000;
+// Lists of models that need a valid key and run no inference. OpenCode's public Go catalog needs no key, so its Console list is used.
+const MODEL_LISTS = Object.freeze({
+    opencode: "https://opencode.ai/console/api/v1/models",
+    openai: "https://api.openai.com/v1/models",
+});
 
 function requestSignal(shutdown) {
     return AbortSignal.any([shutdown, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
@@ -59,14 +64,13 @@ function githubTargets({ repo, githubToken }, projects) {
     return projects.ids.map((id) => githubTarget(projects.configFor(id).repo, id, githubToken));
 }
 
-export function createHealthCheck(config, { fetch = globalThis.fetch, pause = sleep, openCode = readModelConfig(), projects } = {}) {
+export function createHealthCheck(config, { fetch = globalThis.fetch, pause = sleep, model = readModelConfig(), projects } = {}) {
     const { sonar } = config;
     const targets = [
         { service: "sonar", url: `${trimBoardUrl(sonar.baseUrl)}/api/authentication/validate`, token: sonar.token,
             validate: (data) => data?.valid === true ? null : "invalid_credentials" },
         ...githubTargets(config, projects),
-        // Unlike the public Go catalog, the Console model list requires authentication and runs no inference.
-        { service: "opencode", url: "https://opencode.ai/console/api/v1/models", token: openCode.apiKey,
+        { service: model.provider, url: MODEL_LISTS[model.provider], token: model.apiKey,
             validate: (data) => data && typeof data === "object" && !Array.isArray(data) ? null : "invalid_response" },
     ];
     return async (signal) => (await Promise.all(targets.map((target) => checkService(target, fetch, pause, signal)))).filter(Boolean);
