@@ -32,12 +32,12 @@ The second stretch, 9 hours by 21:02, still grows, but two tickets were [sent ba
 
 | Link | What it shows |
 |---|---|
-| **The app** | [Open Batman's board](https://nightshift-board.paveenkumar-dev.workers.dev/), or [try the three apps it works on](https://p-aveen06.github.io/nightshift-apps/). **Press "Add sample data" first, they start empty** |
+| **The app** | [Open Batman's board](https://nightshift-board.paveenkumar-dev.workers.dev/) (view only), [pull the plug yourself](#try-it-live), or [try the three apps it works on](https://p-aveen06.github.io/nightshift-apps/). **Press "Add sample data" first, they start empty** |
 | **Video 1**, 23 Dec, 3:12 AM IST | [Before the run](https://youtu.be/wnSqytDUeYA): starter repos, SonarQube pages, an empty run log |
 | **Video 2**, 23 Dec, 8:57 AM IST | [First look](https://youtu.be/Y-ah7Tpd5O8) at the morning report |
 | **Video 3**, 3 min | [The demo](https://youtu.be/jOM_QohfSGQ) |
 | **Run log** | [`runs/2026-12-23-0319-to-2102-IST/`](runs/2026-12-23-0319-to-2102-IST/), or [on the board](https://nightshift-board.paveenkumar-dev.workers.dev/#/run-log) |
-| **SonarQube** | [Quality gate on `main`](https://sonarqube.us/summary/new_code?id=P-aveen06_batman&branch=main): default gate and rules, unchanged. [19,346 lines of code](https://sonarqube.us/component_measures?id=P-aveen06_batman&metric=ncloc), 95.8% coverage (23 Dec, 19:01 IST) |
+| **SonarQube** | [Quality gate on `main`](https://sonarqube.us/summary/new_code?id=P-aveen06_batman&branch=main): default gate and rules, unchanged. [Over 20,000 lines of code](https://sonarqube.us/component_measures?id=P-aveen06_batman&metric=ncloc), about 95% coverage (23 Dec, 22:42 IST) |
 | **How I built it** | [47 plans and Tirion sessions](docs/build-sessions/INDEX.md) |
 
 ## How to read the run log
@@ -88,7 +88,7 @@ The log after the second kill:
 
 **When SonarQube says no.** "Offer a place on screen" (Chairtime) passed all of Batman's own checks. On 23 Dec at 18:58 IST, SonarQube stopped it: 75% coverage on new code, where the gate wants 80%. The Gatekeeper wrote a fix list, Tirion [added the test](https://github.com/P-aveen06/chairtime/commit/13f6a2a), and SonarQube passed it at 19:13. A browser check cost one more try, and [it merged](https://github.com/P-aveen06/chairtime/pull/35) at 19:27.
 
-**What it can't do.** Merge into `main`: [the code refuses](harness/lib/github.js). Tirion may write [only in the ticket's folder](harness/lib/tirion.js), and on my server it can't read the keys.
+**What it can't do.** Merge into `main`: [the code refuses](harness/lib/github.js). Tirion may change code [only in the ticket's folder](harness/lib/tirion.js), and on my server it can't read the keys.
 
 <details>
 <summary><b>What is Omega and what is my own code</b></summary>
@@ -114,28 +114,43 @@ The [47 Tirion sessions](docs/build-sessions/INDEX.md) hold every plan, answer a
 | Who | Wrote |
 |---|---|
 | **Tirion** | Batman's core, 20 to 21 Dec, with `gpt-6.2-sol` in 42 sessions and `gpt-6-luna` in 5. In the three apps, [10,571 lines](#how-i-counted) by 23 Dec, 21:02, with `gpt-6-luna`, 6,160 of them tests |
-| **Claude** | The plans, the starter app ([2,477 lines](#how-i-counted), copied three times), the [160 tickets](https://nightshift-board.paveenkumar-dev.workers.dev/) for these three apps, and most of Batman after 21 Dec. [28%](#how-i-counted) of its non-test lines are from the Tirion days |
+| **Claude** | The plans, the starter app ([2,477 lines](#how-i-counted), copied three times), the [160 tickets](https://nightshift-board.paveenkumar-dev.workers.dev/) for these three apps, and most of Batman after 21 Dec. [26%](#how-i-counted) of its non-test lines are from the Tirion days |
 | **Omega agents** | Plans, fix lists and pull request texts, with `gpt-6-luna` through [OpenCode Go](https://opencode.ai/docs/go/), a monthly model plan. No code |
 
 No other AI tools were used.
 
-## Run it yourself in a minute, without keys
+<a id="try-it-live"></a>
+## Try it live: pull the plug yourself, no keys needed
 
-```sh
-# Needs Node 22.18 or later
-git clone https://github.com/P-aveen06/batman.git && cd batman
-npm ci
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/P-aveen06/batman?quickstart=1)
 
-# Pull the plug: starts a job, kills it with SIGKILL, starts it again
-cd harness && node --test --test-name-pattern="SIGKILL restart" test/dispatcher.test.js && cd ..
+Setting it up can take a few minutes, then a **START-HERE** page tells you what to do. The board opens in a new tab with six demo tickets. Turn on **Project** and **Autopilot**, open the board, and press **Pull the plug** while a ticket is in Build. Then press **Plug it back in**: the bar at the bottom says what Omega's journal kept from before the kill and which step started over.
 
-# Open the board on http://localhost:8787
-echo "HARNESS_TOKEN=any-long-text" > board/.dev.vars
-CI=1 npm run db:migrate:local -w board
-npm start -w board
-```
+**Real:** the board, Batman itself, the kill, Omega's agents and journal, git and the tests. **Simulated**, because they need private accounts: the model's answers, Tirion, SonarQube and GitHub.
 
-The kill, restart and Omega's journal are real. The board and steps are stand-ins.
+<details>
+<summary><b>Good to know, and how to run it on your computer</b></summary>
+
+- You need a GitHub account, and it uses your own free Codespaces hours. A ticket takes about a minute. If the board doesn't open by itself, your browser may have blocked the tab: click **Ports**, then the globe next to **Batman's board**.
+- The simulated SonarQube gate always passes, so the Gatekeeper has nothing to do. The real run is on [the live board](https://nightshift-board.paveenkumar-dev.workers.dev/).
+- On macOS or Linux, `npm ci && npm run judge` does the same on your computer.
+- To run only the kill test and a board without tickets:
+
+  ```sh
+  # Needs Node 22.18 or later
+  git clone https://github.com/P-aveen06/batman.git && cd batman
+  npm ci
+
+  # Pull the plug: starts a job, kills it with SIGKILL, starts it again
+  cd harness && node --test --test-name-pattern="SIGKILL restart" test/dispatcher.test.js && cd ..
+
+  # Open the board on http://localhost:8787
+  echo "HARNESS_TOKEN=any-long-text" > board/.dev.vars
+  CI=1 npm run db:migrate:local -w board
+  npm start -w board
+  ```
+
+</details>
 
 <a id="own-keys"></a>
 ## Use your own repo and keys
@@ -151,18 +166,19 @@ The commands are for macOS and Linux, with Node 22.18 or later.
 
 | Key | What it is for | Where to get it |
 |---|---|---|
-| `OPENCODE_API_KEY` | The four Omega agents | A paid [OpenCode Go](https://opencode.ai/docs/go/) plan. In its [console](https://opencode.ai/console), open **API keys** in the account menu and press **Create API key** |
+| `OPENCODE_API_KEY` | The four Omega agents. The default | A paid [OpenCode Go](https://opencode.ai/docs/go/) plan. In its [console](https://opencode.ai/console), open **API keys** in the account menu and press **Create API key** |
+| or `OPENAI_API_KEY` | The same agents, through OpenAI instead | [OpenAI's API platform](https://platform.openai.com/api-keys), with API credit. A ChatGPT plan doesn't include that |
 | `GITHUB_TOKEN` | Branches, pull requests and merges in your repo | [A fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repo only. Contents and Pull requests: read and write. Actions: read |
 | `SONAR_TOKEN` | Reading SonarQube's verdict | [SonarQube Cloud](https://sonarqube.us): **My account**, **Access Tokens**, **Personal Tokens** |
 | `HARNESS_TOKEN` | Batman's password for the board | Make it up: run `openssl rand -hex 32` |
 
-**Only an OpenCode key works for the agents today.** An OpenAI or Claude API key doesn't, because OpenCode's address is [fixed in the code](harness/lib/model.js).
+**For the agents, OpenCode and OpenAI keys are supported, and you need only one of them.** Claude and other keys don't work. The OpenAI option hasn't been tried with a real key yet.
 
 **2. Connect your repo to SonarQube.** Import it on SonarQube Cloud, turn off automatic analysis and choose **With GitHub Actions**. Its guide shows the secret and the files your repo needs. [This is the workflow](https://github.com/P-aveen06/shelfwise/blob/main/.github/workflows/sonar.yml) one of my apps uses. My three public repos ran on the free plan.
 
 **3. Install Tirion**, which writes the code. [Install it](https://github.com/tirioncode/tirion#install), run `tirion` and choose **ChatGPT sign-in**. It uses your own ChatGPT plan, so it needs no key in `.env`. If you name that sign-in something other than `chatgpt`, put the name in `TIRION_PROFILE`.
 
-**4. Get the code and make your two settings files.** If you did the minute run above, stop that board, stay in its folder and start at `cp .env.example .env`. The last command installs the browser that Batman uses to click through your app.
+**4. Get the code and make your two settings files.** If you already ran the commands above, stop that board with Ctrl+C, stay in its folder and start at `cp .env.example .env`. The last command installs the browser that Batman uses to click through your app.
 
 ```sh
 git clone https://github.com/P-aveen06/batman.git && cd batman
@@ -205,6 +221,15 @@ HARNESS_PROJECTS_FILE=/full/path/to/batman/projects.json
 HARNESS_DATA_DIR=/full/path/to/batman-data
 ```
 
+With an OpenAI key, leave `OPENCODE_API_KEY` empty and fill in these two lines too:
+
+```sh
+MODEL_PROVIDER=openai
+OPENAI_API_KEY=your-openai-key
+```
+
+An OpenAI key without API credit passes the key check, but the ticket then stays on "Waiting for the usage limit". A restricted key must be allowed to list models and use the Responses API.
+
 For SonarQube's EU region, also set `SONAR_BASE_URL=https://sonarcloud.io`. Git ignores `.env`, so your keys stay on your computer. Check the projects file with `node harness/lib/check-projects.js projects.json`. It should say "Projects file is valid: 1 project(s)."
 
 **5. Start the board.** Use the same `HARNESS_TOKEN` as in `.env`:
@@ -234,9 +259,9 @@ The terminal stays empty. The board shows what Batman is doing, and `state/run-l
 
 **To change a key later,** edit `.env`, stop Batman with Ctrl+C and run step 6 again. It goes on where it stopped. If you change `HARNESS_TOKEN`, change it in `board/.dev.vars` too and restart the board.
 
-**If no ticket starts,** look at the top of the board. When SonarQube, GitHub or OpenCode refuses a key, it says which one, and Batman takes no ticket. "Board HTTP 401" in the log means the two `HARNESS_TOKEN` values differ. Batman doesn't check Tirion's sign-in at the start, but `tirion auth status` does.
+**If no ticket starts,** look at the top of the board. When SonarQube, GitHub, OpenCode or OpenAI refuses a key, it says which one, and Batman takes no ticket. "Board HTTP 401" in the log means the two `HARNESS_TOKEN` values differ. Batman doesn't check Tirion's sign-in at the start, but `tirion auth status` does.
 
-**What was tested:** steps 4 to 6 on 23 Dec 2026, on a fresh copy on Linux with made-up keys and without the browser download. SonarQube and GitHub refused the keys and the board said so. OpenCode couldn't be reached from there. With only the key checks faked, Batman took the first ticket. A whole ticket with real keys has run only on my server, a small Google Cloud VM set up with [`deploy/README.md`](deploy/README.md).
+**What was tested:** steps 4 to 6 on 23 Dec 2026, on a fresh copy on Linux with made-up keys and without the browser download. SonarQube and GitHub refused the keys and the board said so. OpenCode and OpenAI couldn't be reached from there. With only the key checks faked, Batman took the first ticket. A whole ticket with real keys has run only on my server, a small Google Cloud VM set up with [`deploy/README.md`](deploy/README.md). The OpenAI option has passed automated tests only.
 
 </details>
 
@@ -268,7 +293,7 @@ Up to 21:02, the board shows no other move by a person and no new ticket.
 
 ![The morning report on 23 December 2026 at 08:57 IST: 36 subtasks merged, 1 needs you, it never stopped, and the SonarQube gate passed for all 3 repos.](docs/readme/morning-report.png)
 
-A "subtask" is a ticket. Read **1** for the result, **2** for what needs you, **3** for SonarQube's verdict, **4** for extra tries, **5** for each repo, **6** for how tickets ended.
+A "subtask" is a ticket. Read **1** for the result, **2** for what needs you, **3** for SonarQube's verdict, **4** for extra tries, **5** for each repo, **6** for how tickets ended. This is how the page looked that morning.
 
 <a id="how-i-counted"></a>
 <details>
@@ -288,11 +313,11 @@ A "subtask" is a ticket. Read **1** for the result, **2** for what needs you, **
   ```
 
 - **Red five times:** [SonarQube's activity page](https://sonarqube.us/project/activity?id=P-aveen06_batman) shows each time `main` failed the gate and passed again.
-- **28%:** lines by `git blame` that are older than 21 Dec, 22:47 IST, when the Tirion period ended. It is rough, because later edits hide earlier ones:
+- **26%:** lines by `git blame` that are older than 21 Dec, 22:47 IST, when the Tirion period ended. It is rough, because later edits hide earlier ones:
 
   ```sh
   git ls-files board harness | grep -E '\.(js|jsx|css|sql)$' | grep -v test |
-    xargs -I{} git blame --line-porcelain caa88be -- {} |
+    xargs -I{} git blame --line-porcelain 0d0f3cb -- {} |
     awk '/^author-time/ {n++; if ($2 < 1797873420) t++} END {print t/n}'
   ```
 
