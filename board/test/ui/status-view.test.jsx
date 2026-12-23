@@ -99,6 +99,11 @@ describe("statusView", () => {
         expect(statusView(base, now).aside).toBeNull();
     });
 
+    it("shows the weekday with the last merge when it was the day before now", () => {
+        const view = statusView({ ...base, last_merged_at: new Date(2026, 11, 21, 8, 30).toISOString() }, now);
+        expect(view).toMatchObject({ eyebrow: "All caught up", aside: "Last merged at Mon 08:30" });
+    });
+
     it("never says nothing is left while a next subtask exists", () => {
         const view = statusView({
             ...base,

@@ -107,7 +107,7 @@ function switchedOffView() {
     };
 }
 
-function idleView(status, projects) {
+function idleView(status, projects, now) {
     if (allSwitchedOff(projects)) return switchedOffView();
     if (status.waiting_todo > 0 || status.next) return nextIdleView(status);
     return {
@@ -115,7 +115,7 @@ function idleView(status, projects) {
         eyebrow: "All caught up",
         title: "Nothing left to do",
         body: "Add a module or send one through the API, and it starts on its own.",
-        aside: status.last_merged_at ? `Last merged at ${formatDayClock(status.last_merged_at)}` : null,
+        aside: status.last_merged_at ? `Last merged at ${formatDayClock(status.last_merged_at, now)}` : null,
     };
 }
 
@@ -131,5 +131,5 @@ export function statusView(status, now = new Date(), projects = null) {
     if (harness.state === "waiting") return waitingView(harness);
     if (status.working) return workingView(status, now);
     if (usageUsed(status)) return limitView();
-    return idleView(status, projects);
+    return idleView(status, projects, now);
 }
