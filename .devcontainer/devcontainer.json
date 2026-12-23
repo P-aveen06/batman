@@ -1,11 +1,17 @@
 {
     "name": "Batman, try it live",
     "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
-    "postCreateCommand": "npm ci",
-    "postAttachCommand": "npm run judge",
+    "updateContentCommand": "npm ci",
+    "postAttachCommand": { "Batman": "npm run judge" },
     "forwardPorts": [8787],
     "portsAttributes": {
         "8787": { "label": "Batman's board", "onAutoForward": "openBrowser" }
     },
-    "otherPortsAttributes": { "onAutoForward": "ignore" }
+    "otherPortsAttributes": { "onAutoForward": "ignore" },
+    "customizations": {
+        "codespaces": { "openFiles": [".devcontainer/START-HERE.md"] },
+        "vscode": {
+            "settings": { "workbench.editorAssociations": { "*.md": "vscode.markdown.preview.editor" } }
+        }
+    }
 }
