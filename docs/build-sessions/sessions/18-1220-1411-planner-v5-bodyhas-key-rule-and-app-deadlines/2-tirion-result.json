@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_08674763de5aae74",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Implemented `planner-v5` in place. `PLANNER_INSTRUCTIONS` is unchanged, and all changes remain uncommitted.\n\n| Files changed | Summary |\n|---|---|\n| `harness/agents/planner.js` | Bumped the version and added `check_rejected` events with the validation round, issue messages, and rejected checks. |\n| `harness/lib/checks/schema.js` | Restricted `bodyHas` to top-level key names and routed the exact validation message to the single repair prompt. |\n| `harness/lib/checks/app-runner.js`, `http-runner.js`, `index.js`, `self-check.js` | Enforced a 20-second readiness deadline and a 5-second per-request timeout. Startup failure stops the app process group and returns the unchanged plan as `app_failed` without a repair. Request timeouts are runner errors, not evidence of reproduction. Build and install remain untimed. |\n| `evals/planner/run.js`, `evals/planner/README.md` | Included the `app_failed` reason in eval results and documented the summary status, deadlines, and repair events. |\n| `harness/test/checks.test.js`, `harness/test/planner.test.js`, `harness/test/fixtures/check-app.js` | Added scripted, loopback-only coverage for key validation, repair prompts and events, timeouts, and process cleanup. |\n\n`npm run lint` passed. `npm test --workspace harness` passed all 42 tests. No live model eval was run.",
+  "cost": {
+    "input_tokens": 284551,
+    "output_tokens": 10236,
+    "reasoning_output_tokens": 2501,
+    "cached_input_tokens": 244625
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

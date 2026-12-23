@@ -1,0 +1,16 @@
+{
+  "session_id": "sess_7e2f5cf9fa4a8fc6",
+  "outcome": {
+    "status": "incomplete",
+    "reason": "recovery_exhausted"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "`planner-v9` adds app startup diagnostics and a one-time retry, scores persistent Layer 2 runner errors as inconclusive, and self-checks bug plans marked `needsHuman` when they include acceptance checks. All changes remain uncommitted.\n\nLint passed, and all 61 named tests passed across separate runs. The combined sandboxed run failed only because macOS blocked real Chromium; that smoke test passed outside the sandbox. A later verification run hit `ENOSPC`, and all 11 affected tests passed when retried after disk space became available. No code changes were needed for either environment issue.",
+  "cost": {
+    "input_tokens": 1353426,
+    "output_tokens": 19622,
+    "reasoning_output_tokens": 4914,
+    "cached_input_tokens": 1285541
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

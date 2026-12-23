@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_a4318eeee30690d1",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Fixed all four board issues. The first Build starts at attempt 1, the third red gate sends the card to On Hold (`needs_you`), and moving it to To Do resets the count. Cards show `Attempt N of M` when the count is positive.\n\nMove errors and `moved` timeline entries now use column titles; event details still carry IDs. New cards get a `Created card` event from `paveen`. Existing records were not backfilled.\n\nVerified in Chrome: all five columns fit at 1200 px. At 520 px, the board scrolls horizontally and the columns stay 200 px wide.\n\n| Check | Result |\n|---|---|\n| `npm run lint` | Passed |\n| `npm test` | 66 board tests and 5 harness tests passed |\n| `npm run test:coverage --workspace board` | Passed: 97.4% lines, 95.67% statements |\n| `npm run build --workspace board` | Passed |\n| `git status --short` | Same entries as before the fixes |\n\nOnly `board/` source and tests were edited. No dependencies were installed and nothing was staged, committed, or pushed.\n\n```text\n M .github/workflows/sonar-scan.yml\n M board/README.md\n M board/package.json\n M eslint.config.js\n M package-lock.json\n M package.json\n M sonar-project.properties\n?? .DS_Store\n?? board/.gitignore\n?? board/index.html\n?? board/migrations/\n?? board/src/\n?? board/test/\n?? board/vite.config.js\n?? board/vitest.config.js\n?? board/wrangler.jsonc\n```",
+  "cost": {
+    "input_tokens": 1047913,
+    "output_tokens": 7751,
+    "reasoning_output_tokens": 1141,
+    "cached_input_tokens": 982213
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

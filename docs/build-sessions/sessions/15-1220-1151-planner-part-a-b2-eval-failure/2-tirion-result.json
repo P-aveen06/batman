@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_37487547ff0e7cc5",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Fixed the Planner\u2019s B2 capture-validation gap. All changes are uncommitted.\n\n- `harness/agents/planner.js`: Bumped to `planner-v2`, documented `{{name}}` with a POST/DELETE example, and routed invalid checks into Omega\u2019s single repair turn. Retry checks remain frozen.\n- `harness/lib/checks/schema.js`: Rejects unsupported template syntax and references to captures not defined by an earlier step in the same check. Errors name the check ID and step.\n- `evals/planner/run.js`: Adds UTC `HHmm` to both output filenames, preserves `-no-map`, and refuses to overwrite a same-minute run.\n- `harness/test/checks.test.js` and `harness/test/planner.test.js`: Cover invalid templates, capture ordering and scope, a valid POST/DELETE chain, and successful scripted repair.\n\n`npm run lint` passed. `npm test --workspace harness` passed all 28 tests. The eval runner passed its syntax check; no live model eval was run.",
+  "cost": {
+    "input_tokens": 362146,
+    "output_tokens": 8293,
+    "reasoning_output_tokens": 3674,
+    "cached_input_tokens": 321050
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_5fe8005bfd69b155",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "The check runner now starts the app directly and waits for its child process to exit before returning or propagating an error. It sends `SIGTERM` to the process group, waits up to two seconds, then sends `SIGKILL` if needed and still waits for exit. `startCmd` supports quoted arguments but not shell syntax; install and build commands still use the shell.\n\nThe checks and planner tests now share a PID assertion that polls every 50 ms for up to two seconds. New tests verify direct parentage, failed launches, and forced shutdown.\n\n- `npm test --workspace harness`: all 44 tests passed locally. Linux CI was not rerun.\n- `npm run lint`: changed files pass. Repository-wide lint fails on four unused imports in `harness/lib/agent-run.js`, which I left untouched.\n\nAll changes remain uncommitted.",
+  "cost": {
+    "input_tokens": 221135,
+    "output_tokens": 7694,
+    "reasoning_output_tokens": 3575,
+    "cached_input_tokens": 192987
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

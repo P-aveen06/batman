@@ -1,0 +1,5 @@
+Fix exactly these three SonarQube issues; change nothing else.
+(a) javascript:S2871 harness/lib/findings.js:241 — `[...locations.keys()].sort()` has no compare function. Use `.sort((a, b) => a.localeCompare(b))` (keep the existing ordering semantics for string keys; if keys can be non-strings, compare with String()).
+(b) javascript:S2871 harness/lib/checks/http-runner.js:53 — `Object.keys(value).sort()` in canonicalJson; same fix.
+(c) jssecurity:S8707 path traversal harness/test/fixtures/check-app.js:11 — the fixture appends to the file named in process.argv[3]. Resolve the path with path.resolve and refuse (exit non-zero with a clear message) unless it is inside the real OS temp dir (fs.realpathSync(os.tmpdir()); also realpath the target's parent dir so macOS /var vs /private/var works). Make sure every test that uses this fixture passes a path under os.tmpdir(); adjust tests only if needed.
+Add or update unit tests only where needed to cover (c)'s refusal branch. Then run lint and the harness test suite.

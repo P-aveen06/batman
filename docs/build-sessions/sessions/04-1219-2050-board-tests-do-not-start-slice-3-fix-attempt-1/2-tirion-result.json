@@ -1,0 +1,13 @@
+{
+  "session_id": "sess_a62b8b50fae57094",
+  "outcome": null,
+  "model": "gpt-6.2-sol",
+  "final_text": "",
+  "cost": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "reasoning_output_tokens": null,
+    "cached_input_tokens": null
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

@@ -1,0 +1,31 @@
+tirion: session sess_84c0e21c095c9ca2
+tool: read_slice
+tool: glob, harness/test/*{sonar,gatekeeper}*.test.js
+tool: read_slice
+tool: grep, project_pull_requests/list|api/ce/component|nightshift-todo-app\.git|sonarFilename|recordCase
+tool: read_slice
+permission: shell, denied once: approval required but no permission prompt handler is available; network egress needs a posture stated up front — a bare `--allow-network` or `[permissions] unattended_network_consent` for any command, or, for a command that names its host, `--allow-network=<host>`, an `allow = ["Net(<host>)"]` rule or the shell sandbox `egress_allowed_host_patterns` setting; the permission was applied
+tool: shell, git --version && git worktree -h; git push -h; gh api --help; node --version
+tool: shell, git --version && git worktree -h; git push -h; gh api --help; node --version, denied: no up-front headless network posture was stated; this command names no host, so only a bare `--allow-network` or `[permissions] unattended_network_consent = "allow"` stated before the run covers it, if this egress is intended; capability=destructive target=git --version && git worktree -h; git push -h; gh api --help; node --version risk=critical
+tool: apply_patch, harness/lib/sonar-client.js
+tool: apply_patch, evals/gatekeeper/record.js
+tool: write_file, evals/gatekeeper/make-prs.js
+tool: apply_patch, evals/gatekeeper/make-prs.js
+tool: apply_patch, evals/gatekeeper/make-prs.js
+tool: apply_patch, evals/gatekeeper/fixtures/README.md
+tool: write_file, harness/test/gatekeeper-make-prs.test.js
+tool: apply_patch, harness/test/gatekeeper-make-prs.test.js
+tool: shell, npm run lint
+tool: shell, npm run lint, failed: exit 1
+tool: shell, npm test --workspace harness
+warning: Access: The command reported a refused signal. Prepare only the remaining operation that sends it; no filesystem grant allows a signal. The command may already have made partial changes. Prepare only the remaining operation and request its exact access before running it.
+warning: Access: The sandbox may have blocked `npm test --workspace harness`, and nobody could be asked in this run, so it stayed confined.
+tool: shell, npm test --workspace harness, failed: exit 1
+tool: shell, node --test --experimental-test-coverage --test-coverage-include=evals/gatekeeper/make-prs.js --test-coverage-lines=80 --test-coverage-branches=80 --test-coverage-functions=80 harness/test/gatekeeper-make-prs.test.js
+tool: apply_patch, evals/gatekeeper/make-prs.js
+tool: shell, npm run lint
+tool: shell, node --test --experimental-test-coverage --test-coverage-include=evals/gatekeeper/make-prs.js --test-coverage-lines=80 --test-coverage-branches=80 --test-coverage-functions=80 harness/test/gatekeeper-make-prs.test.js harness/test/gatekeeper-eval.test.js harness/test/sonar-client.test.js
+permission: shell, allowed once without asking
+tool: shell, node --test --test-name-pattern='^real Chromium runs UI steps against the fixture app$' test/ui-checks.test.js
+tirion: Waiting for the memory pass to end; ctrl+c stops waiting and closes the session
+tirion: completed in 7m 41s, 21 tool calls, 2 incomplete, 15 files, gpt-6.2-sol, 581,486 input and 19,965 output tokens, $0.36, session sess_84c0e21c095c9ca2

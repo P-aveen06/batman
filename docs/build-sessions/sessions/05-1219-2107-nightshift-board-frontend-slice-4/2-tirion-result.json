@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_0e5e9631e8e67fbe",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Implemented the Nightshift board frontend and configured the Worker to serve it. The board supports drag-and-drop with rollback on rejected moves, five-second polling that preserves drafts, card editing, timelines, comments, and run usage. `GET /api/tasks` now includes the latest quality-gate result in a single database query.\n\n- `npm run lint` \u2014 passed\n- `npm test` \u2014 69 passed: 64 board, 5 harness\n- `npm run test:coverage --workspace board` \u2014 97.34% lines, 95.56% statements; combined LCOV generated\n- `npm run build --workspace board` \u2014 passed\n- `git status --short` \u2014 all changes remain uncommitted; pre-existing changes were preserved\n\nWrangler\u2019s sandbox log-write warning did not affect the checks. No packages were installed and no Git writes were made.",
+  "cost": {
+    "input_tokens": 2087301,
+    "output_tokens": 24763,
+    "reasoning_output_tokens": 5523,
+    "cached_input_tokens": 1930383
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

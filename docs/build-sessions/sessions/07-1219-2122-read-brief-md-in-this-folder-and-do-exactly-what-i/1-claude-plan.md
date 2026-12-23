@@ -1,0 +1,1 @@
+Read BRIEF.md in this folder and do exactly what it says: write tirion-loop.js, then run node --check and npx eslint tirion-loop.js and fix the findings. Do not edit BRIEF.md, package.json or eslint.config.js. Do not run the loop.

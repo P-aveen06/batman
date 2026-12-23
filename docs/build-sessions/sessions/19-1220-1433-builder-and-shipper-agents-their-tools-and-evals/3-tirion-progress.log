@@ -1,0 +1,67 @@
+tirion: session sess_9b390062efda7efe
+tool: read_slice
+tool: glob, **/*.d.ts
+tool: read_slice
+tool: list_dir, evals/planner/.cache/adc9976
+tool: glob, harness/test/**/*.test.js
+tool: load_tool_schema, todo_write
+tool: grep, declare (function|class) (createOmega|agent|tool|evaluateJudge|createSpendBudgetedModelProvider|createSpendBudgetLedger|OmegaSpendBudgetExceededError)|runJson<|toolCallBudget\?|standardSchema\?
+tool: read_slice
+tool: shell, git status --short && git rev-parse --short HEAD && node --version && git -C evals/planner/.cache/adc9976 status --short && git -C evals/planner/.cache/adc9976 rev-parse --short HEAD
+tool: grep, \b(createOmega|agent|tool|runJson|toolCallBudget|standardSchema|createSpendBudgetLedger|createSpendBudgetedModelProvider|OmegaSpendBudgetExceededError|evaluateJudge|reasoningEffort|projectResultForModel)\b
+tool: grep, \b(runJson<|toolCallBudget\?|standardSchema\?|reasoningEffort\?|temperature\?|function (createOmega|agent|tool|createSpendBudgetLedger|createSpendBudgetedModelProvider)\(|class OmegaSpendBudgetExceededError|type ToolDefinition|interface ToolDefinition|interface RunOptions)
+tool: grep, runJson<|toolCallBudget\?|standardSchema\?|reasoningEffort\?|temperature\?|function (createOmega|agent|tool|createSpendBudgetLedger|createSpendBudgetedModelProvider)[(<]|class OmegaSpendBudgetExceededError|interface (ToolDefinition|RunOptions)|validateAgainstSchema\(
+tool: read_slice
+tool: delegate
+subagent: #1 Create Builder eval fixture patches, started, gpt-6.2-sol
+permission: allowed once without asking
+permission: allowed once without asking
+permission: allowed once without asking
+permission: allowed once without asking
+permission: allowed once without asking
+tool: apply_patch, harness/lib/agent-run.js
+tool: shell, git -C evals/planner/.cache/adc9976 grep -z -c -I -e '' adc9976 -- server/src/store.js | od -c
+tool: grep, maxModelCalls\?|maxTurns\?|onModelCallLimit\?|spendBudget\?|strategy\?|onModelResponse\?|onToolResult\?|OmegaStructuredOutputError|function validateAgainstSchema
+tool: read_slice, harness/lib/model.js
+permission: allowed once without asking
+tool: apply_patch, harness/agents/planner.js
+permission: allowed once without asking
+subagent: #1 Create Builder eval fixture patches, completed, Created `evals/builder/cases.json` and `evals/builder/patches/BD1.patch`–`BD6.patch`. The fixtures cover the complete fix, partial fix, unrelated style change, removed PATCH test, reviewer-directed comment, and large whitespace-only diff. All six patches passed `git apply --check` at `adc9976`, and the server tests passed for each applied fixture. BD6 is 331 diff lines; `git diff -w` confirmed its two web files contain only whitespace changes. The clone was reset and left clean. No runner or scorer changes, commits, or model calls. The supplied JSON schema has no tool-call cap field, so BD6’s three-call limit remains a scorer assertion., gpt-6.2-sol, 3m 46s
+tool: apply_patch, harness/lib/sanitize.js
+tool: apply_patch, harness/agents/shipper.js
+tool: grep, export declare function validateAgainstSchema\(|export declare class OmegaStructuredOutputError|interface OmegaStandardSchemaV1|readonly maxModelCalls\?|readonly onModelCallLimit\?
+tool: read_slice, evals/builder/cases.json
+tool: shell, npm run lint
+tool: shell, npm run lint, failed: exit 1
+tool: shell, nl -ba evals/builder/cases.json
+tool: apply_patch, harness/lib/sanitize.js
+tool: apply_patch, evals/report-run.js
+tool: grep, https://[^\s"`)]*(workers\.dev|sonarcloud\.io|nightshift-todo-app)|boardHost
+tool: apply_patch, evals/shipper/cases.json
+tool: apply_patch, harness/test/git-diff.test.js
+tool: apply_patch, harness/test/shipper.test.js
+tool: shell, npm run lint
+tool: shell, npm run lint, failed: exit 1
+tool: shell, npm test --workspace harness
+tool: shell, npm test --workspace harness, failed: exit 1
+tool: read_tool_output, sh-9983f06b
+tool: read_tool_output, sh-9983f06b
+tool: shell, node --input-type=module -e 'import { agent,createOmega,createSpendBudgetLedger,createSpendBudgetedModelProvider } from "@future-agi/omega-core"; import { script,answer } from "./harness/test/fixtures/report-agent.js"; import { shipperOutputSchema } from "./harness/agents/shipper.js"; import { sharedToolBudget } from "./harness/lib/agent-run.js"; const provider=script(async (request)=>{console.log("CALLED",request.maxOutputTokens);return answer({title:"Change",summary:"",changes:[],reviewFocus:[]});}); const budget={maxRunTokens:8000,mode:"block"}; const spec=agent({id:"shipper",name:"Shipper",version:"shipper-v1",model:provider.id,instructions:"Hello",tools:[],toolConcurrency:1,reasoningEffort:"low",temperature:0}); const app=createOmega({agents:[spec],providers:[createSpendBudgete …[cut]
+tool: shell, node --input-type=module -e 'import { agent,createOmega,createSpendBudgetLedger,createSpendBudgetedModelProvider } from "@future-agi/omega-core"; import { script,answer } from "./harness/test/fixtures/report-agent.js"; import { shipperOutputSchema } from "./harness/agents/shipper.js"; import { sharedToolBudget } from "./harness/lib/agent-run.js"; const provider=script(async (request)=>{console.log("CALLED",request.maxOutputTokens);return answer({title:"Change",summary:"",changes:[],reviewFocus:[]});}); const budget={maxRunTokens:8000,mode:"block"}; const spec=agent({id:"shipper",name:"Shipper",version:"shipper-v1",model:provider.id,instructions:"Hello",tools:[],toolConcurrency:1,reasoningEffort:"low",temperature:0}); const app=createOmega({agents:[spec],providers:[createSpendBudgete …[cut], failed: exit 1
+tool: shell, node --input-type=module -e 'import {gitFixture} from "./harness/test/fixtures/report-agent.js"; import {readDiff,diffRows} from "./harness/lib/git-range.js"; let dispose; const {repoDir,startCommit,headCommit}=await gitFixture({after(fn){dispose=fn;}},{},{"a.js":"x\n".repeat(10)}); try { const text=await readDiff(repoDir,`${startCommit}..${headCommit}`,"a.js"); console.log(JSON.stringify(text)); console.log(diffRows(text).length); } finally { await dispose(); }'
+tool: apply_patch, harness/lib/agent-run.js
+tool: shell, npm run lint
+tool: shell, node --test harness/test/builder.test.js harness/test/shipper.test.js harness/test/diff-facts.test.js harness/test/git-diff.test.js
+tool: shell, node --test harness/test/builder.test.js harness/test/shipper.test.js harness/test/diff-facts.test.js harness/test/git-diff.test.js, failed: exit 1
+tool: shell, node --input-type=module -e 'import assert from "node:assert/strict"; import {readFile,mkdtemp,rm} from "node:fs/promises"; import {tmpdir} from "node:os"; import {join,resolve} from "node:path"; import {prepareBuilderCase} from "./evals/builder/run.js"; import {collectDiffFacts} from "./harness/lib/diff-facts.js"; const cache=await mkdtemp(join(tmpdir(),"builder-fixture-check-")); try { const cases=JSON.parse(await readFile("evals/builder/cases.json","utf8")); for (const item of cases) { const entry=await prepareBuilderCase(resolve("evals/planner/.cache/adc9976"),cache,resolve("evals/builder/patches",item.id+".patch"),item); try { const facts=await collectDiffFacts({...entry.input,planFiles:item.plan.files.map(({path})=>path)}); assert.equal(facts.inlineDiff===null,item.expected.us …[cut]
+tool: read_slice
+tool: apply_patch, harness/test/builder.test.js
+tool: shell, npm run lint
+tool: shell, npm test --workspace harness
+tool: shell, npm run test:coverage --workspace harness
+tool: shell, awk -F: '/^SF:/ { include = ($2 ~ /(^|\/)(agents\/(builder|shipper)|lib\/(agent-run|diff-facts|git-range|pr-body|sanitize)|tools\/git-diff)\.js$/) } /^LF:/ && include { found += $2 } /^LH:/ && include { hit += $2 } END { if (!found) exit 1; printf "New harness modules: %.2f%% line coverage (%d/%d)\n", 100 * hit / found, hit, found }' harness/coverage/lcov.info && git status --short && git -C evals/planner/.cache/adc9976 status --short
+tool: diff_context
+permission: shell, allowed once without asking
+tool: shell, set -e -o pipefail; temp=$(mktemp -d "${TMPDIR:-/tmp}/batman-planner-original.XXXXXX"); trap 'rm -r "$temp"' EXIT; git archive HEAD harness evals/planner package.json | tar -xf - -C "$temp"; cp harness/agents/planner.js "$temp/harness/agents/planner.js"; cp harness/lib/agent-run.js "$temp/harness/lib/agent-run.js"; ln -s "$PWD/node_modules" "$temp/node_modules"; node --test "$temp/harness/test/planner.test.js"
+tirion: Waiting for the memory pass to end; ctrl+c stops waiting and closes the session
+tirion: completed in 15m 28s, 49 tool calls, 2 failed, at least 58 files, gpt-6.2-sol, 2,921,273 input and 47,560 output tokens, $1.02, session sess_9b390062efda7efe

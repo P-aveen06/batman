@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_87e0c7de75997c32",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6-luna",
+  "final_text": "Updated `tirion-loop.js` for the requested retry counting, stderr limit detection, timeout backstop, pacing, manifest detection, clone cleanup, recovery event keys, and concrete fallback prompts. I did not edit the excluded files or run the loop.\n\nBoth requested checks passed: `node --check tirion-loop.js` and `npx eslint tirion-loop.js`.",
+  "cost": {
+    "input_tokens": 665364,
+    "output_tokens": 9108,
+    "reasoning_output_tokens": 0,
+    "cached_input_tokens": 594019
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

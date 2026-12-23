@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_fc10ff10267a32ac",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Implemented `planner-v4` in place. All changes remain uncommitted; no Git writes were performed.\n\n- `harness/agents/planner.js` and `harness/lib/brief.js`: require check purposes, show them in briefs, and self-check first-attempt plans against the current app.\n- `harness/lib/checks/{schema,http-runner,app-runner,index,self-check}.js`: add recursive `bodyMatches` without changing exact `bodyEquals`, distinguish assertion failures from runner failures, and record build and startup timings. Self-check runs without readiness or request deadlines and cleans up each app process.\n- `evals/planner/{run.js,scoring.js,README.md}`: use the `adc9976` baseline, score each check by purpose, and report self-check status and rounds.\n- `harness/test/{checks.test.js,planner.test.js,fixtures/check-app.js}`: cover matching, purpose rules, repair, skips, build reuse, and process cleanup.\n\nI used Omega\u2019s **async Standard Schema validator** because the installed types support it. It uses `runJson`\u2019s existing single repair slot and shares the original tool and token budgets; no separate model call path was needed.\n\n`npm run lint` passed. `npm test --workspace harness` passed all 37 tests. The live model eval was not run.",
+  "cost": {
+    "input_tokens": 699640,
+    "output_tokens": 20126,
+    "reasoning_output_tokens": 7228,
+    "cached_input_tokens": 639237
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

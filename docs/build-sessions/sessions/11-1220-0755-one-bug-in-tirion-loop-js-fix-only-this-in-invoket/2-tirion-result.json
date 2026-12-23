@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_da0507ba51d77416",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6-luna",
+  "final_text": "Updated `invokeTirion()` so stdin errors and spawn errors resolve as failed runs; the existing retry flow records and retries those failures.\n\n`node --check tirion-loop.js` and `npx eslint tirion-loop.js` ran, but the combined check did not complete successfully: npm reported repeated errors copying system certificate trust settings. I did not run the loop.",
+  "cost": {
+    "input_tokens": 39893,
+    "output_tokens": 360,
+    "reasoning_output_tokens": 0,
+    "cached_input_tokens": 24470
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

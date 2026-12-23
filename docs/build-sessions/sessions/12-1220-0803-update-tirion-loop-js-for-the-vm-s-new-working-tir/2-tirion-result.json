@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_a38ba87abb772667",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6-luna",
+  "final_text": "Updated `tirion-loop.js` with configurable access and permission mode, permission-denied logging, the revised step prompt, and both settings in `loop_start`. Permission failures remain on the ordinary failed-run path, so they receive one retry and are not classified as usage limits.\n\n`node --check tirion-loop.js` and `npx eslint tirion-loop.js` passed. I did not run the loop.",
+  "cost": {
+    "input_tokens": 117233,
+    "output_tokens": 1580,
+    "reasoning_output_tokens": 0,
+    "cached_input_tokens": 106024
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

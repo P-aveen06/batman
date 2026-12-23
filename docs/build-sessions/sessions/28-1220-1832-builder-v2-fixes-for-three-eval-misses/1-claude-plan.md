@@ -1,0 +1,9 @@
+Brief: Builder v2 fixes for three eval misses.
+
+Hard rules: no git writes in batman; leave every change uncommitted. Edit only harness/agents/builder.js, harness/test/builder.test.js, evals/builder/cases.json, evals/builder/scoring.js and evals/builder/run.js if needed. Do not edit harness/lib/agent-run.js, any Planner file (harness/agents/planner.js, harness/lib/checks/, harness/test/planner.test.js, harness/test/checks.test.js, evals/planner/), evals/report-run.js, or evals/gatekeeper/ (other work is running there). Never touch .env. No new dependencies. Plain JavaScript, Node ESM, 4-space indent, double quotes, clean for eslint-plugin-sonarjs. No real model calls in tests (scripted provider as in builder.test.js).
+
+1. evals/builder/cases.json: remove the remarks expectation for BD1 (remarks are user-facing; file names are not required). Keep the step and risk expectations. Adjust scoring.js only if it needs to treat a missing remarks expectation as passing.
+2. Builder spendBudget maxRunTokens default 15000 -> 20000 (the value passed to reportLimits in builder.js); update tests that assert the old value.
+3. Log repair reasons: when the Builder's validator rejects an answer (so runJson repairs), emit a builder_repair event through the Builder's onEvent with { agent: "builder", attempt, issues: [the validator issue messages, joined, at most 500 chars] } and never raw model text beyond 500 chars. Do it inside builder.js (for example by wrapping the validator in buildOutput), not in agent-run.js. Make sure evals/builder/run.js keeps these events in the .events.jsonl and add a repairReasons array per run to the results JSON. Test: a scripted bad-then-good answer produces one builder_repair event with the issue text.
+4. Bump BUILDER_VERSION to "builder-v2".
+Finish with npm run lint and npm test --workspace harness.

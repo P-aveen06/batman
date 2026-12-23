@@ -1,0 +1,3 @@
+In `board/wrangler.jsonc`, the D1 entry still has the local placeholder `"database_id": "00000000-0000-0000-0000-000000000000"` and a comment saying to set the real ID before deploying.
+Change only that entry: set `database_id` to `cc80a98b-1ede-4808-a341-4c8ce863bb56` (the real database `nightshift-board`, just created) and replace the comment with `// D1 database nightshift-board (APAC). Local dev and tests use a local copy.`
+Keep `"binding": "DB"` and `"database_name": "nightshift-board"` as they are. Touch no other file. No git writes. Then run `npm test --workspace board` and `git diff --stat`.

@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_56ddff7cfb84e8a4",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Implemented Part A: `planner-v1`, its read-only repository tools and budgets, the HTTP acceptance runner, and the eval CLI with B1\u2013B3 reference patches. B4/B5 skip HTTP scoring; Playwright and UI fixes remain deferred.\n\n**Verified:** `npm run lint` passed, all 25 harness tests passed, and measured coverage was 95.24% lines and 89.03% branches. Offline checks confirmed that B1\u2013B3 each fail on `adc9976` and pass with their reference patch. The sample\u2019s existing tests passed for all three fixes.\n\nThe CLI defaults to one repeat. Vague or UI-only cards may return no HTTP checks rather than inventing one. No live model calls were made, so no live eval reports were generated.\n\nAll changes remain uncommitted. `git status --short` showed the intended files and the pre-existing untracked `.DS_Store`.",
+  "cost": {
+    "input_tokens": 4187127,
+    "output_tokens": 49620,
+    "reasoning_output_tokens": 13416,
+    "cached_input_tokens": 3993238
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

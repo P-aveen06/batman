@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_b7992e0b54a500d9",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Implemented Planner v6 with mixed HTTP and Playwright UI checks, card-grounded text assertions, and single-repair feedback. Eval results now retain the full plan, including `rootCause`, and report check types. B4 and B5 have reference patches and no longer skip layer 2.\n\nLint and the harness suite passed in Chromium-free CI mode. The real Chromium integration passed separately, and the UI runner reached 99% line coverage without Chromium. Both reference fixes passed the sample app\u2019s tests. No live model evals were run.\n\nAll changes remain uncommitted. No dependencies were installed.",
+  "cost": {
+    "input_tokens": 1379072,
+    "output_tokens": 20107,
+    "reasoning_output_tokens": 3570,
+    "cached_input_tokens": 1303909
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_713bbc53084a3d99",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Implemented `planner-v3` and left all changes uncommitted.\n\n- `harness/agents/planner.js`: Added two instructions to verify mounted URL prefixes before writing HTTP checks and to use `status` and `bodyHas` for errors unless the card specifies exact values.\n- `evals/planner/run.js`: Results JSON now stores each run\u2019s full `acceptanceChecks`, preserving `[]` when no checks were returned and recording `null` when the Planner failed.\n- `harness/test/planner.test.js`: Added scripted coverage for the new instructions and all three serialization cases.\n\n`npm run lint` passed. `npm test --workspace harness` passed all 29 tests. The live B3 eval was not rerun.",
+  "cost": {
+    "input_tokens": 118068,
+    "output_tokens": 2416,
+    "reasoning_output_tokens": 581,
+    "cached_input_tokens": 101157
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

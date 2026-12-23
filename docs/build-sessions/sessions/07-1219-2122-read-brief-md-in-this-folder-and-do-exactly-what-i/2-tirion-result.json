@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_615b51573eab414e",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6-luna",
+  "final_text": "Created `tirion-loop.js` and verified it with `node --check` and `npx eslint tirion-loop.js`; both passed. I did not run the loop or edit `BRIEF.md`, `package.json`, or `eslint.config.js`.",
+  "cost": {
+    "input_tokens": 605359,
+    "output_tokens": 10734,
+    "reasoning_output_tokens": 321,
+    "cached_input_tokens": 563019
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

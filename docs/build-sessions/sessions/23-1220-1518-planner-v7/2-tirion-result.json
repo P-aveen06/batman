@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_c7fc7c62234d4488",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Updated Planner to `planner-v7`. Card-text validation now applies only to string values in HTTP `bodyMatches` and `bodyEquals`; UI `expectText` and `expectNoText` are exempt.\n\nThe Planner prompt now tells checks to create their own data and never reuse names or data from repository tests or fixtures. Self-check errors for missing elements or data now end with: \u201cNote: each check starts on a fresh app with no data.\u201d\n\n`npm run lint` passed. All 52 requested tests passed across two runs: 51 in the initial run, and the real Chromium test on an isolated rerun outside the sandbox after macOS blocked its launch. No real model calls or Git writes were made.",
+  "cost": {
+    "input_tokens": 243362,
+    "output_tokens": 4964,
+    "reasoning_output_tokens": 1186,
+    "cached_input_tokens": 208183
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}

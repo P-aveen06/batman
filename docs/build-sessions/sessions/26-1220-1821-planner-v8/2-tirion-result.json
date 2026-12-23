@@ -1,0 +1,15 @@
+{
+  "session_id": "sess_173ec4f9fa294ead",
+  "outcome": {
+    "status": "completed"
+  },
+  "model": "gpt-6.2-sol",
+  "final_text": "Updated to `planner-v8`. The Planner\u2019s card-text validator now removes earlier, same-check capture references before trimming and checking `bodyMatches` and `bodyEquals` strings. Capture-only values pass, `Todo {{id}}` checks only `Todo`, and uncaptured references are rejected.\n\nAdded Planner guidance to create test data through the UI or API instead of treating missing seed data as a reason for `needsHuman`.\n\n`npm run lint` passed. Of the 55 requested tests, 53 passed on the first run; the two sandbox-affected tests passed on a targeted rerun. Only the four allowed files changed, and all changes remain uncommitted.",
+  "cost": {
+    "input_tokens": 145184,
+    "output_tokens": 3247,
+    "reasoning_output_tokens": 768,
+    "cached_input_tokens": 112661
+  },
+  "note": "Rebuilt from the Tirion session store (no saved --result-json for this run)."
+}
