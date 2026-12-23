@@ -39,7 +39,7 @@ export function createFakeBoard(ticket) {
         if (path === "/api/harness/claim") return claim(body);
         if (path.startsWith("/api/harness/tasks/")) return taskRoute(path.split("/").at(-1), body);
         if (path.startsWith("/api/harness/")) return { status: 200, body: {} };
-        if (method === "GET") return { status: path === "/missing" ? 404 : 200, body: { path } };
+        if (method === "GET") return { status: path === "/api/missing" ? 404 : 200, body: { path } };
         seen[path.endsWith("/modules") ? "modules" : "projects"].push(body);
         return { status: 201, body };
     }

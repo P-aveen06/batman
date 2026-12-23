@@ -12,6 +12,7 @@ import { ROOT } from "./settings.js";
 const BOARD = join(ROOT, "board");
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 const VITE = join(ROOT, "node_modules", "vite", "bin", "vite.js");
+const FRONT = fileURLToPath(new URL("./front.js", import.meta.url));
 const SITE = fileURLToPath(new URL("./site/", import.meta.url));
 const DATABASE = "nightshift-board";
 const COMMAND_MS = 180_000;
@@ -73,27 +74,37 @@ async function answers(url) {
     }
 }
 
-export async function startBoard({ state, site, port, token }) {
-    const child = spawn(process.execPath, [WRANGLER, "dev", "--ip", "127.0.0.1", "--port", String(port),
-        "--inspector-port", String(port + 1), "--persist-to", state, "--assets", site, "--var", `HARNESS_TOKEN:${token}`,
-        "--show-interactive-dev-session=false", "--log-level", "error"], {
-        cwd: BOARD, env: boardEnv(), detached: true, stdio: ["ignore", "ignore", "inherit"],
-    });
-    const url = `http://127.0.0.1:${port}`;
+// Runs one server as its own process and waits until it answers. Resolves with the function that stops it.
+async function startServer(name, args, readyUrl, env = boardEnv()) {
+    const child = spawn(process.execPath, args, { cwd: BOARD, env, detached: true, stdio: ["ignore", "ignore", "inherit"] });
     const stop = () => {
         try {
             process.kill(-child.pid, "SIGTERM");
         } catch {
-            // The board has already stopped.
+            // It has already stopped.
         }
     };
     const deadline = Date.now() + READY_MS;
-    while (!await answers(`${url}/api/projects`)) {
+    while (!await answers(readyUrl)) {
         if (child.exitCode !== null || Date.now() > deadline) {
             stop();
-            throw new Error("The board did not start.");
+            throw new Error(`${name} did not start.`);
         }
-        await sleep(300);
+        await sleep(100);
     }
+    return stop;
+}
+
+export async function startBoard({ state, site, port, token }) {
+    const url = `http://127.0.0.1:${port}`;
+    const stop = await startServer("The board", [WRANGLER, "dev", "--ip", "127.0.0.1", "--port", String(port),
+        "--inspector-port", String(port + 1), "--persist-to", state, "--assets", site, "--var", `HARNESS_TOKEN:${token}`,
+        "--show-interactive-dev-session=false", "--log-level", "error"], `${url}/api/projects`);
     return { url, stop };
+}
+
+export async function startFront({ site, port, boardUrl, judgeUrl }) {
+    const url = `http://127.0.0.1:${port}`;
+    const env = { ...boardEnv(), SITE_DIR: site, FRONT_PORT: String(port), BOARD_URL: boardUrl, JUDGE_URL: judgeUrl };
+    return { url, stop: await startServer(`The page on port ${port}`, [FRONT], `${url}/judge/status`, env) };
 }

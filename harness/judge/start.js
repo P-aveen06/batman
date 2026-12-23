@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { subprocessEnv } from "../lib/config.js";
 import { runLogFile } from "../lib/run-log.js";
-import { prepareBoard, startBoard } from "./board.js";
+import { prepareBoard, startBoard, startFront } from "./board.js";
 import { createPlug } from "./plug.js";
 import { createJudgeServer } from "./server.js";
 import { createServices } from "./services.js";
@@ -47,8 +47,9 @@ export function harnessEnv({ dir, boardUrl, serverUrl, token, tirion, settings }
     };
 }
 
-async function listen(server, port) {
-    server.listen(port, "127.0.0.1");
+// Any free port will do: a judge never opens this one.
+async function listen(server) {
+    server.listen(0, "127.0.0.1");
     await once(server, "listening");
     return `http://127.0.0.1:${server.address().port}`;
 }
@@ -76,6 +77,7 @@ export async function startJudgeRun({
     const token = await boardToken(dir);
     const built = await prepare(dir);
     const { url: boardUrl, stop: stopBoard } = await board({ ...built, port: port + 1, token });
+    const stops = [stopBoard];
     const data = { dir, boardUrl, token, tirion: await tirionCommand(dir), settings };
     const services = createServices({ dir, address, analysisMs });
     const env = {};
@@ -84,16 +86,18 @@ export async function startJudgeRun({
 
     async function stop() {
         await plug.stop();
-        stopBoard();
+        for (const stopServer of stops) stopServer();
         server.closeAllConnections();
         server.close();
     }
     try {
-        const serverUrl = await listen(server, port);
+        const serverUrl = await listen(server);
+        const front = await startFront({ site: built.site, port, boardUrl, judgeUrl: serverUrl });
+        stops.push(front.stop);
         Object.assign(env, harnessEnv({ ...data, serverUrl }));
         await loadDemo({ boardUrl, dir });
         plug.plugIn();
-        return { url: address, serverUrl, plug, stop };
+        return { url: address, localUrl: front.url, plug, stop };
     } catch (error) {
         await stop();
         throw error;

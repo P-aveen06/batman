@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { RUN_STARTED_AT } from "../../board/src/ui/run-config.js";
 import { addBar, countFrom } from "../judge/board.js";
 import { answer, loadPages } from "../judge/demo-app/server.js";
@@ -43,11 +47,27 @@ async function until(predicate, what, timeout = 30_000) {
     }
 }
 
+async function freePort() {
+    const server = createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address();
+    server.close();
+    await once(server, "close");
+    return port;
+}
+
+function writePage(site) {
+    mkdirSync(site, { recursive: true });
+    writeFileSync(join(site, "index.html"), "<title>Board</title>");
+    return { site };
+}
+
 async function startRun(t, fake) {
     const lines = [];
     const dir = createDir();
     const run = await startJudgeRun({
-        dir, port: 0, address: "http://judge.test", print: (line) => lines.push(line), prepare: async () => ({}),
+        dir, port: await freePort(), address: "http://judge.test", print: (line) => lines.push(line),
+        prepare: async () => writePage(join(dir, "site")),
         board: () => fake.listen(), analysisMs: 0, settings: fast,
     });
     // The harness writes into the folder until it has stopped, so the folder goes last.
@@ -56,7 +76,7 @@ async function startRun(t, fake) {
         removeDir(dir);
     });
     const call = async (path, body, headers = { "X-Batman-Judge": "1" }) => {
-        const response = await fetch(run.serverUrl + path, body && { method: "POST", headers, body: JSON.stringify(body) });
+        const response = await fetch(run.localUrl + path, body && { method: "POST", headers, body: JSON.stringify(body) });
         const text = await response.text();
         return { status: response.status, text, json: () => JSON.parse(text) };
     };
@@ -103,12 +123,15 @@ test("a judge pulls the plug while a ticket is written, plugs it back in, and on
     assert.ok(run.lines.some((line) => line.includes("was killed with SIGKILL")));
 });
 
-test("the page's server passes the board through, and only its own page can press the buttons", async (t) => {
+test("one address serves the page, the board's data and the plug, and only its own page can press the buttons", async (t) => {
     const fake = createFakeBoard(ticket);
     const run = await startRun(t, fake);
     const { dir } = run;
-    assert.deepEqual((await run.call("/some/page?x=1")).json(), { path: "/some/page?x=1" });
-    assert.equal((await run.call("/missing")).status, 404);
+    assert.ok((await run.call("/")).text.includes("<title>Board</title>"));
+    assert.deepEqual((await run.call("/api/some/data?x=1")).json(), { path: "/api/some/data?x=1" });
+    assert.equal((await run.call("/api/missing")).status, 404);
+    const [foreign] = await once(get(run.localUrl, { headers: { Host: "elsewhere.example" } }), "response");
+    assert.equal(foreign.resume().statusCode, 403);
 
     await run.call("/judge/plug", { in: false }, {});
     assert.equal((await run.status()).plug.state, "running");
@@ -119,8 +142,6 @@ test("the page's server passes the board through, and only its own page can pres
     assert.deepEqual((await demoRepoIds(dir)).sort((a, b) => a.localeCompare(b)), ["corner-cafe", "my-shop"]);
     assert.equal((await run.call("/judge/projects", { name: "!!" })).status, 400);
     assert.equal((await run.call(`/simulated_run/${DEMO_PROJECT.id}/pull/9`)).status, 404);
-    assert.equal((await run.call("/github/repos/someone/else/pulls")).status, 404);
-    assert.equal((await run.call("/sonar/api/unknown")).status, 404);
 });
 
 test("the harness gets made-up keys, never the judge's own", () => {
@@ -200,6 +221,25 @@ test("a merge is refused when the base branch has moved on, and pull requests su
     assert.equal((await again.github("PUT", `${base}/1/merge`, new URLSearchParams(), { commit_title: "Change" })).status, 409);
     assert.equal(await squashMerge(repo, { base: "missing", head: "agent/task-1", title: "x" }), null);
     await assert.rejects(git(repo, "show", "missing"), /git show failed/u);
+});
+
+test("the simulated GitHub and SonarQube know only the demo projects", async (t) => {
+    const services = createServices({ dir: temporaryDir(t), address: "http://judge.test" });
+    const query = new URLSearchParams();
+    await assert.rejects(services.github("GET", "/repos/someone/else/pulls", query), { status: 404 });
+    await assert.rejects(services.sonar("/api/unknown", query), { status: 404 });
+});
+
+test("the stand-in for Tirion works only in a folder that the harness made for a ticket", (t) => {
+    const dir = temporaryDir(t);
+    const elsewhere = join(dir, "elsewhere");
+    for (const folder of [elsewhere, join(dir, "workspaces", "card-1")]) mkdirSync(folder, { recursive: true });
+    const run = (workspace, result) => execFileSync(process.execPath, [
+        fileURLToPath(new URL("../judge/tirion.js", import.meta.url)), "-C", workspace, "--result-file", result,
+    ], { env: { ...process.env, HARNESS_DATA_DIR: dir }, stdio: "pipe", input: "" });
+    assert.throws(() => run(elsewhere, "build-1-03-run-tirion.json"), /did not make this folder or file/u);
+    assert.throws(() => run(join(dir, "workspaces", "card-1"), join(elsewhere, "result.json")), /did not make this folder or file/u);
+    assert.deepEqual([elsewhere, join(dir, "workspaces", "card-1")].flatMap((folder) => readdirSync(folder)), []);
 });
 
 test("only demo projects get a config, each with its own repo", async (t) => {

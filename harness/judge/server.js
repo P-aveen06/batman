@@ -1,4 +1,4 @@
-import { createServer, request as proxyRequest } from "node:http";
+import { createServer } from "node:http";
 import { json as readJson } from "node:stream/consumers";
 import { recentLines, readRunLog, restartStory } from "./log-view.js";
 import { pullHtml } from "./pull-page.js";
@@ -10,8 +10,8 @@ const PULL_PAGE = new RegExp(`^/${OWNER}/([a-z0-9-]+)/pull/(\\d+)$`, "u");
 
 const reply = (status, body) => ({ status, type: "application/json", text: JSON.stringify(body) });
 
-// One address for everything a judge opens: the board, the plug and the simulated pull requests. The harness reaches the
-// simulated GitHub and SonarQube here too.
+// The plug and the simulated pull requests, which the front (front.js) passes on, and the simulated GitHub and SonarQube,
+// which only the harness calls.
 export function createJudgeServer({ boardUrl, dir, plug, services, logFile }) {
     async function status() {
         const entries = await readRunLog(logFile);
@@ -54,25 +54,9 @@ export function createJudgeServer({ boardUrl, dir, plug, services, logFile }) {
         return judgeRoute(req, url);
     }
 
-    function toBoard(req, res) {
-        const target = new URL(boardUrl);
-        const forwarded = proxyRequest({
-            host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host },
-        }, (answer) => {
-            res.writeHead(answer.statusCode, answer.headers);
-            answer.pipe(res);
-        });
-        forwarded.once("error", () => {
-            if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain" });
-            res.end("The board does not answer.");
-        });
-        req.pipe(forwarded);
-    }
-
     return createServer(async (req, res) => {
         try {
-            const answer = await route(req, new URL(req.url, boardUrl));
-            if (!answer) return toBoard(req, res);
+            const answer = await route(req, new URL(req.url, "http://localhost")) ?? reply(404, { message: "Not Found" });
             res.writeHead(answer.status, { "Content-Type": answer.type, "Cache-Control": "no-store" }).end(answer.text);
         } catch (error) {
             const code = error instanceof RangeError || error instanceof SyntaxError ? 400 : error.status ?? 500;
