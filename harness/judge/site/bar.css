@@ -27,7 +27,8 @@ body { padding-bottom: var(--judge-height); }
 .judge-bar .judge-note { margin-bottom: 8px; color: #d6d3cb; }
 .judge-note strong { color: #ff9a73; }
 .judge-state { flex: 1 1 320px; font-weight: 600; }
-.judge-bar .judge-story { margin-top: 8px; color: #ffd9c9; }
+.judge-bar .judge-story { margin-top: 8px; color: #ffd9c9; white-space: pre-line; }
+.judge-bar .judge-story::first-line { color: #fff; font-weight: 600; }
 .judge-bar .judge-story:empty { display: none; }
 
 .judge-bar button,

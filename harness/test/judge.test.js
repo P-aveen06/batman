@@ -13,13 +13,17 @@ import { addBar, countFrom } from "../judge/board.js";
 import { answer, loadPages } from "../judge/demo-app/server.js";
 import { branchSha, createDemoRepo, demoRepoIds, git, squashMerge } from "../judge/demo-repo.js";
 import { createDemoProjects } from "../judge/harness.js";
-import { logLine, readRunLog, recentLines, restartStory } from "../judge/log-view.js";
+import { logLine, readRunLog, recentLines, restartStory, restartText } from "../judge/log-view.js";
 import { createSimulatedModel, pageOf } from "../judge/model.js";
 import { pullHtml } from "../judge/pull-page.js";
 import { createServices } from "../judge/services.js";
 import { bareRepo, publicUrl } from "../judge/settings.js";
 import { harnessEnv, startJudgeRun } from "../judge/start.js";
+import { withStops } from "../judge/stops.js";
 import { DEMO_MODULES, DEMO_PROJECT, projectFromName } from "../judge/tickets.js";
+import { STEPS as BUILD } from "../jobs/build.js";
+import { STEPS as SHIP } from "../jobs/ship.js";
+import { STEPS as VALIDATION } from "../jobs/validation.js";
 import { UnknownProjectError } from "../lib/projects.js";
 import { createFakeBoard } from "./fixtures/judge-board.js";
 
@@ -96,14 +100,14 @@ test("a judge pulls the plug while a ticket is written, plugs it back in, and on
     const pulled = (await run.call("/judge/plug", { in: false })).json();
     assert.deepEqual([pulled.plug.state, pulled.plug.signal, pulled.plug.pid], ["stopped", "SIGKILL", before.pid]);
     assert.throws(() => process.kill(before.pid, 0), { code: "ESRCH" });
+    assert.equal(fake.seen.stops, 1);
 
     const plugged = (await run.call("/judge/plug", { in: true })).json();
     assert.equal(plugged.plug.state, "running");
     assert.notEqual(plugged.plug.pid, before.pid);
     await until(async () => (await run.status()).story, "the restart");
-    assert.deepEqual((await run.status()).story, {
-        job: "build", replayed: ["01-prepare-branch", "02-plan"], step: "03-run-tirion", ranAgain: true,
-    });
+    assert.equal((await run.status()).story, "Batman picked up where it stopped.\nKept from before the kill: the branch and the plan. " +
+        "It went on with writing the code. Only that step started over, because the kill cut it off.");
 
     await until(() => fake.seen.results.length === 3, "the merge");
     assert.deepEqual(fake.seen.results.map(({ job, outcome }) => [job, outcome]), [["build", "done"], ["validation", "done"], ["ship", "done"]]);
@@ -159,6 +163,27 @@ test("the address is the forwarded one in GitHub Codespaces and localhost elsewh
 
 const at = (time, event, more = {}) => ({ ts: `2026-12-23T${time}.000Z`, event, ...more });
 
+test("the judge run's board shows a reported stop until the harness is back", async () => {
+    let pause = null;
+    const DB = { prepare: (sql) => ({
+        bind: (_id, code, startedAt) => ({ run: async () => { pause = { code, started_at: startedAt }; } }),
+        first: async () => { assert.match(sql, /ended_at IS NULL/u); return pause; },
+    }) };
+    const harness = { state: "working", code: null, since: null };
+    const board = withStops({ fetch: async (request) => (request.method === "GET" ? Response.json({ harness, next: "x" }) : new Response(null, { status: 401 })) });
+    const call = (path, options) => board.fetch(new Request(`http://localhost${path}`, options), { DB, HARNESS_TOKEN: "local" });
+    const stop = (token) => call("/api/harness/stopped", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+
+    assert.equal((await stop("wrong")).status, 401);
+    assert.deepEqual((await (await call("/api/status")).json()).harness, harness);
+    assert.equal((await stop("local")).status, 204);
+    const stopped = await (await call("/api/status")).json();
+    assert.deepEqual(stopped, { harness: { state: "offline", code: "offline", since: pause.started_at }, next: "x" });
+    assert.deepEqual((await (await call("/api/projects")).json()).harness, harness);
+    pause = null;
+    assert.deepEqual((await (await call("/api/status")).json()).harness, harness);
+});
+
 test("the restart story appears only after a kill, and says whether a step was cut off", () => {
     const start = at("10:00:00", "harness_start");
     const replay = at("10:01:01", "step_replayed", { job: "build", step: "02-plan" });
@@ -173,6 +198,20 @@ test("the restart story appears only after a kill, and says whether a step was c
     assert.equal(logLine(next(2)), "10:01:02  step_started    build / 03-run-tirion  (stepAttempt 2)");
     assert.deepEqual(recentLines([start, at("10:00:10", "model_call"), at("10:00:20", "card_moved", { job: "ship", details: { outcome: "done" } })], 5),
         ["10:00:00  harness_start ", "10:00:20  card_moved      ship  done"]);
+});
+
+test("the restart story reads as plain text for every step that a kill can hit", () => {
+    for (const [job, steps] of Object.entries({ build: BUILD, validation: VALIDATION, ship: SHIP })) {
+        steps.forEach((step, index) => {
+            const text = restartText({ job, replayed: steps.slice(0, index), step, ranAgain: true });
+            assert.match(text, /^Batman picked up where it stopped\.\n.+ It went on with [a-z' ]+\. Only that step started over, because the kill cut it off\.$/u);
+            assert.doesNotMatch(text, /undefined|null|\d/u);
+        });
+    }
+    assert.match(restartText({ job: "build", replayed: [], step: BUILD[0], ranAgain: true }), /\nThe kill came before the first step was finished\. It went on with preparing the branch\./u);
+    assert.match(restartText({ job: "ship", replayed: [], step: SHIP[0], ranAgain: false }), /the finished build and the passed checks\. It went on with writing the pull request text\.$/u);
+    assert.match(restartText({ job: "build", replayed: [], step: BUILD[0], ranAgain: false }), /^Batman is running again\.\nThe kill cut nothing off\. It went on with preparing the branch\.$/u);
+    assert.equal(restartText(null), null);
 });
 
 test("a log line that a kill cut in half is left out", async (t) => {

@@ -10,6 +10,7 @@ import { runProcess } from "../lib/run-shell.js";
 import { ROOT } from "./settings.js";
 
 const BOARD = join(ROOT, "board");
+const WORKER = fileURLToPath(new URL("./board-worker.js", import.meta.url));
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 const VITE = join(ROOT, "node_modules", "vite", "bin", "vite.js");
 const FRONT = fileURLToPath(new URL("./front.js", import.meta.url));
@@ -97,7 +98,8 @@ async function startServer(name, args, readyUrl, env = boardEnv()) {
 
 export async function startBoard({ state, site, port, token }) {
     const url = `http://127.0.0.1:${port}`;
-    const stop = await startServer("The board", [WRANGLER, "dev", "--ip", "127.0.0.1", "--port", String(port),
+    const stop = await startServer("The board", [WRANGLER, "dev", WORKER,
+        "--config", join(BOARD, "wrangler.jsonc"), "--ip", "127.0.0.1", "--port", String(port),
         "--inspector-port", String(port + 1), "--persist-to", state, "--assets", site, "--var", `HARNESS_TOKEN:${token}`,
         "--show-interactive-dev-session=false", "--log-level", "error"], `${url}/api/projects`);
     return { url, stop };

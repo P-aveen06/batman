@@ -18,19 +18,10 @@ async function call(path, body) {
     return answer;
 }
 
-const stepName = (step) => step.replace(/^\d+-/u, "").replaceAll("-", " ");
-
 function stateText({ state, pid, signal }) {
     if (state === "running") return `Harness running, process ${pid}`;
-    if (signal === "SIGKILL") return `Plug pulled: process ${pid} was killed (SIGKILL). The tickets stand still, and the board says so after 3 minutes.`;
+    if (signal === "SIGKILL") return `Plug pulled: process ${pid} was killed (SIGKILL). The tickets stand still. This board was told at once, the live board notices after 3 minutes.`;
     return "Harness stopped";
-}
-
-function storyText(story, { state }) {
-    if (!story || state !== "running") return "";
-    const from = story.replayed.length ? `From Omega's journal, not run again: ${story.replayed.map(stepName).join(", ")}. ` : "";
-    const next = story.ranAgain ? "Cut off by the kill, so run again" : "Went on with";
-    return `After the restart: ${from}${next}: ${stepName(story.step)}.`;
 }
 
 const note = element("p", { className: "judge-note" }, [
@@ -47,13 +38,18 @@ const name = element("input", { type: "text", placeholder: "Your own project", a
 const form = element("form", { className: "judge-row" }, [name, element("button", { text: "Add project" })]);
 
 function setText(node, text) {
-    if (node.textContent !== text) node.textContent = text;
+    const isNew = node.textContent !== text;
+    if (isNew) node.textContent = text;
+    return isNew;
 }
+
+// The board loads its data again when its tab becomes visible, so this makes a stop or a restart show at once.
+const refreshBoard = () => document.dispatchEvent(new Event("visibilitychange"));
 
 function show(status) {
     const running = status.plug.state === "running";
-    setText(state, stateText(status.plug));
-    setText(story, storyText(status.story, status.plug));
+    const changes = [setText(state, stateText(status.plug)), setText(story, running && status.story ? status.story : "")];
+    if (changes.includes(true)) refreshBoard();
     setText(log, ["Times are in UTC", ...status.log].join("\n"));
     pull.disabled = !running;
     plugIn.disabled = running;

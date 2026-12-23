@@ -82,7 +82,7 @@ export async function startJudgeRun({
     const services = createServices({ dir, address, analysisMs });
     const env = {};
     const plug = createPlug({ file: HARNESS, env, onChange: (status) => print(plugLine(status)) });
-    const server = createJudgeServer({ boardUrl, dir, plug, services, logFile: runLogFile(join(dir, "harness")) });
+    const server = createJudgeServer({ boardUrl, token, dir, plug, services, logFile: runLogFile(join(dir, "harness")) });
 
     async function stop() {
         await plug.stop();
@@ -109,7 +109,7 @@ Batman is ready. Open ${url}
 
   1. Turn on "Project" and "Autopilot" on the Corner Café card, then open it to watch the board.
   2. While a ticket is in Build, press "Pull the plug" at the bottom. That kills the harness with SIGKILL.
-  3. Press "Plug it back in". The bar says which steps came from Omega's journal and which one ran again.
+  3. Press "Plug it back in". The bar says what was kept from before the kill and which step started over.
 
 SIMULATED here: the AI model's answers, Tirion, SonarQube and GitHub.
 Real here: the board, the harness, the Omega agents and their journal, Git, the tests and the kill.

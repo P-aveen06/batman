@@ -6,7 +6,7 @@ const NEXT_JOB = { build: "validation", validation: "ship" };
 
 // A small stand-in for the board: it hands out one ticket, job by job, and keeps what the harness reports.
 export function createFakeBoard(ticket) {
-    const seen = { projects: [], modules: [], events: [], results: [], sessions: [], epochs: 0 };
+    const seen = { projects: [], modules: [], events: [], results: [], sessions: [], epochs: 0, stops: 0 };
     let job = null;
     let lease = null;
     let card = { attempt: 1, acceptance_checks: [], retry_limit: 3, ...ticket };
@@ -38,6 +38,7 @@ export function createFakeBoard(ticket) {
     function route(method, path, body) {
         if (path === "/api/harness/claim") return claim(body);
         if (path.startsWith("/api/harness/tasks/")) return taskRoute(path.split("/").at(-1), body);
+        if (path === "/api/harness/stopped") seen.stops += 1;
         if (path.startsWith("/api/harness/")) return { status: 200, body: {} };
         if (method === "GET") return { status: path === "/api/missing" ? 404 : 200, body: { path } };
         seen[path.endsWith("/modules") ? "modules" : "projects"].push(body);
@@ -45,7 +46,8 @@ export function createFakeBoard(ticket) {
     }
 
     const server = createServer(async (req, res) => {
-        const body = req.method === "GET" ? undefined : await json(req);
+        const isEmpty = req.method === "GET" || req.url === "/api/harness/stopped";
+        const body = isEmpty ? undefined : await json(req);
         const { status, body: answer } = route(req.method, req.url, body);
         res.writeHead(status, { "Content-Type": "application/json" }).end(answer === undefined ? undefined : JSON.stringify(answer));
     });

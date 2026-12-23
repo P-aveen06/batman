@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { json as readJson } from "node:stream/consumers";
-import { recentLines, readRunLog, restartStory } from "./log-view.js";
+import { recentLines, readRunLog, restartStory, restartText } from "./log-view.js";
 import { pullHtml } from "./pull-page.js";
 import { OWNER } from "./settings.js";
 import { addProject, projectFromName } from "./tickets.js";
@@ -12,15 +12,21 @@ const reply = (status, body) => ({ status, type: "application/json", text: JSON.
 
 // The plug and the simulated pull requests, which the front (front.js) passes on, and the simulated GitHub and SonarQube,
 // which only the harness calls.
-export function createJudgeServer({ boardUrl, dir, plug, services, logFile }) {
+export function createJudgeServer({ boardUrl, token, dir, plug, services, logFile }) {
     async function status() {
         const entries = await readRunLog(logFile);
-        return reply(200, { plug: plug.status(), story: restartStory(entries), log: recentLines(entries, LOG_LINES) });
+        return reply(200, { plug: plug.status(), story: restartText(restartStory(entries)), log: recentLines(entries, LOG_LINES) });
+    }
+
+    async function pull() {
+        if (plug.status().state !== "running") return;
+        await plug.pull();
+        await fetch(`${boardUrl}/api/harness/stopped`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
     }
 
     async function setPlug({ in: pluggedIn }) {
         if (pluggedIn) plug.plugIn();
-        else await plug.pull();
+        else await pull();
         return status();
     }
 
