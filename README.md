@@ -24,7 +24,7 @@ Batman is a task board for developers with small tickets nobody gets to. Agents 
 | All merged by 21:02 | [35](https://github.com/P-aveen06/shelfwise/compare/b438e68...f535774) | [35](https://github.com/P-aveen06/chairtime/compare/5f09220...8d740f4) | [31](https://github.com/P-aveen06/deskline/compare/9bc1fd9...3a32612) |
 | Waiting for my review | [Morning PR](https://github.com/P-aveen06/shelfwise/pull/4) | [Morning PR](https://github.com/P-aveen06/chairtime/pull/4) | [Morning PR](https://github.com/P-aveen06/deskline/pull/4) |
 
-The second stretch ran 9 hours by 21:02 and is still growing, but two tickets were [sent back by hand](#by-hand) in it.
+The second stretch, 9 hours by 21:02, still grows, but two tickets were [sent back by hand](#by-hand) in it.
 
 `main` holds only my starter app, because only I merge into it. The untouched stretch cost about $1.01 at list prices. [How I counted](#how-i-counted)
 
@@ -34,7 +34,7 @@ The second stretch ran 9 hours by 21:02 and is still growing, but two tickets we
 |---|---|
 | **The app** | [Open Batman's board](https://nightshift-board.paveenkumar-dev.workers.dev/), or [try the three apps it works on](https://p-aveen06.github.io/nightshift-apps/). **Press "Add sample data" first, they start empty** |
 | **Video 1**, 23 Dec, 3:12 AM IST | [Before the run](https://youtu.be/wnSqytDUeYA): starter repos, SonarQube pages, an empty run log |
-| **Video 2**, 23 Dec, 8:57 AM IST | [First look in the morning](https://youtu.be/Y-ah7Tpd5O8) at the morning report |
+| **Video 2**, 23 Dec, 8:57 AM IST | [First look](https://youtu.be/Y-ah7Tpd5O8) at the morning report |
 | **Video 3**, 3 min | [The demo](https://youtu.be/jOM_QohfSGQ) |
 | **Run log** | [`runs/2026-12-23-0319-to-2102-IST/`](runs/2026-12-23-0319-to-2102-IST/), or [on the board](https://nightshift-board.paveenkumar-dev.workers.dev/#/run-log) |
 | **SonarQube** | [Quality gate on `main`](https://sonarqube.us/summary/new_code?id=P-aveen06_batman&branch=main): default gate and rules, unchanged. [19,346 lines of code](https://sonarqube.us/component_measures?id=P-aveen06_batman&metric=ncloc), 95.8% coverage (23 Dec, 19:01 IST) |
@@ -109,7 +109,7 @@ Agents hand over through saved results: the Planner's plan becomes Tirion's brie
 
 ![Claude writes a plan, Tirion CLI builds it, tests and lint run locally, a person pushes, and SonarQube checks main.](docs/readme/built.png)
 
-The [47 Tirion sessions](docs/build-sessions/INDEX.md), signed in with ChatGPT, hold every plan, answer and transcript.
+The [47 Tirion sessions](docs/build-sessions/INDEX.md) hold every plan, answer and transcript.
 
 | Who | Wrote |
 |---|---|
@@ -122,37 +122,121 @@ No other AI tools were used.
 ## Run it yourself in a minute, without keys
 
 ```sh
+# Needs Node 22.18 or later
 git clone https://github.com/P-aveen06/batman.git && cd batman
-npm ci   # needs Node 22.18 or later
+npm ci
 
 # Pull the plug: starts a job, kills it with SIGKILL, starts it again
 cd harness && node --test --test-name-pattern="SIGKILL restart" test/dispatcher.test.js && cd ..
 
 # Open the board on http://localhost:8787
 echo "HARNESS_TOKEN=any-long-text" > board/.dev.vars
-npm run db:migrate:local -w board
+CI=1 npm run db:migrate:local -w board
 npm start -w board
 ```
 
-The kill, the restart and Omega's journal are real there. The board and steps are stand-ins.
+The kill, restart and Omega's journal are real. The board and steps are stand-ins.
+
+<a id="own-keys"></a>
+## Use your own repo and keys
+
+All your keys go in `.env`.
 
 <details>
-<summary><b>With your own repo and keys</b></summary>
+<summary><b>Step by step: get the keys, fill in <code>.env</code>, start Batman</b></summary>
 
-1. Install [Tirion](https://github.com/tirioncode/tirion) and sign in once. Run `npx playwright install chromium`, for the checks that click through your app.
-2. Give your repo a SonarQube Cloud project that analyses pull requests.
-3. Start the board as above and add your repo to it:
+The commands are for macOS and Linux, with Node 22.18 or later.
 
-   ```sh
-   curl -X POST http://localhost:8787/api/projects -H "content-type: application/json" \
-     -d '{"id":"my-app","name":"My app","repo":"OWNER/REPO","sonar_project_key":"OWNER_REPO"}'
-   ```
+**1. Get your keys,** from your own accounts. Copy each one right away, because most are shown only once.
 
-4. Copy [`deploy/projects.example.json`](deploy/projects.example.json). Keep one entry per repo, with the same `id` and your own install, test, build and start commands.
-5. Copy `.env.example` to `.env` and fill it in. Each setting is explained there. Point `HARNESS_PROJECTS_FILE` at the file from step 4.
-6. On the board, add tickets with **New module** and switch the project on. Then run `node --env-file=.env harness/dispatcher.js`.
+| Key | What it is for | Where to get it |
+|---|---|---|
+| `OPENCODE_API_KEY` | The four Omega agents | A paid [OpenCode Go](https://opencode.ai/docs/go/) plan. In its [console](https://opencode.ai/console), open **API keys** in the account menu and press **Create API key** |
+| `GITHUB_TOKEN` | Branches, pull requests and merges in your repo | [A fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repo only. Contents and Pull requests: read and write. Actions: read |
+| `SONAR_TOKEN` | Reading SonarQube's verdict | [SonarQube Cloud](https://sonarqube.us): **My account**, **Access Tokens**, **Personal Tokens** |
+| `HARNESS_TOKEN` | Batman's password for the board | Make it up: run `openssl rand -hex 32` |
 
-If a key is missing or wrong, Batman takes no ticket and the board says which service failed. For a server that runs all night, follow [`deploy/README.md`](deploy/README.md). That is the setup I used, on a small Google Cloud VM. I tested the local steps up to Batman taking the first ticket. The full runs were on the server.
+**Only an OpenCode key works for the agents today.** An OpenAI or Claude API key doesn't, because OpenCode's address is [fixed in the code](harness/lib/model.js).
+
+**2. Connect your repo to SonarQube.** Import it on SonarQube Cloud, turn off automatic analysis and choose **With GitHub Actions**. Its guide shows the secret and the files your repo needs. [This is the workflow](https://github.com/P-aveen06/shelfwise/blob/main/.github/workflows/sonar.yml) one of my apps uses. My three public repos ran on the free plan.
+
+**3. Install Tirion**, which writes the code. [Install it](https://github.com/tirioncode/tirion#install), run `tirion` and choose **ChatGPT sign-in**. It uses your own ChatGPT plan, so it needs no key in `.env`. If you name that sign-in something other than `chatgpt`, put the name in `TIRION_PROFILE`.
+
+**4. Get the code and make your two settings files.** If you did the minute run above, stop that board, stay in its folder and start at `cp .env.example .env`. The last command installs the browser that Batman uses to click through your app.
+
+```sh
+git clone https://github.com/P-aveen06/batman.git && cd batman
+npm ci
+cp .env.example .env
+cp deploy/projects.example.json projects.json
+npx playwright install chromium
+```
+
+In `projects.json`, replace everything with your own repo, SonarQube project and commands:
+
+```json
+{
+  "projects": [
+    {
+      "id": "my-app",
+      "repoUrl": "https://github.com/OWNER/REPO",
+      "sonarProjectKey": "OWNER_REPO",
+      "sonarOrganization": "owner",
+      "app": {
+        "installCmd": "npm ci",
+        "testCmd": "npm test",
+        "buildCmd": "",
+        "startCmd": "npm start",
+        "readyPath": "/"
+      }
+    }
+  ]
+}
+```
+
+In `.env`, fill in these six lines and leave the rest as it is. `pwd` prints the full path of the folder you are in.
+
+```sh
+HARNESS_TOKEN=your-long-random-text
+OPENCODE_API_KEY=your-opencode-key
+GITHUB_TOKEN=your-github-token
+SONAR_TOKEN=your-sonarqube-token
+HARNESS_PROJECTS_FILE=/full/path/to/batman/projects.json
+HARNESS_DATA_DIR=/full/path/to/batman-data
+```
+
+For SonarQube's EU region, also set `SONAR_BASE_URL=https://sonarcloud.io`. Git ignores `.env`, so your keys stay on your computer. Check the projects file with `node harness/lib/check-projects.js projects.json`. It should say "Projects file is valid: 1 project(s)."
+
+**5. Start the board.** Use the same `HARNESS_TOKEN` as in `.env`:
+
+```sh
+echo "HARNESS_TOKEN=your-long-random-text" > board/.dev.vars
+CI=1 npm run db:migrate:local -w board
+npm start -w board
+```
+
+In a second terminal, in the same folder, add your repo with the `id` from `projects.json`:
+
+```sh
+curl -X POST http://localhost:8787/api/projects -H "content-type: application/json" \
+  -d '{"id":"my-app","name":"My app","repo":"OWNER/REPO","sonar_project_key":"OWNER_REPO"}'
+```
+
+Open http://localhost:8787, add a ticket with **New module** and switch your project on.
+
+**6. Start Batman** in the second terminal:
+
+```sh
+node --env-file=.env harness/dispatcher.js
+```
+
+The terminal stays empty. The board shows what Batman is doing, and `state/run-log.jsonl` in your `HARNESS_DATA_DIR` has every step.
+
+**To change a key later,** edit `.env`, stop Batman with Ctrl+C and run step 6 again. It goes on where it stopped. If you change `HARNESS_TOKEN`, change it in `board/.dev.vars` too and restart the board.
+
+**If no ticket starts,** look at the top of the board. When SonarQube, GitHub or OpenCode refuses a key, it says which one, and Batman takes no ticket. "Board HTTP 401" in the log means the two `HARNESS_TOKEN` values differ. Batman doesn't check Tirion's sign-in at the start, but `tirion auth status` does.
+
+**What was tested:** steps 4 to 6 on 23 Dec 2026, on a fresh copy on Linux with made-up keys and without the browser download. SonarQube and GitHub refused the keys and the board said so. OpenCode couldn't be reached from there. With only the key checks faked, Batman took the first ticket. A whole ticket with real keys has run only on my server, a small Google Cloud VM set up with [`deploy/README.md`](deploy/README.md).
 
 </details>
 
@@ -169,7 +253,7 @@ If a key is missing or wrong, Batman takes no ticket and the board says which se
 
 | 23 Dec, IST | What was done |
 |---|---|
-| 03:19 | Switched the three projects on. All 160 tickets were on the board by 01:41 |
+| 03:19 | Switched the projects on. All 160 tickets were on the board by 01:41 |
 | 03:29 | Put a [newer board page](https://github.com/P-aveen06/batman/commit/caa88be) online |
 | 11:30 to 11:43 | Killed Batman four times, each time back within a minute |
 | 13:19 | Corrected "Reports on screen" (Deskline). The Planner had asked about its impossible average. Merged at 13:33 |
@@ -223,4 +307,4 @@ A "subtask" is a ticket. Read **1** for the result, **2** for what needs you, **
 
 ---
 
-[MIT license](LICENSE). Built for the WeMakeDevs Night Shift hackathon, December 2026.
+[MIT license](LICENSE). Built for WeMakeDevs Night Shift, December 2026.
