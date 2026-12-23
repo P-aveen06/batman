@@ -15,6 +15,7 @@
         "lint": "eslint .",
         "test": "npm test --workspaces --if-present",
         "test:coverage": "npm run test:coverage --workspaces --if-present",
+        "judge": "node harness/judge/start.js",
         "long": "node --env-file-if-exists=.env agent/long-agent.js"
     },
     "devDependencies": {

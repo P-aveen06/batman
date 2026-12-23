@@ -5,3 +5,4 @@ coverage/
 board/dist/
 .wrangler/
 .omega/
+.judge/

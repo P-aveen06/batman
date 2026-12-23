@@ -1,0 +1,11 @@
+{
+    "name": "Batman, try it live",
+    "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
+    "postCreateCommand": "npm ci",
+    "postAttachCommand": "npm run judge",
+    "forwardPorts": [8787],
+    "portsAttributes": {
+        "8787": { "label": "Batman's board", "onAutoForward": "openBrowser" }
+    },
+    "otherPortsAttributes": { "onAutoForward": "ignore" }
+}
