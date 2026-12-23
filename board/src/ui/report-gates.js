@@ -1,3 +1,4 @@
+import { dayClockText } from "./report-time.js";
 import { gateView, mainLine, NOT_RECORDED } from "./run-log-model.js";
 
 const RATINGS = ["A", "B", "C", "D", "E"];
@@ -32,11 +33,15 @@ function measuresOf(gate) {
 
 const hasVerdict = (gate) => gate?.status === "passed" || gate?.status === "failed";
 
-export function gateColumns(rows, nowIso) {
+function checkedText(gate) {
+    return hasVerdict(gate) && gate.checked_at ? `Checked ${dayClockText(gate.checked_at)}` : null;
+}
+
+export function gateColumns(rows) {
     return rows.map((row) => {
-        const { label, tone, checked, url } = gateView(row.gate, nowIso);
+        const { label, tone, url } = gateView(row.gate);
         const measures = hasVerdict(row.gate) ? measuresOf(row.gate) : [];
-        return { id: row.id, name: row.name, label, tone, checked, url, measures, main: mainLine(row.mainGate) };
+        return { id: row.id, name: row.name, label, tone, checked: checkedText(row.gate), url, measures, main: mainLine(row.mainGate) };
     });
 }
 

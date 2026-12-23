@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { getRunLog } from "../api.js";
 import { greeting, isReportDue, markSeen, morningOf, readSeen } from "../morning.js";
-import { summaryOf, windowText } from "../report-model.js";
+import { summaryOf } from "../report-model.js";
+import { rangeText } from "../report-time.js";
 import { navigate } from "../router.js";
 import { realRunStart } from "../run-start.js";
 import { useNow } from "../use-now.js";
@@ -22,7 +23,7 @@ function PopupDialog({ summary, now, onOpen, onClose }) {
     useEffect(() => openModal(ref.current), []);
     return (
         <dialog ref={ref} className="morning-popup crop-marks" aria-labelledby={titleId} onClose={onClose}>
-            <p className="report-eyebrow">Morning report, {windowText(summary.window, now)}</p>
+            <p className="report-eyebrow">Morning report, {rangeText(summary.window)}</p>
             <h2 id={titleId} className="morning-greeting">{greeting(now)}</h2>
             <ReportHeadline parts={summary.headline} />
             <ReportFigures summary={summary} />

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
     builtByProject, chartReading, firstTryTile, hourTicks, mergedOverTime, needsYouIds, outcomeGroups, projectSummaries, reportWindow,
-    sortNeedsYou, stopReason, subtaskTimes, summaryOf, tirionStrip, tirionTile, troubles, windowText,
+    sortNeedsYou, stopReason, subtaskTimes, summaryOf, tirionStrip, tirionTile, troubles,
 } from "../../src/ui/report-model.js";
 import { at, needsYouDetail, NOW, reportLog, reportProjects } from "./report-fixture.js";
 
@@ -16,7 +16,6 @@ describe("the time a report covers", () => {
     it("ends with the last thing that happened, not with now", () => {
         const window = reportWindow(reportLog());
         expect(window).toEqual({ start: time(0), end: time(360), isOpen: false });
-        expect(windowText(window, new Date(NOW))).toMatch(/\d\d:\d\d to \d\d:\d\d$/);
     });
 
     it("runs to now while something is still going on", () => {
@@ -24,7 +23,6 @@ describe("the time a report covers", () => {
         log.timeline.at(-1).ended_at = null;
         const window = reportWindow(log);
         expect(window).toMatchObject({ end: Date.parse(NOW), isOpen: true });
-        expect(windowText(window, new Date(NOW))).toMatch(/ to now$/);
     });
 
     it("is nothing before the first work", () => {
@@ -144,7 +142,7 @@ describe("what went wrong", () => {
             "Tirion sessions that didn't finish: 1 interrupted",
             "The Sonar gate fails on Desk",
         ]);
-        expect(items[0].lines[1]).toMatch(/10 min: the harness went offline, during "Card c"\.$/);
+        expect(items[0].lines[1]).toMatch(/^\d+ Dec, \d+:\d\d [AP]M, 10 min: the harness went offline, during "Card c"\.$/);
         expect(items[1].lines).toEqual(["Card d: needs you, try 3.", "Card b: merged, try 2."]);
         expect(items[2].lines).toEqual(["1 session went into fixing failed checks."]);
     });

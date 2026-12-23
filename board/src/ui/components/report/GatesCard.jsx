@@ -33,7 +33,7 @@ function GateColumn({ gate }) {
     );
 }
 
-export function GatesCard({ rows, nowIso }) {
+export function GatesCard({ rows }) {
     return (
         <section className="card report-card" aria-labelledby="report-gates">
             <div className="report-head">
@@ -44,7 +44,7 @@ export function GatesCard({ rows, nowIso }) {
                 <span className="report-mono">{gateSummary(rows)}</span>
             </div>
             <div className="gate-columns">
-                {gateColumns(rows, nowIso).map((gate) => <GateColumn key={gate.id} gate={gate} />)}
+                {gateColumns(rows).map((gate) => <GateColumn key={gate.id} gate={gate} />)}
             </div>
         </section>
     );

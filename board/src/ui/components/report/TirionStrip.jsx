@@ -16,7 +16,6 @@ function StripRow({ row, isStop }) {
 }
 
 export function TirionStrip({ strip, period }) {
-    const every = Math.max(1, Math.ceil(strip.labels.length / 12));
     return (
         <section className="card report-card" aria-labelledby="report-strip">
             <div className="report-head">
@@ -39,7 +38,7 @@ export function TirionStrip({ strip, period }) {
                             <tr>
                                 <td />
                                 {strip.labels.map((label, index) => (
-                                    <td key={`${index}-${label}`}>{index % every === 0 && <span>{label}</span>}</td>
+                                    <td key={`${index}-${label}`}>{label && <span>{label}</span>}</td>
                                 ))}
                                 <td className="strip-total">in total</td>
                             </tr>

@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { reportParams } from "./report-period.js";
 
 function decode(value) {
     try {
@@ -11,7 +12,7 @@ function decode(value) {
 // The pages in the top bar. Any other address is All projects.
 function parseTopPage(name, query) {
     if (name === "run-log") return { name: "runLog", params: query.get("from") ? { from: query.get("from") } : {} };
-    if (name === "report") return { name: "report", params: query.get("of") === "tests" ? { of: "tests" } : {} };
+    if (name === "report") return { name: "report", params: reportParams(query) };
     return { name: "projects", params: {} };
 }
 
@@ -49,7 +50,7 @@ export function href(name, params = {}) {
         case "newTask": return `#${withQuery("/new-task", { project: params.project })}`;
         case "task": return `#/tasks/${task}`;
         case "runLog": return `#${withQuery("/run-log", { from: params.from })}`;
-        case "report": return `#${withQuery("/report", { of: params.of })}`;
+        case "report": return `#${withQuery("/report", { of: params.of, days: params.days, day: params.day })}`;
         default: return "#/";
     }
 }

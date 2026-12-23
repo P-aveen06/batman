@@ -80,20 +80,22 @@ function Legend({ chart }) {
 function ChartTable({ chart, ticks }) {
     const moments = [...ticks.map((tick) => tick.at), chart.window.end].map((at) => ({ at, reading: chartReading(chart, at) }));
     return (
-        <table className="sr-only">
-            <caption>Subtasks merged so far</caption>
-            <thead>
-                <tr><th scope="col">Time</th>{chart.series.map((item) => <th scope="col" key={item.id}>{item.name}</th>)}</tr>
-            </thead>
-            <tbody>
-                {moments.map(({ at, reading }) => (
-                    <tr key={at}>
-                        <th scope="row">{reading.clock}</th>
-                        {reading.rows.map((row) => <td key={row.id}>{row.count}</td>)}
-                    </tr>
-                ))}
-            </tbody>
-        </table>
+        <div className="sr-only">
+            <table>
+                <caption>Subtasks merged so far</caption>
+                <thead>
+                    <tr><th scope="col">Time</th>{chart.series.map((item) => <th scope="col" key={item.id}>{item.name}</th>)}</tr>
+                </thead>
+                <tbody>
+                    {moments.map(({ at, reading }) => (
+                        <tr key={at}>
+                            <th scope="row">{reading.clock}</th>
+                            {reading.rows.map((row) => <td key={row.id}>{row.count}</td>)}
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
     );
 }
 

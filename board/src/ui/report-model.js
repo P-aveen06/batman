@@ -1,5 +1,6 @@
-import { formatClock, formatDayClock, formatDuration, plural } from "./format.js";
+import { formatDuration, plural } from "./format.js";
 import { isSeriesProject, orderedIds, toneOf } from "./report-projects.js";
+import { axisText, clockIn, dayClockText } from "./report-time.js";
 import { projectNames, sessionCounts, tokenStats } from "./run-log-model.js";
 
 const MINUTE = 60000;
@@ -27,12 +28,6 @@ export function reportWindow(log) {
     const isOpen = log.timeline.some((entry) => entry.ended_at == null);
     const lastEnd = Math.max(...log.timeline.map((entry) => time(entry.ended_at ?? log.now)));
     return { start, end: Math.max(lastEnd, start + MINUTE), isOpen };
-}
-
-export function windowText(window, now) {
-    const from = formatDayClock(new Date(window.start).toISOString(), now);
-    if (window.isOpen) return `${from} to now`;
-    return `${from} to ${formatDayClock(new Date(window.end).toISOString(), now)}`;
 }
 
 /* ---------- Subtasks ---------- */
@@ -70,10 +65,26 @@ const isMerged = (task) => !isRemoved(task) && task.outcome === "merged";
 export const mergedTasks = (log) => log.tasks.filter(isMerged);
 export const needsYouIds = (log) => log.tasks.filter((task) => outcomeOf(task) === "needs_you").map((task) => task.task_id);
 
+// Cards show their state of today. In a period that is over, one that merged later wasn't finished yet,
+// and nothing goes on past the end.
+export function asOfPeriod(log, isPast) {
+    if (!isPast) return log;
+    const merged = new Set(mergeEvents(log).map((event) => event.task_id));
+    const isLater = (task) => task.outcome === "building" || (task.outcome === "merged" && !merged.has(task.task_id));
+    const isOver = (session) => session.ended_at != null && time(session.ended_at) <= time(log.now);
+    return {
+        ...log,
+        timeline: log.timeline.map((entry) => (entry.ended_at == null ? { ...entry, ended_at: log.now, current: null } : entry)),
+        tasks: log.tasks.map((task) => (isLater(task) ? { ...task, outcome: "later" } : task)),
+        sessions: log.sessions.map((session) => (isOver(session) ? session : { ...session, ended_at: log.now })),
+    };
+}
+
 /* ---------- The headline ---------- */
 
-function headlineParts(merged, needsYou, stops) {
-    const parts = [{ text: merged > 0 ? `${plural(merged, "subtask")} merged` : "Nothing merged yet" }];
+function headlineParts(merged, needsYou, stops, isPast) {
+    const none = isPast ? "Nothing merged" : "Nothing merged yet";
+    const parts = [{ text: merged > 0 ? `${plural(merged, "subtask")} merged` : none }];
     if (needsYou > 0) parts.push({ text: `${needsYou} ${needsYou === 1 ? "needs" : "need"} you`, hot: true });
     parts.push({ text: stops > 0 ? `it stopped ${plural(stops, "time")}` : "it never stopped" });
     return parts;
@@ -102,7 +113,7 @@ function summaryLines(log, window) {
     return lines;
 }
 
-export function summaryOf(log) {
+export function summaryOf(log, isPast = false) {
     const window = reportWindow(log);
     if (!window) return null;
     const merged = mergedTasks(log).length;
@@ -111,17 +122,18 @@ export function summaryOf(log) {
         window,
         merged,
         needsYou,
+        untimed: Math.max(0, log.totals.merged - merged),
         played: formatDuration(log.totals.played_ms),
-        headline: headlineParts(merged, needsYou, stopsOf(log).length),
+        headline: headlineParts(merged, needsYou, stopsOf(log).length, isPast),
         lines: summaryLines(log, window),
     };
 }
 
 /* ---------- Merged over time ---------- */
 
-const TICK_HOURS = [0.25, 0.5, 1, 2, 3, 6, 12, 24];
+const TICK_HOURS = [0.25, 0.5, 1, 2, 3, 6, 12, 24, 48, 72, 168];
 
-// Whole clock times inside the window, at most seven of them.
+// Whole clock times inside the window, at most seven of them. The last bit is left out: a label there would be cut off.
 export function hourTicks(window) {
     const span = window.end - window.start;
     const hours = TICK_HOURS.find((size) => span / (size * HOUR) <= 7) ?? Math.ceil(span / (7 * HOUR));
@@ -129,7 +141,7 @@ export function hourTicks(window) {
     const offset = new Date(window.start).getTimezoneOffset() * MINUTE;
     const first = Math.ceil((window.start - offset) / step) * step + offset;
     const ticks = [];
-    for (let at = first; at <= window.end; at += step) ticks.push({ at, label: formatClock(new Date(at).toISOString()) });
+    for (let at = first; at <= window.end - span * 0.03; at += step) ticks.push({ at, label: axisText(at) });
     return ticks;
 }
 
@@ -175,10 +187,9 @@ export const countUntil = (times, at) => times.filter((value) => value <= at).le
 
 // What the chart says at one moment.
 export function chartReading(chart, at) {
-    const iso = new Date(at).toISOString();
     const latest = chart.events.filter((event) => event.at <= at).at(-1);
     return {
-        clock: formatClock(iso),
+        clock: clockIn(chart.window, at),
         total: countUntil(chart.events.map((event) => event.at), at),
         rows: chart.series.map((item) => ({ id: item.id, name: item.name, tone: item.tone, count: countUntil(item.times, at) })),
         latest: latest?.title ?? null,
@@ -250,10 +261,10 @@ function levelOf(ms, cellMs) {
     return ms <= 0 ? 0 : Math.min(4, Math.floor((ms / cellMs) * 4) + 1);
 }
 
-function stripRow(id, name, ranges, starts, cellMs) {
+function stripRow({ id, name, ranges }, { window, starts, cellMs }) {
     const cells = starts.map((start) => {
         const ms = overlapMs(ranges, start, start + cellMs);
-        const label = `${formatClock(new Date(start).toISOString())}: ${ms > 0 ? formatDuration(ms) : "none"}`;
+        const label = `${clockIn(window, start)}: ${ms > 0 ? formatDuration(ms) : "none"}`;
         return { start, level: levelOf(ms, cellMs), label };
     });
     return { id, name, cells, total: formatDuration(sumBy(ranges, (range) => range.end - range.start)) };
@@ -265,17 +276,21 @@ export function tirionStrip(log) {
     const minutes = CELL_MINUTES.find((size) => (window.end - window.start) / (size * MINUTE) < MAX_CELLS) ?? CELL_MINUTES.at(-1);
     const cellMs = minutes * MINUTE;
     const starts = [];
-    for (let at = Math.floor(window.start / cellMs) * cellMs; at < window.end; at += cellMs) starts.push(at);
+    const offset = new Date(window.start).getTimezoneOffset() * MINUTE;
+    for (let at = Math.floor((window.start - offset) / cellMs) * cellMs + offset; at < window.end; at += cellMs) starts.push(at);
     const names = projectNames(log.projects);
     const ids = orderedIds([...new Set(log.sessions.map((session) => session.project_id))]);
     const rangesOf = (id) => log.sessions.filter((session) => session.project_id === id)
         .map((session) => ({ start: time(session.started_at), end: time(session.ended_at ?? log.now) }));
     const stops = stopsOf(log).map((stop) => ({ start: time(stop.started_at), end: time(stop.started_at) + stop.ms }));
+    const grid = { window, starts, cellMs };
+    const ticks = hourTicks(window);
+    const labelOf = (start) => ticks.find((tick) => tick.at >= start && tick.at < start + cellMs)?.label ?? null;
     return {
         cellText: minutes < 60 ? `${minutes} minutes` : formatDuration(cellMs),
-        labels: starts.map((at) => formatClock(new Date(at).toISOString())),
-        rows: ids.map((id) => stripRow(id, names.get(id) ?? id, rangesOf(id), starts, cellMs)),
-        stops: stops.length > 0 ? stripRow("stops", "Unplugged", stops, starts, cellMs) : null,
+        labels: starts.map(labelOf),
+        rows: ids.map((id) => stripRow({ id, name: names.get(id) ?? id, ranges: rangesOf(id) }, grid)),
+        stops: stops.length > 0 ? stripRow({ id: "stops", name: "Unplugged", ranges: stops }, grid) : null,
     };
 }
 
@@ -287,7 +302,7 @@ function stopItem(log) {
     const total = formatDuration(sumBy(stops, (stop) => stop.ms));
     const lines = stops.slice(0, 3).map((stop) => {
         const during = stop.during?.title ? `, during "${stop.during.title}"` : "";
-        return `${formatClock(stop.started_at)}, ${formatDuration(stop.ms)}: ${stopReason(stop.code)}${during}.`;
+        return `${dayClockText(stop.started_at)}, ${formatDuration(stop.ms)}: ${stopReason(stop.code)}${during}.`;
     });
     const rest = stops.length - lines.length;
     if (rest > 0) lines.push(`${plural(rest, "shorter stop")} more.`);
@@ -341,6 +356,7 @@ export function troubles(log, projectRows) {
 export function builtByProject(log) {
     const names = projectNames(log.projects);
     const events = mergeEvents(log);
+    const window = reportWindow(log);
     const modules = new Map(log.tasks.map((task) => [task.task_id, task.module_title]));
     return orderedIds([...new Set(events.map((event) => event.project_id))]).map((id) => ({
         id,
@@ -349,7 +365,7 @@ export function builtByProject(log) {
             id: event.task_id,
             title: event.title,
             module: modules.get(event.task_id) ?? null,
-            clock: formatClock(new Date(event.at).toISOString()),
+            clock: clockIn(window, event.at),
         })),
     }));
 }

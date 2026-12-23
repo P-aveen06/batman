@@ -1,23 +1,24 @@
 import { useRef } from "react";
 import { getProjects, getRunLog, getTask } from "../api.js";
 import { ErrorNote } from "../components/ErrorNote.jsx";
-import { FilterButton } from "../components/FilterButton.jsx";
 import { BuiltCard } from "../components/report/BuiltCard.jsx";
 import { GatesCard } from "../components/report/GatesCard.jsx";
 import { NeedsYouCard } from "../components/report/NeedsYouCard.jsx";
 import { OutcomeCard } from "../components/report/OutcomeCard.jsx";
+import { PeriodChoice } from "../components/report/PeriodChoice.jsx";
 import { ProjectsCard } from "../components/report/ProjectsCard.jsx";
 import { ReportHero } from "../components/report/ReportHero.jsx";
 import { TimesCard } from "../components/report/TimesCard.jsx";
 import { TirionStrip } from "../components/report/TirionStrip.jsx";
 import { TroubleCard } from "../components/report/TroubleCard.jsx";
-import { formatClock, plural } from "../format.js";
+import { plural } from "../format.js";
 import { greeting } from "../morning.js";
 import {
-    builtByProject, firstTryTile, mergedOverTime, needsYouIds, outcomeGroups, projectSummaries, sortNeedsYou,
-    subtaskTimes, summaryOf, tirionStrip, tirionTile, troubles, windowText,
+    asOfPeriod, builtByProject, firstTryTile, mergedOverTime, needsYouIds, outcomeGroups, projectSummaries, sortNeedsYou,
+    subtaskTimes, summaryOf, tirionStrip, tirionTile, troubles,
 } from "../report-model.js";
-import { navigate } from "../router.js";
+import { periodNotes, reportPeriod } from "../report-period.js";
+import { dayClockText, rangeText } from "../report-time.js";
 import { realRunStart } from "../run-start.js";
 import { statusView } from "../status-view.js";
 import { useNow } from "../use-now.js";
@@ -26,17 +27,7 @@ import { useReportSeen } from "../use-report-seen.js";
 import "../styles/report.css";
 
 function dateLine(now) {
-    const day = now.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-    return `${day}, ${formatClock(now.toISOString())}`;
-}
-
-function PeriodChoice({ isTests }) {
-    return (
-        <div role="group" aria-label="Period" className="row">
-            <FilterButton on={!isTests} onClick={() => navigate("report")}>Real run</FilterButton>
-            <FilterButton on={isTests} onClick={() => navigate("report", { of: "tests" })}>Earlier tests</FilterButton>
-        </div>
-    );
+    return `${now.toLocaleDateString("en-GB", { weekday: "short" })} ${dayClockText(now)}`;
 }
 
 function StatusPill({ status, projects, now }) {
@@ -44,7 +35,7 @@ function StatusPill({ status, projects, now }) {
     return view && <p className={`report-status status-eyebrow tone-${view.tone}`}>{view.eyebrow}</p>;
 }
 
-function ReportBody({ log, summary, projects, now, youRef }) {
+function ReportBody({ log, summary, projects, youRef }) {
     const ids = needsYouIds(log);
     const needsYou = usePoll(
         () => Promise.all(ids.map(getTask)),
@@ -57,7 +48,7 @@ function ReportBody({ log, summary, projects, now, youRef }) {
         <>
             <div className="report-grid">
                 <div className="report-main">
-                    <ReportHero summary={summary} chart={mergedOverTime(log)} now={now} />
+                    <ReportHero summary={summary} chart={mergedOverTime(log)} />
                     <div className="report-three">
                         <OutcomeCard groups={outcomeGroups(log.tasks)} tirion={tirionTile(log)} firstTry={firstTryTile(log)} />
                         <ProjectsCard rows={rows} />
@@ -70,39 +61,53 @@ function ReportBody({ log, summary, projects, now, youRef }) {
                     {!hasNeedsYou && trouble}
                 </div>
             </div>
-            <GatesCard rows={rows} nowIso={now.toISOString()} />
-            <TirionStrip strip={tirionStrip(log)} period={windowText(summary.window, now)} />
+            <GatesCard rows={rows} />
+            <TirionStrip strip={tirionStrip(log)} period={rangeText(summary.window)} />
             <BuiltCard projects={builtByProject(log)} />
         </>
     );
 }
 
-function EmptyReport({ isWaiting, isTests }) {
-    if (isWaiting) {
-        return <p className="card report-empty">Not started yet. The report fills itself when the real run starts. What ran before is under Earlier tests.</p>;
-    }
-    return <p className="card report-empty">{isTests ? "No earlier test is recorded." : "Nothing has run since the real run started."}</p>;
+function PeriodNote({ notes }) {
+    return notes.length > 0 && <p className="card report-note">{notes.join(" ")}</p>;
 }
 
-function ReportContent({ log, isWaiting, isTests, summary, ...rest }) {
-    if (summary) return <ReportBody log={log.data} summary={summary} {...rest} />;
-    if (isWaiting || log.data) return <EmptyReport isWaiting={isWaiting} isTests={isTests} />;
-    return log.isLoading ? <p className="muted">Loading…</p> : null;
+function EmptyReport({ period }) {
+    const text = period.isWaiting
+        ? "Not started yet. The report fills itself when the real run starts. What ran before is under Earlier tests."
+        : period.empty;
+    return <p className="card report-empty">{text}</p>;
 }
+
+function ReportContent({ poll, log, period, start, summary, ...rest }) {
+    if (summary) {
+        return (
+            <>
+                <PeriodNote notes={periodNotes(period, summary, start)} />
+                <ReportBody log={log} summary={summary} {...rest} />
+            </>
+        );
+    }
+    if (period.isWaiting || log) return <EmptyReport period={period} />;
+    return poll.isLoading ? <p className="muted">Loading…</p> : null;
+}
+
+// Only the real run changes by the minute.
+const pollEvery = (period) => (period.id === "real" ? 60000 : 300000);
 
 export default function ReportPage({ params, status }) {
-    const isTests = params?.of === "tests";
     const start = realRunStart();
-    const isWaiting = !isTests && !start;
     const now = useNow();
+    const period = reportPeriod(params, now, start);
     const youRef = useRef(null);
-    const log = usePoll(
-        () => getRunLog(isTests ? { to: start } : { from: start }),
-        { intervalMs: 60000, deps: [isTests, start], isPaused: isWaiting },
+    const poll = usePoll(
+        () => getRunLog({ from: period.from, to: period.to }),
+        { intervalMs: pollEvery(period), deps: [period.id, period.from, period.to], isPaused: Boolean(period.isWaiting) },
     );
     const projects = usePoll(getProjects, { intervalMs: 60000 });
-    const summary = log.data ? summaryOf(log.data) : null;
-    useReportSeen(isTests ? null : summary?.window.end);
+    const log = poll.data && asOfPeriod(poll.data, period.isPast);
+    const summary = log ? summaryOf(log, period.isPast) : null;
+    useReportSeen(period.id === "real" ? summary?.window.end : null);
 
     return (
         <div className="page report">
@@ -112,7 +117,6 @@ export default function ReportPage({ params, status }) {
                     <h1 className="page-title">{greeting(now)}</h1>
                 </div>
                 <div className="row">
-                    <PeriodChoice isTests={isTests} />
                     <StatusPill status={status} projects={projects.data} now={now} />
                     {summary?.needsYou > 0 && (
                         <button type="button" className="btn-primary" onClick={() => youRef.current?.scrollIntoView({ block: "center" })}>
@@ -121,14 +125,15 @@ export default function ReportPage({ params, status }) {
                     )}
                 </div>
             </header>
-            <ErrorNote message={log.error ?? projects.error} />
+            <PeriodChoice period={period} now={now} />
+            <ErrorNote message={poll.error ?? projects.error} />
             <ReportContent
+                poll={poll}
                 log={log}
-                isWaiting={isWaiting}
-                isTests={isTests}
+                period={period}
+                start={start}
                 summary={summary}
                 projects={projects.data}
-                now={now}
                 youRef={youRef}
             />
         </div>
